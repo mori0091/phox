@@ -96,5 +96,28 @@ pub fn resolve_expr(
             resolve_symbol(phox, module, symbol_env, symbol)
         }
         ExprBody::Lit(_) => Ok(()),
+
+
+        ExprBody::Proc(args, expr) => {
+            let mut symbol_env2 = symbol_env.duplicate();
+            for p in args {
+                resolve_pat(phox, module, &mut symbol_env2, p)?;
+            }
+            resolve_expr(phox, module, &mut symbol_env2, param_map, expr)
+        }
+        ExprBody::ProcCall(f, args) => {
+            resolve_expr(phox, module, symbol_env, param_map, f)?;
+            for arg in args {
+                resolve_expr(phox, module, symbol_env, param_map, arg)?;
+            }
+            Ok(())
+        }
+        ExprBody::ProcBlock(items) => {
+            let mut symbol_env2 = symbol_env.duplicate();
+            for item in items {
+                resolve_item(phox, module, &mut symbol_env2, param_map, item)?;
+            }
+            Ok(())
+        }
     }
 }

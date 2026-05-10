@@ -36,6 +36,15 @@ impl TypeContext {
                 fields.iter().any(|(_, t)| self.occurs_in(tv, t))
             }
             Type::Con(_name) => false,
+
+            Type::ProcType(p) => match p {
+                ProcType::DynArray(ty) => {
+                    self.occurs_in(tv, ty)
+                }
+                ProcType::Proc(args, ty) => {
+                    args.iter().any(|t| self.occurs_in(tv, t)) || self.occurs_in(tv, ty)
+                }
+            }
         }
     }
 }
@@ -111,6 +120,28 @@ impl TypeContext {
                     }
                 }
 
+                Ok(())
+            }
+
+            (Type::ProcType(p1), Type::ProcType(p2)) => match (p1, p2) {
+                (ProcType::DynArray(t1), ProcType::DynArray(t2)) => {
+                    self.unify(t1, t2)
+                }
+                (ProcType::Proc(args1, t1), ProcType::Proc(args2, t2)) if args1.len() == args2.len() => {
+                    for (a1, a2) in args1.iter().zip(args2.iter()) {
+                        self.unify(a1, a2)?;
+                    }
+                    self.unify(t1, t2)
+                }
+                _ => {
+                    Err(Error::TypeMismatch(a.clone(), b.clone()))
+                }
+            }
+
+            (Type::ProcType(ProcType::DynArray(ty)), Type::App(f, x)) |
+            (Type::App(f, x), Type::ProcType(ProcType::DynArray(ty))) => {
+                self.unify(f.as_ref_type(), &Type::Con(Symbol::dynarray()))?;
+                self.unify(ty, x.as_ref_type())?;
                 Ok(())
             }
 

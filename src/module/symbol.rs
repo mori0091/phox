@@ -61,6 +61,11 @@ impl Symbol {
     pub fn unicode_mk_scalar_string() -> Symbol {
         Symbol::Unique(Path::absolute(vec!["core", "unicode", "MkScalarString"]))
     }
+
+    // === for proc types ===
+    pub fn dynarray() -> Symbol {
+        Symbol::Unique(Path::absolute(vec!["core", "DynArray"]))
+    }
 }
 
 impl std::fmt::Debug for Symbol {

@@ -10,6 +10,16 @@ pub enum TypeConstraint {
     // -- for MPTC (`trait`/`impl`) and Overloaded Function Template (`*let`) --
     TraitBound(TraitHead),
     Overloaded(Symbol, Type, Vec<SchemeTemplate<Type>>),
+    // -- for *pure* Type
+    // - The last expression of `proc! {...}`
+    // - Argument of function application (`x` of `f x`)
+    // - Arguments of any **pure** constructor expression
+    //   - Function body of λ abstraction
+    //   - ADT data constructor
+    //   - array constructor
+    //   - tuple constructor
+    //   - record constructor
+    Pure(Type),
 }
 
 // ----------------------------------------------
@@ -28,6 +38,9 @@ impl FreeVars for TypeConstraint {
                 ty.free_vars(ctx, acc);
                 // \NOTE Don't touch _sch_tmpls: Vec<SchemeTemplate<Type>>
             }
+            Self::Pure(ty) => {
+                ty.free_vars(ctx, acc);
+            }
         }
     }
 }
@@ -45,6 +58,9 @@ impl Repr for TypeConstraint {
             }
             Self::Overloaded(sym, ty, sch_tmpls) => {
                 Self::Overloaded(sym.clone(), ty.repr(ctx), sch_tmpls.clone())
+            }
+            Self::Pure(ty) => {
+                Self::Pure(ty.repr(ctx))
             }
         }
     }
@@ -70,6 +86,10 @@ impl ApplySubst for TypeConstraint {
                 let sch_tmpls = sch_tmpls.clone();
                 Self::Overloaded(sym, ty, sch_tmpls)
             },
+            Self::Pure(ty) => {
+                let ty = ty.apply_subst(subst);
+                Self::Pure(ty)
+            }
         }
     }
 }
@@ -94,6 +114,10 @@ impl RenameForPretty for TypeConstraint {
                 let sch_tmpls = sch_tmpls.clone();
                 Self::Overloaded(sym, ty, sch_tmpls)
             },
+            Self::Pure(ty) => {
+                let ty = ty.rename_var(map);
+                Self::Pure(ty)
+            }
         }
     }
 }
@@ -113,6 +137,9 @@ impl Pretty for TypeConstraint {
             Self::Overloaded(sym, _ty, _sch_tmpls) => {
                 format!("<overloaded {}>", sym.pretty())
             },
+            Self::Pure(ty) => {
+                format!("pure {}", ty.pretty())
+            }
         }
     }
 }
@@ -132,6 +159,9 @@ impl fmt::Display for TypeConstraint {
             Self::Overloaded(sym, _ty, _sch_tmpls) => {
                 write!(f, "<overloaded {}>", sym.pretty())
             },
+            Self::Pure(ty) => {
+                write!(f, "pure {}", ty.pretty())
+            }
         }
     }
 }

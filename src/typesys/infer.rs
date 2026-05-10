@@ -368,6 +368,7 @@ pub fn infer_expr(
             let tr = Type::Var(phox.ctx.ty.fresh_var_id());
             cs.extend(ca);
             cs.extend(cf);
+            cs.push(Constraint::pure(&ta));
             cs.push(Constraint::type_eq(&tf, &Type::fun(ta, tr.clone())));
             (tr, cs)
         }
@@ -385,6 +386,8 @@ pub fn infer_expr(
             // 本体を推論
             let (t_body, cbody) = infer_expr(phox, module, &mut icx2, body)?;
             cs.extend(cbody);
+
+            cs.push(Constraint::pure(&t_body));
 
             // 関数型を返す
             let ty = Type::fun(t_pat, t_body);
@@ -480,6 +483,7 @@ pub fn infer_expr(
                 let (te, ce) = infer_expr(phox, module, icx, e)?;
                 let tr = Type::Var(phox.ctx.ty.fresh_var_id());
                 cs.extend(ce);
+                cs.push(Constraint::pure(&te));
                 cs.push(Constraint::type_eq(&ty, &Type::fun(te, tr.clone())));
                 ty = tr;
             }
@@ -494,6 +498,7 @@ pub fn infer_expr(
                 css.extend(cs);
                 css.push(Constraint::type_eq(&t, &ty));
             }
+            css.push(Constraint::pure(&t));
             (Type::array(t), css)
         }
 
@@ -502,6 +507,7 @@ pub fn infer_expr(
             let mut css = Vec::new();
             for e in es.iter_mut() {
                 let (ty, cs) = infer_expr(phox, module, icx, e)?;
+                css.push(Constraint::pure(&ty));
                 tys.push(ty);
                 css.extend(cs);
             }
@@ -514,6 +520,7 @@ pub fn infer_expr(
             let mut css = Vec::new();
             for (fname, fexpr) in fields.iter_mut() {
                 let (t_field, cs) = infer_expr(phox, module, icx, fexpr)?;
+                css.push(Constraint::pure(&t_field));
                 typed_fields.push((fname.clone(), t_field));
                 css.extend(cs);
             }
@@ -657,6 +664,54 @@ pub fn infer_expr(
                     (Type::Record(typed_fields), cs)
                 }
             }
+        }
+
+        ExprBody::Proc(args, expr) => {
+            let mut cs = Vec::new();
+            let mut t_args = Vec::new();
+
+            let mut icx2 = icx.duplicate();
+            let monotype_bindings = true;
+            let mut binndings = Vec::new();
+            for p in args.iter() {
+                let t = phox.ctx.fresh_type_for_pattern(p);
+                let ca = phox.ctx.match_pattern(&mut icx2, p, &t, monotype_bindings, &mut binndings)?;
+                cs.extend(ca);
+                t_args.push(t);
+            }
+
+            let (t_body, cbody) = infer_expr(phox, module, &mut icx2, expr)?;
+            cs.extend(cbody);
+
+            let ty = Type::ProcType(ProcType::Proc(t_args, Box::new(t_body)));
+            (ty, cs)
+        }
+        ExprBody::ProcCall(f, args) => {
+            let mut cs = Vec::new();
+            let (tf, cf) = infer_expr(phox, module, icx, f)?;
+            cs.extend(cf);
+            let mut tys = Vec::new();
+            for arg in args {
+                let (ta, ca) = infer_expr(phox, module, icx, arg)?;
+                tys.push(ta);
+                cs.extend(ca);
+            }
+            let tr = Type::Var(phox.ctx.ty.fresh_var_id());
+            let tf2 = Type::ProcType(ProcType::Proc(tys, Box::new(tr.clone())));
+            cs.push(Constraint::type_eq(&tf, &tf2));
+            (tr, cs)
+        }
+        ExprBody::ProcBlock(items) => {
+            let mut icx2 = icx.duplicate();
+            let mut last_ty = Type::unit();
+            let mut cs = Vec::new();
+            for item in items.iter_mut() {
+                let (ty, last_cs) = infer_item(phox, module, &mut icx2, item)?;
+                cs.extend(last_cs);
+                last_ty = ty;
+            }
+            cs.push(Constraint::pure(&last_ty));
+            (last_ty, cs)
         }
     };
     expr.ty = Some(ty.clone());

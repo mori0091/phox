@@ -44,6 +44,9 @@ pub enum RawType {
 
     /// レコード型 (例; "@{x:a, y:b}")
     Record(Vec<(String, RawType)>),
+
+    /// procedure w/ or w/o side-effects
+    Proc(Vec<RawType>, Box<RawType>),
 }
 
 // ----------------------------------------------

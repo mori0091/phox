@@ -1451,6 +1451,29 @@ impl VM<'_> {
                 };
                 Value::I64(x)
             }
+
+            // === builtin procedures ===
+            Builtin::Thaw => {
+                let a = self.env_get(0)?;
+                let x = heap::load(a);
+                let Term::Val(Value::Array(s)) = x else { panic!() };
+                Value::DynArray(heap::thaw(s))
+            }
+            Builtin::Freeze => {
+                let a = self.env_get(0)?;
+                let x = heap::load(a);
+                let Term::Val(Value::DynArray(buf)) = x else { panic!() };
+                Value::Array(heap::freeze(buf))
+            }
+            Builtin::BufPush => {
+                let a = self.env_get(1)?;
+                let b = self.env_get(0)?;
+                let x = heap::load(a);
+                let y = heap::load(b);
+                let Term::Val(Value::DynArray(buf)) = x else { panic!() };
+                heap::buf_push(&buf, y);
+                Value::Unit
+            }
         };
         self.set_value(val);
         Ok(())

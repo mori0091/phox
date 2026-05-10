@@ -25,6 +25,8 @@ pub enum Error {
     UnboundVariable(Symbol),
     AmbiguousVariable { name: Symbol, candidates: Vec<TypeScheme> },
 
+    UnexpectedImpureType(Type),
+
     // ---- from `register`
     ConflictImpl { it: TraitHead },
     ConflictStarlet { it: Scheme<TypedStarlet> },
@@ -126,6 +128,10 @@ impl fmt::Display for Error {
                 writeln!(f, "candidates:\n  {}", cands.join("\n  "))?;
                 write!(f, "solution:\n  {}", hints.join("\n  "))
             }
+            Error::UnexpectedImpureType(ty) => {
+                write!(f, "expect pure type but was {}", ty)
+            }
+
             Error::MissingType(symbol) => {
                 write!(f, "type not infered yet for `{}`", symbol.pretty())
             }

@@ -19,11 +19,16 @@ pub fn solve_with_residual(
 ) -> Result<Vec<Constraint>, Error> {
     let mut worklist = Vec::new();
     let mut pending = constraints;
+    let mut purity = Vec::new();
     let mut changed = true;
     while changed {
         worklist.extend(pending.drain(..));
         changed = false;
         while let Some(constraint) = worklist.pop() {
+            if let Constraint::Ty(TypeConstraint::Pure(_)) = &constraint {
+                purity.push(constraint);
+                continue;
+            }
             match constraint.solve(phox)? {
                 Response::Done => {
                     changed = true;
@@ -37,6 +42,9 @@ pub fn solve_with_residual(
                 }
             }
         }
+    }
+    for constraint in purity {
+        constraint.solve(phox)?;
     }
     Ok(pending)
 }
@@ -115,6 +123,15 @@ impl Solver for TypeConstraint {
                     Ok(Response::Defered(cs))
                 }
             }
+            TypeConstraint::Pure(ty) => {
+                let repr_ty = ty.repr(&mut phox.ctx);
+                if repr_ty.is_pure() {
+                    Ok(Response::Done)
+                }
+                else {
+                    Err(Error::UnexpectedImpureType(repr_ty))
+                }
+            }
         }
     }
 
@@ -164,6 +181,9 @@ impl Solver for TypeConstraint {
                         ty_annotated: None,
                     })
                 }
+            },
+            TypeConstraint::Pure(ty) => {
+                Error::UnexpectedImpureType(ty)
             },
         }
     }

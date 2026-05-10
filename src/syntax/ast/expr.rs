@@ -40,6 +40,10 @@ pub enum ExprBody {
     IndexAccess(Box<Expr>, Box<Expr>), // ex. `p.0`
     TupleAccess(Box<Expr>, usize),  // ex. `p.0`
     FieldAccess(Box<Expr>, String), // ex. `p.x`
+
+    Proc(Vec<Pat>, Box<Expr>),      // ex. `proc (x,y) {..}`
+    ProcCall(Box<Expr>, Vec<Expr>),
+    ProcBlock(Vec<Item>),           // ex. `proc! {stmt; stmt; expr; expr}`
 }
 
 impl Expr {
@@ -65,6 +69,12 @@ impl Expr {
             ExprBody::IndexAccess(_, _) => false,
             ExprBody::TupleAccess(_, _) => false,
             ExprBody::FieldAccess(_, _) => false,
+
+            // values
+            ExprBody::Proc(_, _)        => true,
+            // non-values (expr may be substituted by evaluation)
+            ExprBody::ProcCall(_, _)    => false,
+            ExprBody::ProcBlock(_)      => false,
         }
     }
 }
@@ -161,6 +171,16 @@ impl Expr {
     pub fn block(items: Vec<Item>) -> Self {
         Expr::expr(ExprBody::Block(items))
     }
+
+    pub fn proc(args: Vec<Pat>, expr: Expr) -> Self {
+        Expr::expr(ExprBody::Proc(args, Box::new(expr)))
+    }
+    pub fn proc_call(f: Expr, args: Vec<Expr>) -> Self {
+        Expr::expr(ExprBody::ProcCall(Box::new(f), args))
+    }
+    pub fn proc_block(items: Vec<Item>) -> Self {
+        Expr::expr(ExprBody::ProcBlock(items))
+    }
 }
 
 // ----------------------------------------------
@@ -239,6 +259,21 @@ impl FreeVars for Expr {
             }
             ExprBody::FieldAccess(base, _field_label) => {
                 base.free_vars(ctx, acc);
+            }
+
+            ExprBody::Proc(_args, expr) => {
+                expr.free_vars(ctx, acc);
+            }
+            ExprBody::ProcCall(f, args) => {
+                f.free_vars(ctx, acc);
+                for arg in args {
+                    arg.free_vars(ctx, acc);
+                }
+            }
+            ExprBody::ProcBlock(items) => {
+                for item in items {
+                    item.free_vars(ctx, acc);
+                }
             }
         }
     }
@@ -321,6 +356,21 @@ impl Repr for Expr {
                 let base = base.repr(ctx);
                 let field_label = field_label.clone();
                 Expr::field_access(base, field_label)
+            }
+
+            ExprBody::Proc(args, expr) => {
+                let args = args.clone();
+                let expr = expr.repr(ctx);
+                Expr::proc(args, expr)
+            }
+            ExprBody::ProcCall(f, args) => {
+                let f = f.repr(ctx);
+                let args = args.iter().map(|arg| arg.repr(ctx)).collect();
+                Expr::proc_call(f, args)
+            }
+            ExprBody::ProcBlock(items) => {
+                let items = items.iter().map(|item| item.repr(ctx)).collect();
+                Expr::proc_block(items)
             }
         };
         Expr { span, body, ty, ty_annotated  }
@@ -405,6 +455,21 @@ impl ApplySubst for Expr {
                 let field_label = field_label.clone();
                 Expr::field_access(base, field_label)
             }
+
+            ExprBody::Proc(args, expr) => {
+                let args = args.clone();
+                let expr = expr.apply_subst(subst);
+                Expr::proc(args, expr)
+            }
+            ExprBody::ProcCall(f, args) => {
+                let f = f.apply_subst(subst);
+                let args = args.iter().map(|arg| arg.apply_subst(subst)).collect();
+                Expr::proc_call(f, args)
+            }
+            ExprBody::ProcBlock(items) => {
+                let items = items.iter().map(|item| item.apply_subst(subst)).collect();
+                Expr::proc_block(items)
+            }
         };
         Expr { span, body, ty, ty_annotated }
     }
@@ -427,7 +492,7 @@ impl fmt::Display for Expr {
             ExprBody::Abs(x, e)         => write!(f, "λ{}.{}", x, e),
             ExprBody::App(e1, e2) => {
                 match e2.body {
-                    ExprBody::Abs(_, _) | ExprBody::App(_, _) => {
+                    ExprBody::Abs(_, _) | ExprBody::App(_, _) | ExprBody::Proc(_, _) | ExprBody::ProcCall(_, _) => {
                         write!(f, "{} ({})", e1, e2)
                     }
                     _ => {
@@ -520,6 +585,26 @@ impl fmt::Display for Expr {
                 let s: Vec<_> = items.iter().map(|e| format!("  {}", e)).collect();
                 write!(f, "{{\n{}\n}}", s.join(";\n"))
             }
+
+            ExprBody::Proc(args, expr) => {
+                let s: Vec<_> = args.iter().map(|e| format!("{}", e)).collect();
+                write!(f, "proc({}) {}", s.join(", "), expr)
+            }
+            ExprBody::ProcCall(base, args) => {
+                let s: Vec<_> = args.iter().map(|e| format!("{}", e)).collect();
+                match base.body {
+                    ExprBody::Abs(_, _) | ExprBody::App(_, _) | ExprBody::Proc(_, _) | ExprBody::ProcCall(_, _) => {
+                        write!(f, "({})({})", base, s.join(", "))
+                    }
+                    _ => {
+                        write!(f, "{}({})", base, s.join(", "))
+                    }
+                }
+            }
+            ExprBody::ProcBlock(items) => {
+                let s: Vec<_> = items.iter().map(|e| format!("  {}", e)).collect();
+                write!(f, "proc! {{\n{}\n}}", s.join(";\n"))
+            }
         }
     }
 }
@@ -601,6 +686,21 @@ impl RenameForPretty for Expr {
                 let base = base.rename_var(map);
                 let field_label = field_label.clone();
                 Expr::field_access(base, field_label)
+            }
+
+            ExprBody::Proc(args, expr) => {
+                let args = args.clone();
+                let expr = expr.rename_var(map);
+                Expr::proc(args, expr)
+            }
+            ExprBody::ProcCall(f, args) => {
+                let f = f.rename_var(map);
+                let args = args.iter().map(|arg| arg.rename_var(map)).collect();
+                Expr::proc_call(f, args)
+            }
+            ExprBody::ProcBlock(items) => {
+                let items = items.iter().map(|item| item.rename_var(map)).collect();
+                Expr::proc_block(items)
             }
         };
         Expr { span, body, ty, ty_annotated }
