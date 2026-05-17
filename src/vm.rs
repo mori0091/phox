@@ -1453,6 +1453,7 @@ impl VM<'_> {
             }
 
             // === builtin procedures ===
+            // FIXME: proc system broken (unboxed arrays). Revisit after u32.
             Builtin::Thaw => {
                 let a = self.env_get(0)?;
                 let x = heap::load(a);
