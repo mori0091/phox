@@ -292,7 +292,12 @@ fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
             }
 
             use crate::typesys::*;
-            let Some(Type::Array(elem_ty)) = &expr.ty else { unreachable!() };
+            // let Some(Type::Array(elem_ty)) = &expr.ty else { unreachable!() };
+            let elem_ty = match &expr.ty {
+                Some(Type::Array(ty)) => ty,
+                Some(Type::App(_, ty_expr)) => ty_expr.as_ref_type(),
+                _ => unreachable!(),
+            };
             let a = {
                 if elem_ty.is_int() {
                     CoreExpr::ArrayI64(xs)

@@ -1,0 +1,378 @@
+use ::core::*;
+
+/// Interface for stream type.
+///
+/// `Stream e s t c cp` where
+/// - `e`   : error type
+/// - `s t` : input type (requires `Iter s t`)
+/// - `t`   : token type
+/// - `c`   : chunk type
+/// - `cp`  : check-point type
+trait Stream e s t c cp {
+    take_one  : s t -> Result e (t, s t);
+    take_some : Int -> s t -> Result e (c, s t);
+    checkpoint: s t -> cp;
+    reset     : s t -> cp -> Result () (s t);
+};
+
+// -------------------------------------------------------------
+/// Factory methods for error type of stream.
+///
+/// `StreamError e t c` where
+/// - `e` : error type
+/// - `t` : token type
+/// - `c` : chunk type
+trait StreamError e t c {
+    unexpected_token  : t -> e;
+    unexpected_chunk  : c -> e;
+    unexpected_message: ScalarString -> e;
+
+    expected_token    : t -> e;
+    expected_chunk    : c -> e;
+    expected_message  : ScalarString -> e;
+
+    message_token     : t -> e;
+    message_chunk     : c -> e;
+    message_message   : ScalarString -> e;
+
+    end_of_input      : e;
+};
+
+// -------------------------------------------------------------
+/// The most simple error type of stream,
+/// that satisfy `StreamError UnexpectedParse t c`.
+type UnexpectedParse = EndOfInput | UnexpectedParse;
+
+impl StreamError UnexpectedParse t c {
+    unexpected_token   = \_. UnexpectedParse;
+    unexpected_chunk   = \_. UnexpectedParse;
+    unexpected_message = \_. UnexpectedParse;
+
+    expected_token     = \_. UnexpectedParse;
+    expected_chunk     = \_. UnexpectedParse;
+    expected_message   = \_. UnexpectedParse;
+
+    message_token      = \_. UnexpectedParse;
+    message_chunk      = \_. UnexpectedParse;
+    message_message    = \_. UnexpectedParse;
+
+    end_of_input       = EndOfInput;
+};
+
+// -------------------------------------------------------------
+/// Iterator-based stream.
+type IterStream s a = IterStream (s a);
+
+impl Stream e (IterStream s) t @[t] (IterStream s t) {
+    take_one = \IterStream xs. match (@{Iter s t}.next xs) {
+        None => Err @{StreamError e t @[t]}.end_of_input,
+        Some (x, xs) => Ok (x, IterStream xs),
+    };
+
+    take_some = \n.\IterStream xs. {
+        let @{next} = @{Iter s t};
+        let (c, opt, n') = for
+            (@[], Some xs, n)
+            (λ(c, opt, n). some? opt && 0 < n)
+            (λ(c, Some xs, n). match (next xs) {
+                None => (c, None, n),
+                Some (x, xs) => (push c x, Some xs, n - 1),
+            })
+        ;
+        match (opt) {
+            None => Err @{StreamError e t @[t]}.end_of_input,
+            Some xs => Ok (c, IterStream xs),
+        }
+    };
+
+    checkpoint = id;
+    reset = \_.\chkp. Ok chkp;
+};
+
+// -------------------------------------------------------------
+trait SplitAt s a {
+    split_at: Int -> s a -> Option (s a, s a);
+};
+
+impl SplitAt @[] a {
+    split_at = \n.\xs. {
+        let m = len xs;
+        if (n < 0 || m < n) None
+        else Some (slice xs 0 n, slice xs n m)
+    };
+};
+
+impl SplitAt Str ScalarValue {
+    split_at = \n.\xs. {
+        let bytes = (cast xs):@[u8];
+        let m = len bytes;
+        let (i, n) = for
+            (0, n)
+            (λ(i, n). i < m && 0 < n)
+            (λ(i, n). {
+                let b = bytes[i];
+                if      (::core::unicode::utf8::utf8_head_1? b) (i + 1, n - 1)
+                else if (::core::unicode::utf8::utf8_head_2? b) (i + 2, n - 1)
+                else if (::core::unicode::utf8::utf8_head_3? b) (i + 3, n - 1)
+                else if (::core::unicode::utf8::utf8_head_4? b) (i + 4, n - 1)
+                else (-1, 0) // unreachable
+            })
+        ;
+        if (i < 0 || n != 0) None
+        else Some (
+            ::core::unicode::MkScalarString (slice bytes 0 i),
+            ::core::unicode::MkScalarString (slice bytes i m)
+        )
+    };
+};
+
+// -------------------------------------------------------------
+/// Slice-based stream.
+type SliceStream s a = SliceStream (s a);
+
+impl Stream e (SliceStream s) t (s t) (SliceStream s t) {
+    take_one = \SliceStream xs. match (@{Iter s t}.next xs) {
+        None => Err @{StreamError e t (s t)}.end_of_input,
+        Some (x, xs) => Ok (x, SliceStream xs),
+    };
+
+    take_some = \n.\SliceStream xs. {
+        match (@{SplitAt s t}.split_at n xs) {
+            None => Err @{StreamError e t (s t)}.end_of_input,
+            Some (c, xs) => Ok (c, SliceStream xs),
+        }
+    };
+
+    checkpoint = id;
+    reset = \_.\chkp. Ok chkp;
+};
+
+// -------------------------------------------------------------
+/// Advances the position value by one token.
+///
+/// `UpdatePos p t` where
+/// - `p` : position type
+/// - `t` : token type
+trait UpdatePos p t {
+    update_pos: p -> t -> p;
+};
+
+/// Advances the position value by one chunk (consisting of a sequence of tokens).
+///
+/// `UpdatePosChunk p s t` where
+/// - `p`   : position type
+/// - `s t` : chunk type
+trait UpdatePosChunk p s t {
+    update_pos_chunk: p -> s t -> p;
+};
+
+// ----
+impl UpdatePos Int t {
+    update_pos = \pos.\_. pos + 1;
+};
+
+impl UpdatePosChunk Int @[] t {
+    update_pos_chunk = \pos.\xs. pos + len xs;
+};
+
+// ----
+let string-count = \::core::unicode::MkScalarString bytes. {
+    let m = len bytes;
+    let (_, n) = for
+        (0, 0)
+        (λ(i, _). i < m)
+        (λ(i, n). {
+            let b = bytes[i];
+            if      (::core::unicode::utf8::utf8_head_1? b) (i + 1, n + 1)
+            else if (::core::unicode::utf8::utf8_head_2? b) (i + 2, n + 1)
+            else if (::core::unicode::utf8::utf8_head_3? b) (i + 3, n + 1)
+            else if (::core::unicode::utf8::utf8_head_4? b) (i + 4, n + 1)
+            else (-1, 0) // unreachable
+        })
+    ;
+    n
+};
+
+impl UpdatePosChunk Int Str ScalarValue {
+    update_pos_chunk = \pos.\xs. pos + string-count xs;
+};
+
+// ----
+/// A position type that uses line and column numbers to specify a location
+/// within the text. (line numbers and column numbers are *1-based*)
+///
+/// > [!Note]
+/// > This position represents the *location of a character*,
+/// > not the cursor position between characters.
+/// > Therefore both line and column numbers are 1-based,
+/// > matching common compiler conventions (Rustc, GCC, Python, etc.).
+type TxtPos = @{line: Int, column: Int};
+
+let txtpos_base-line = 1;
+let txtpos_base-column = 1;
+
+let txtpos_base = TxtPos @{
+    line = txtpos_base-line,
+    column = txtpos_base-column,
+};
+
+impl UpdatePos TxtPos ScalarValue {
+    update_pos = \TxtPos pos.\c.
+        if (c == '\n')
+            TxtPos @{line = pos.line + 1, column = txtpos_base-column}
+        else
+            TxtPos @{line = pos.line, column = pos.column + 1}
+    ;
+};
+
+impl UpdatePosChunk TxtPos Str ScalarValue {
+    update_pos_chunk = \TxtPos @{line, column}.\xs. {
+        let bytes = (cast xs):@[u8];
+        let m = len bytes;
+        let (_, l, c) = for
+            (0, line, column)
+            (λ(i, _, _). i < m)
+            (λ(i, l, c). {
+                let b = bytes[i];
+                if (b == 0x0Au8)               (i + 1, l + 1, txtpos_base-column)
+                else if (::core::unicode::utf8::utf8_head_1? b) (i + 1, l, c + 1)
+                else if (::core::unicode::utf8::utf8_head_2? b) (i + 2, l, c + 1)
+                else if (::core::unicode::utf8::utf8_head_3? b) (i + 3, l, c + 1)
+                else if (::core::unicode::utf8::utf8_head_4? b) (i + 4, l, c + 1)
+                else (-1, 0, 0) // unreachable
+            })
+        ;
+        TxtPos @{line = l, column = c}
+    };
+};
+
+// -------------------------------------------------------------
+/// Stream adapter for position tracking of underlying stream.
+///
+/// `PosTrack p stream s t` where
+/// - `p`          : position type
+/// - `stream s t` : underlying stream type.
+///   - `s t`      : input type
+///   - `t`        : token type
+type PosTrack p stream s t = PosTrack p (stream s t);
+
+// ----
+// Implementation of Stream for PosTrack based on SliceStream.
+impl Stream e (PosTrack p SliceStream s) t (s t) (PosTrack p SliceStream s t) {
+    take_one = \PosTrack pos input. {
+        match (@{Stream e (SliceStream s) t (s t) (SliceStream s t)}.take_one input) {
+            Err err => Err err,
+            Ok (token, rest) => {
+                let pos' = @{UpdatePos p t}.update_pos pos token;
+                Ok (token, PosTrack pos' rest)
+            },
+        }
+    };
+    take_some = \n.\PosTrack pos input. {
+        match (@{Stream e (SliceStream s) t (s t) (SliceStream s t)}.take_some n input) {
+            Err err => Err err,
+            Ok (chunk, rest) => {
+                // let pos' = fold @{UpdatePos p t}.update_pos pos chunk;
+                let pos' = @{UpdatePosChunk p s t}.update_pos_chunk pos chunk;
+                Ok (chunk, PosTrack pos' rest)
+            },
+        }
+    };
+
+    checkpoint = id;
+    reset = \xs.\chkpt. Ok chkpt;
+};
+
+// ----
+// Implementation of Stream for PosTrack based on IterStream.
+impl Stream e (PosTrack p IterStream s) t @[t] (PosTrack p IterStream s t) {
+    take_one = \PosTrack pos input. {
+        match (@{Stream e (IterStream s) t @[t] (IterStream s t)}.take_one input) {
+            Err err => Err err,
+            Ok (token, rest) => {
+                let pos' = @{UpdatePos p t}.update_pos pos token;
+                Ok (token, PosTrack pos' rest)
+            },
+        }
+    };
+    take_some = \n.\PosTrack pos input. {
+        match (@{Stream e (IterStream s) t @[t] (IterStream s t)}.take_some n input) {
+            Err err => Err err,
+            Ok (chunk, rest) => {
+                // let pos' = fold @{UpdatePos p t}.update_pos pos chunk;
+                let pos' = @{UpdatePosChunk p @[] t}.update_pos_chunk pos chunk;
+                Ok (chunk, PosTrack pos' rest)
+            },
+        }
+    };
+
+    checkpoint = id;
+    reset = \xs.\chkpt. Ok chkpt;
+};
+
+// -------------------------------------------------------------
+/// Calculates the current position based on the original stream and the remaining stream.
+///
+/// `CalcPos p stream` where
+/// - `p`      : position type.
+/// - `stream` : stream type.
+trait CalcPos p stream {
+    /// Suppose `let pos = calc_pos orig rest;`
+    /// where
+    /// - `pos: p`       : the calculated current position
+    /// - `orig: stream` : the original stream
+    /// - `rest: stream` : the remaining stream
+    ///
+    /// > [!Note] If an invalid pair of streams is passed, the behavior is undefined.
+    calc_pos: stream -> stream -> p;
+};
+
+// ----
+impl CalcPos Int (IterStream s a) {
+    calc_pos = \IterStream orig.\IterStream rest. (count orig) - (count rest);
+};
+
+// ----
+impl CalcPos Int (SliceStream @[] a) {
+    calc_pos = \SliceStream orig.\SliceStream rest. (len orig) - (len rest);
+};
+
+impl CalcPos Int (SliceStream Str ScalarValue) {
+    calc_pos = \SliceStream orig.\SliceStream rest. {
+        let xs = (cast orig):@[u8];
+        let ys = (cast rest):@[u8];
+        let bytes = slice xs 0 ((len xs) - (len ys));
+        let s = ::core::unicode::MkScalarString bytes;
+        update_pos_chunk 0 s
+    };
+};
+
+impl CalcPos TxtPos (SliceStream Str ScalarValue) {
+    calc_pos = \SliceStream orig.\SliceStream rest. {
+        let xs = (cast orig):@[u8];
+        let ys = (cast rest):@[u8];
+        let bytes = slice xs 0 ((len xs) - (len ys));
+        let s = ::core::unicode::MkScalarString bytes;
+        update_pos_chunk txtpos_base s
+    };
+};
+
+// ----
+impl CalcPos p (PosTrack p stream s t) {
+    calc_pos = \_.\PosTrack pos _. pos;
+};
+
+// -------------------------------------------------------------
+// === utility ===
+
+/// Constructs character-stream (Unicode Scalar Value stream) with text position
+/// tracking from a ScalarString or @[ScalarValue].
+///
+/// text: ∀ s a -> PosTrack TxtPos SliceStream s a
+let text = SliceStream >> PosTrack txtpos_base;
+
+/// Constructs token-stream with token position tracking (0 based) from
+/// arbitrary iterator.
+///
+/// tokens: ∀ s a -> PosTrack Int IterStream s a
+let tokens = IterStream >> PosTrack 0;

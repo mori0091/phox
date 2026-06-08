@@ -98,3 +98,7 @@ use unicode::{
 mod fmt;
 use fmt;
 // use fmt::*;
+
+// -------------------------------------------------------------
+mod stream;
+use stream;
