@@ -1,0 +1,36 @@
+use ::core::parser::*;
+
+// - error type  : ParseError (ErrorItem a @[a])
+// - stream type : PosTrack Int IterStream s a
+// - token type  : a
+// - chunk type  : @[a]
+
+// -------------------------------------------------------------
+use ::core::parser::ptoken;
+
+*let eof         = ptoken::eof         : (Parser (ParseError (ErrorItem a @[a])) (PosTrack Int IterStream s a) ());
+*let any_token   = ptoken::any_token   : (Parser (ParseError (ErrorItem a @[a])) (PosTrack Int IterStream s a) a);
+*let some_tokens = ptoken::some_tokens : (Int -> Parser (ParseError (ErrorItem a @[a])) (PosTrack Int IterStream s a) @[a]);
+*let satisfy     = ptoken::satisfy     : ((a -> Bool) -> Parser (ParseError (ErrorItem a @[a])) (PosTrack Int IterStream s a) a);
+*let token       = ptoken::token       : (a -> Parser (ParseError (ErrorItem a @[a])) (PosTrack Int IterStream s a) a);
+*let chunk       = ptoken::chunk       : (@[a] -> Parser (ParseError (ErrorItem a @[a])) (PosTrack Int IterStream s a) @[a]);
+
+// -------------------------------------------------------------
+*let one_of  = \xs. satisfy (\c. any? |(c `@{Eq a}.(==)`) xs);
+*let none_of = \xs. satisfy (\c. all? |(c `@{Eq a}.(!=)`) xs);
+
+// -------------------------------------------------------------
+use ::core::ctype::*;
+
+*let digit      = label "<digit>"       (satisfy digit?);
+*let bin-digit  = label "<bin-digit>"   (satisfy bin-digit?);
+*let oct-digit  = label "<oct-digit>"   (satisfy oct-digit?);
+*let hex-digit  = label "<hex-digit>"   (satisfy hex-digit?);
+
+*let lower      = label "<a-z>"         (satisfy lower?);
+*let upper      = label "<A-Z>"         (satisfy upper?);
+*let alpha      = label "<A-Z|a-z>"     (satisfy alpha?);
+*let alnum      = label "<A-Z|a-z|0-9>" (satisfy alnum?);
+
+*let space      = label "<space>"       (satisfy space?);
+*let whitespace = label "<whitespace>"  (satisfy whitespace?);

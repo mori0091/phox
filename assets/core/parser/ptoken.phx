@@ -1,0 +1,109 @@
+use ::core::*;
+use ::core::stream::*;
+use ::core::parser::{
+    Parser,
+    ParseResult,
+    Consumed,
+    Unconsumed,
+};
+use ::core::parser::parse_error::*;
+
+// -------------------------------------------------------------
+/// eof : Parser e stream ()
+*let eof = {
+    let take = @{Stream e s t c}.take_one;
+    let error
+        = expected @[err_end_of_input]
+        << unexpected
+        << err_token
+        ;
+    let f = \input. match (take input) {
+        Err _ => Unconsumed (Ok ((), input)),
+        Ok (x, _) => Unconsumed (Err (error x, input)),
+    };
+    Parser f
+};
+
+// -------------------------------------------------------------
+/// any_token : Parser e stream t
+*let any_token = {
+    let take = @{Stream e s t c}.take_one;
+    let error
+        = expected @[err_label "<token>"]
+        << unexpected
+        <| err_end_of_input
+        ;
+    let f = \input. match (take input) {
+        Err _ => Unconsumed (Err (error, input)),
+        Ok (ok, rest) => Consumed (Ok (ok, rest)),
+    };
+    Parser f
+};
+
+/// some_tokens : Int -> Parser e stream c
+*let some_tokens = \n. {
+    let take = @{Stream e s t c}.take_some n;
+    let error
+        = expected @[err_label (pp "<chunk of " n ++ " tokens>")]
+        << unexpected
+        <| err_end_of_input
+        ;
+    let f = \input. match (take input) {
+        Err _ => Unconsumed (Err (error, input)),
+        Ok (ok, rest) => Consumed (Ok (ok, rest)),
+    };
+    Parser f
+};
+
+// -------------------------------------------------------------
+/// satisfy : (t -> Bool) -> Parser e stream t;
+*let satisfy = \pred. {
+    let take  = @{Stream e s t c}.take_one;
+    let eoi   = unexpected err_end_of_input;
+    let error = unexpected << err_token;
+    let f = \input. match (take input) {
+        Err err           => Unconsumed (Err (eoi, input)),
+        Ok (actual, rest) => if (pred actual) {
+            Consumed (Ok (actual, rest))
+        } else {
+            Unconsumed (Err (error actual, input))
+        }
+    };
+    Parser f
+};
+
+// -------------------------------------------------------------
+/// token : t -> Parser e stream t;
+*let token = \eXpected. {
+    let take  = @{Stream e s t c}.take_one;
+    let eoi   = expected @[err_token eXpected] << unexpected <| err_end_of_input;
+    let error = expected @[err_token eXpected] << unexpected << err_token;
+    let pred  = @{Eq t}.(==) eXpected;
+    let f = \input. match (take input) {
+        Err err           => Unconsumed (Err (eoi, input)),
+        Ok (actual, rest) => if (pred actual) {
+            Consumed (Ok (actual, rest))
+        } else {
+            Unconsumed (Err (error actual, input))
+        }
+    };
+    Parser f
+};
+
+/// chunk : c -> Parser e stream c;
+*let chunk = \eXpected. {
+    let n = @{UpdatePosChunk Int a b}.update_pos_chunk 0 eXpected;
+    let take  = @{Stream e s t c}.take_some n;
+    let eoi   = expected @[err_chunk eXpected] << unexpected <| err_end_of_input;
+    let error = expected @[err_chunk eXpected] << unexpected << err_chunk;
+    let pred  = @{Eq c}.(==) eXpected;
+    let f = \input. match (take input) {
+        Err err           => Unconsumed (Err (eoi, input)),
+        Ok (actual, rest) => if (pred actual) {
+            Consumed (Ok (actual, rest))
+        } else {
+            Unconsumed (Err (error actual, input))
+        }
+    };
+    Parser f
+};

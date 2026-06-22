@@ -1,0 +1,137 @@
+use ::core::*;
+
+/// - `e` : error-item type
+type ParseError e = @{
+    unexpected_ : Option e,     // 0 or 1 *unexpected* error-item.
+    expected_   : @[e],         // 0 or more *expected* error-itmes.
+};
+
+// -------------------------------------------------------------
+*let replace_expected = \es.\ParseError pe. ParseError @{
+    unexpected_ = pe.unexpected_,
+    expected_ = es,
+};
+
+*let expected = \es.\ParseError pe. ParseError @{
+    unexpected_ = pe.unexpected_,
+    expected_ = pe.expected_ ++ es,
+};
+
+*let unexpected = \err. ParseError @{
+    unexpected_ = Some err,
+    expected_ = @[],
+};
+
+*let merge_errors = \(ParseError e1, p1).\(ParseError e2, p2). {
+    let (<) = @{Ord p}.(<);
+    if      (p1 < p2) (ParseError e2, p2)
+    else if (p2 < p1) (ParseError e1, p1)
+    else {
+        let p = p1;
+        let unexpected_ =
+            if      (some? e1.unexpected_) e1.unexpected_
+            else if (some? e2.unexpected_) e2.unexpected_
+            else None
+        ;
+        let expected_ = e1.expected_ ++ e2.expected_;
+        let perr = ParseError @{
+            unexpected_ = unexpected_,
+            expected_ = expected_,
+        };
+        (perr, p)
+    }
+};
+
+// -------------------------------------------------------------
+use ::core::fmt::{Pretty, Debug};
+
+impl Pretty (ParseError e) {
+    pp = \txt.\ParseError @{unexpected_, expected_}. {
+        let @{pp = pp_e} = @{Pretty e};
+        let msg = match (unexpected_) {
+            Some err => pp_e (txt ++ "\nunexpected ") err,
+            None => txt,
+        };
+        let msg2 = msg ++ "\nexpecting ";
+        match (len expected_) {
+            0 => msg,
+            1 => pp_e msg2 expected_[0],
+            2 => pp_e ((pp_e msg2 expected_[0]) ++ " or ") expected_[1],
+            _ => {
+                let Some (xs, last) = pop expected_;
+                let msg2 = pp msg2 (::core::fmt::sep_by ", " xs);
+                pp_e (msg2 ++ ", or ") last
+            }
+        }
+    };
+};
+
+impl Pretty (Debug (ParseError e)) {
+    pp = \txt.\Debug pe. @{Pretty (ParseError e)}.pp txt pe;
+};
+
+
+// -------------------------------------------------------------
+// === error-item constructors ===
+trait EoiError e {
+    err_end_of_input : e;
+};
+
+trait TokenError e t {
+    err_token : t -> e;
+};
+
+trait ChunkError e c {
+    err_chunk : c -> e;
+};
+
+trait ErrorLabel e {
+    err_label : ScalarString -> e;
+};
+
+// -------------------------------------------------------------
+/// Default error-item type.
+/// - `t` : token type
+/// - `c` : chunk type
+type ErrorItem t c
+    = E_Label ScalarString
+    | E_Token t
+    | E_Chunk c
+    | E_EndOfInput
+    ;
+
+impl EoiError (ErrorItem t c) {
+    err_end_of_input = E_EndOfInput;
+};
+
+impl TokenError (ErrorItem t c) t {
+    err_token = E_Token;
+};
+
+impl ChunkError (ErrorItem t c) c {
+    err_chunk = E_Chunk;
+};
+
+impl ErrorLabel (ErrorItem t c) {
+    err_label = E_Label;
+};
+
+// -------------------------------------------------------------
+use ::core::fmt::{Pretty, Debug};
+
+impl Pretty (ErrorItem t c) {
+    pp = \txt.\e. {
+        let @{pp = pp_token} = @{Pretty (Debug t)};
+        let @{pp = pp_chunk} = @{Pretty (Debug c)};
+        match (e) {
+            E_Label s    => txt ++ s,
+            E_Token x    => pp_token txt (Debug x),
+            E_Chunk x    => pp_chunk txt (Debug x),
+            E_EndOfInput => txt ++ "<eof>",
+        }
+    };
+};
+
+impl Pretty (Debug (ErrorItem t c)) {
+    pp = \txt.\Debug e. @{Pretty (ErrorItem t c)}.pp txt e;
+};

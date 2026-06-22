@@ -1,0 +1,69 @@
+use ::core::*;
+use ::core::stream::*;
+use ::core::parser::{
+    Parser,
+    ParseResult,
+    Consumed,
+    Unconsumed,
+};
+
+// -------------------------------------------------------------
+*let many_ = \@[zs..].\Parser f. {
+    let g = \input. {
+        let (xs, res, consumed) = for
+            (zs, f input, false)
+            (λ(_, r, _). match (r) {
+                Consumed   (Ok _) => true,
+                Unconsumed (Ok _) => true,
+                _ => false,
+            })
+            (λ(ys, r, c). match (r) {
+                Consumed   (Ok (y, rest)) => (push ys y, f rest, true),
+                Unconsumed (Ok (y, rest)) => (push ys y, f rest, c),
+            })
+        ;
+        match (res) {
+            Unconsumed (Err (_err, rest)) => if (consumed)
+                Consumed (Ok (xs, rest))
+            else
+                Unconsumed (Ok (xs, rest))
+            ,
+            // _ => res,
+            // > [!NOTE]
+            // > In this case, `_ => res` causes a *recursive type* error.
+            // > This is because the type of `res` is `ParseResult e i a`,
+            // > but the required type is `ParseResult e i @[a]`.
+            // > The following code avoids this problem
+            // > by performing pattern matching to decompose the value
+            // > and constructing the resulting value.
+            Consumed (Err (err, rest)) => Consumed (Err (err, rest)),
+        }
+    };
+    Parser g
+};
+
+*let many = \Parser f. many_ @[] (Parser f);
+
+*let many1 = \Parser f. {
+    let g = \input. match (f input) {
+        Consumed   (Ok (x, rest)) => {
+            let Parser g = many_ @[x] (Parser f);
+            g rest
+        },
+        Unconsumed (Ok (x, rest)) => {
+            let Parser g = many_ @[x] (Parser f);
+            g rest
+        },
+        // r => r,
+        // > [!NOTE]
+        // > In this case, `r => r` causes a *recursive type* error.
+        // > This is because the type of `r` is `ParseResult e i a`,
+        // > but the required type is `ParseResult e i @[a]`.
+        // > The following code avoids this problem
+        // > by performing pattern matching to decompose the value
+        // > and constructing the resulting value.
+        Consumed   (Err e) => Consumed   (Err e),
+        Unconsumed (Err e) => Unconsumed (Err e),
+    };
+    Parser g
+};
