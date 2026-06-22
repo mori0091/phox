@@ -7,86 +7,82 @@ use ::core::*;
 /// - `s t` : input type (requires `Iter s t`)
 /// - `t`   : token type
 /// - `c`   : chunk type
-/// - `cp`  : check-point type
-trait Stream e s t c cp {
+trait Stream e s t c {
     take_one  : s t -> Result e (t, s t);
     take_some : Int -> s t -> Result e (c, s t);
-    checkpoint: s t -> cp;
-    reset     : s t -> cp -> Result () (s t);
+};
+
+/// Interface for resetable stream type.
+///
+/// `ResetStream stream cp` where
+/// - `stream` : stream type
+/// - `cp`     : check-point type
+trait ResetStream stream cp {
+    checkpoint: stream -> cp;
+    reset     : stream -> cp -> Result () stream;
 };
 
 // -------------------------------------------------------------
 /// Factory methods for error type of stream.
 ///
-/// `StreamError e t c` where
+/// `StreamError e` where
 /// - `e` : error type
-/// - `t` : token type
-/// - `c` : chunk type
-trait StreamError e t c {
-    unexpected_token  : t -> e;
-    unexpected_chunk  : c -> e;
-    unexpected_message: ScalarString -> e;
-
-    expected_token    : t -> e;
-    expected_chunk    : c -> e;
-    expected_message  : ScalarString -> e;
-
-    message_token     : t -> e;
-    message_chunk     : c -> e;
-    message_message   : ScalarString -> e;
-
-    end_of_input      : e;
+trait StreamError e {
+    end_of_stream : e;
 };
 
 // -------------------------------------------------------------
 /// The most simple error type of stream,
-/// that satisfy `StreamError UnexpectedParse t c`.
-type UnexpectedParse = EndOfInput | UnexpectedParse;
+/// that satisfy `StreamError DefaultStreamError`.
+type DefaultStreamError = EndOfStream;
 
-impl StreamError UnexpectedParse t c {
-    unexpected_token   = \_. UnexpectedParse;
-    unexpected_chunk   = \_. UnexpectedParse;
-    unexpected_message = \_. UnexpectedParse;
+impl StreamError DefaultStreamError {
+    end_of_stream = EndOfStream;
+};
 
-    expected_token     = \_. UnexpectedParse;
-    expected_chunk     = \_. UnexpectedParse;
-    expected_message   = \_. UnexpectedParse;
+// ----
+use ::core::fmt::{Pretty, Debug};
 
-    message_token      = \_. UnexpectedParse;
-    message_chunk      = \_. UnexpectedParse;
-    message_message    = \_. UnexpectedParse;
+impl Pretty DefaultStreamError {
+    pp = \txt.\_. txt ++ "end of stream";
+};
 
-    end_of_input       = EndOfInput;
+impl Pretty (Debug DefaultStreamError) {
+    pp = \txt.\Debug _. txt ++ "end of stream";
 };
 
 // -------------------------------------------------------------
 /// Iterator-based stream.
 type IterStream s a = IterStream (s a);
 
-impl Stream e (IterStream s) t @[t] (IterStream s t) {
-    take_one = \IterStream xs. match (@{Iter s t}.next xs) {
-        None => Err @{StreamError e t @[t]}.end_of_input,
-        Some (x, xs) => Ok (x, IterStream xs),
-    };
-
-    take_some = \n.\IterStream xs. {
+impl Stream e (IterStream s) t @[t] {
+    take_one = {
         let @{next} = @{Iter s t};
-        let (c, opt, n') = for
-            (@[], Some xs, n)
-            (λ(c, opt, n). some? opt && 0 < n)
-            (λ(c, Some xs, n). match (next xs) {
-                None => (c, None, n),
-                Some (x, xs) => (push c x, Some xs, n - 1),
-            })
-        ;
-        match (opt) {
-            None => Err @{StreamError e t @[t]}.end_of_input,
-            Some xs => Ok (c, IterStream xs),
+        let error = @{StreamError e}.end_of_stream;
+        \IterStream xs. match (next xs) {
+            None => Err error,
+            Some (x, xs) => Ok (x, IterStream xs),
         }
     };
 
-    checkpoint = id;
-    reset = \_.\chkp. Ok chkp;
+    take_some = {
+        let @{next} = @{Iter s t};
+        let error = @{StreamError e}.end_of_stream;
+        \n.\IterStream xs. {
+            let (c, opt, n') = for
+                (@[], Some xs, n)
+                (λ(c, opt, n). some? opt && 0 < n)
+                (λ(c, Some xs, n). match (next xs) {
+                    None => (c, None, n),
+                    Some (x, xs) => (push c x, Some xs, n - 1),
+                })
+                ;
+            match (opt) {
+                None => Err error,
+                Some xs => Ok (c, IterStream xs),
+            }
+        }
+    };
 };
 
 // -------------------------------------------------------------
@@ -130,21 +126,26 @@ impl SplitAt Str ScalarValue {
 /// Slice-based stream.
 type SliceStream s a = SliceStream (s a);
 
-impl Stream e (SliceStream s) t (s t) (SliceStream s t) {
-    take_one = \SliceStream xs. match (@{Iter s t}.next xs) {
-        None => Err @{StreamError e t (s t)}.end_of_input,
-        Some (x, xs) => Ok (x, SliceStream xs),
-    };
-
-    take_some = \n.\SliceStream xs. {
-        match (@{SplitAt s t}.split_at n xs) {
-            None => Err @{StreamError e t (s t)}.end_of_input,
-            Some (c, xs) => Ok (c, SliceStream xs),
+impl Stream e (SliceStream s) t (s t) {
+    take_one = {
+        let @{next} = @{Iter s t};
+        let error = @{StreamError e}.end_of_stream;
+        \SliceStream xs. match (next xs) {
+            None => Err error,
+            Some (x, xs) => Ok (x, SliceStream xs),
         }
     };
 
-    checkpoint = id;
-    reset = \_.\chkp. Ok chkp;
+    take_some = {
+        let @{split_at} = @{SplitAt s t};
+        let error = @{StreamError e}.end_of_stream;
+        \n.\SliceStream xs. {
+            match (split_at n xs) {
+                None => Err error,
+                Some (c, xs) => Ok (c, SliceStream xs),
+            }
+        }
+    };
 };
 
 // -------------------------------------------------------------
@@ -216,6 +217,16 @@ let txtpos_base = TxtPos @{
     column = txtpos_base-column,
 };
 
+impl Pretty TxtPos {
+    pp = \txt.\TxtPos @{line, column}. {
+        pp (pp (pp txt line) ':') column
+    };
+};
+
+impl Pretty (Debug TxtPos) {
+    pp = \txt.\Debug pos. @{Pretty TxtPos}.pp txt pos;
+};
+
 impl UpdatePos TxtPos ScalarValue {
     update_pos = \TxtPos pos.\c.
         if (c == '\n')
@@ -258,56 +269,54 @@ type PosTrack p stream s t = PosTrack p (stream s t);
 
 // ----
 // Implementation of Stream for PosTrack based on SliceStream.
-impl Stream e (PosTrack p SliceStream s) t (s t) (PosTrack p SliceStream s t) {
-    take_one = \PosTrack pos input. {
-        match (@{Stream e (SliceStream s) t (s t) (SliceStream s t)}.take_one input) {
-            Err err => Err err,
-            Ok (token, rest) => {
-                let pos' = @{UpdatePos p t}.update_pos pos token;
-                Ok (token, PosTrack pos' rest)
-            },
-        }
-    };
-    take_some = \n.\PosTrack pos input. {
-        match (@{Stream e (SliceStream s) t (s t) (SliceStream s t)}.take_some n input) {
-            Err err => Err err,
-            Ok (chunk, rest) => {
-                // let pos' = fold @{UpdatePos p t}.update_pos pos chunk;
-                let pos' = @{UpdatePosChunk p s t}.update_pos_chunk pos chunk;
-                Ok (chunk, PosTrack pos' rest)
-            },
+impl Stream e (PosTrack p SliceStream s) t (s t) {
+    take_one = {
+        let take = @{Stream e (SliceStream s) t (s t)}.take_one;
+        let update_pos = @{UpdatePos p t}.update_pos;
+        \PosTrack pos input. {
+            match (take input) {
+                Err err => Err err,
+                Ok (token, rest) => Ok (token, PosTrack (update_pos pos token) rest),
+            }
         }
     };
 
-    checkpoint = id;
-    reset = \xs.\chkpt. Ok chkpt;
+    take_some = \n. {
+        let take = @{Stream e (SliceStream s) t (s t)}.take_some n;
+        let update_pos = @{UpdatePosChunk p s t}.update_pos_chunk;
+        \PosTrack pos input. {
+            match (take input) {
+                Err err => Err err,
+                Ok (chunk, rest) => Ok (chunk, PosTrack (update_pos pos chunk) rest),
+            }
+        }
+    };
 };
 
 // ----
 // Implementation of Stream for PosTrack based on IterStream.
-impl Stream e (PosTrack p IterStream s) t @[t] (PosTrack p IterStream s t) {
-    take_one = \PosTrack pos input. {
-        match (@{Stream e (IterStream s) t @[t] (IterStream s t)}.take_one input) {
-            Err err => Err err,
-            Ok (token, rest) => {
-                let pos' = @{UpdatePos p t}.update_pos pos token;
-                Ok (token, PosTrack pos' rest)
-            },
-        }
-    };
-    take_some = \n.\PosTrack pos input. {
-        match (@{Stream e (IterStream s) t @[t] (IterStream s t)}.take_some n input) {
-            Err err => Err err,
-            Ok (chunk, rest) => {
-                // let pos' = fold @{UpdatePos p t}.update_pos pos chunk;
-                let pos' = @{UpdatePosChunk p @[] t}.update_pos_chunk pos chunk;
-                Ok (chunk, PosTrack pos' rest)
-            },
+impl Stream e (PosTrack p IterStream s) t @[t] {
+    take_one = {
+        let take = @{Stream e (IterStream s) t @[t]}.take_one;
+        let update_pos = @{UpdatePos p t}.update_pos;
+        \PosTrack pos input. {
+            match (take input) {
+                Err err => Err err,
+                Ok (token, rest) => Ok (token, PosTrack (update_pos pos token) rest),
+            }
         }
     };
 
-    checkpoint = id;
-    reset = \xs.\chkpt. Ok chkpt;
+    take_some = \n. {
+        let take = @{Stream e (IterStream s) t @[t]}.take_some n;
+        let update_pos = @{UpdatePosChunk p @[] t}.update_pos_chunk;
+        \PosTrack pos input. {
+            match (take input) {
+                Err err => Err err,
+                Ok (chunk, rest) => Ok (chunk, PosTrack (update_pos pos chunk) rest),
+            }
+        }
+    };
 };
 
 // -------------------------------------------------------------
