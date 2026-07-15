@@ -197,14 +197,12 @@ impl fmt::Display for Value {
             Value::ArrayU64(s) => write!(f, "{}", s),
             Value::ArrayI64(s) => write!(f, "{}", s),
 
-            Value::DynArray(arr) => {
-                let args = &arr.borrow()[..];
-                let mut xs = Vec::with_capacity(args.len());
-                for arg in args {
-                    xs.push(format!("{}", arg));
-                }
-                write!(f, "@[{}]", xs.join(", "))
-            }
+            Value::DynArray(buf) => write!(f, "{}", BufDipslay(buf)),
+            Value::DynArrayU8(buf) => write!(f, "{}", BufDipslay(buf)),
+            Value::DynArrayU16(buf) => write!(f, "{}", BufDipslay(buf)),
+            Value::DynArrayU32(buf) => write!(f, "{}", BufDipslay(buf)),
+            Value::DynArrayU64(buf) => write!(f, "{}", BufDipslay(buf)),
+            Value::DynArrayI64(buf) => write!(f, "{}", BufDipslay(buf)),
         }
     }
 }
@@ -225,6 +223,19 @@ impl <T: Clone + fmt::Display> fmt::Display for Slice<T> {
                 write!(f, "@[{}]", xs.join(", "))
             }
         }
+    }
+}
+
+struct BufDipslay<'a, T>(&'a Buf<T>);
+
+impl <T: Clone + fmt::Display> fmt::Display for BufDipslay<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let args = &self.0.borrow()[..];
+        let mut xs = Vec::with_capacity(args.len());
+        for arg in args {
+            xs.push(format!("{}", arg));
+        }
+        write!(f, "@![{}]", xs.join(", "))
     }
 }
 
