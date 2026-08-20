@@ -2,9 +2,9 @@ use ::core::*;
 
 /// Interface for stream type.
 ///
-/// `Stream e s t c cp` where
+/// `Stream e s t c` where
 /// - `e`   : error type
-/// - `s t` : input type (requires `Iter s t`)
+/// - `s t` : input type
 /// - `t`   : token type
 /// - `c`   : chunk type
 trait Stream e s t c {
