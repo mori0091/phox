@@ -8,12 +8,12 @@ use ::core::parser::*;
 // -------------------------------------------------------------
 use ::core::parser::ptoken;
 
-*let eof         = ptoken::eof         : (Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ());
-*let any_token   = ptoken::any_token   : (Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ScalarValue);
-*let some_tokens = ptoken::some_tokens : (Int -> Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ScalarString);
-*let satisfy     = ptoken::satisfy     : ((ScalarValue -> Bool) -> Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ScalarValue);
-*let token       = ptoken::token       : (ScalarValue -> Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ScalarValue);
-*let chunk       = ptoken::chunk       : (ScalarString -> Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ScalarString);
+let eof         = ptoken::eof         : (Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ());
+let any_token   = ptoken::any_token   : (Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ScalarValue);
+let some_tokens = ptoken::some_tokens : (Int -> Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ScalarString);
+let satisfy     = ptoken::satisfy     : ((ScalarValue -> Bool) -> Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ScalarValue);
+let token       = ptoken::token       : (ScalarValue -> Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ScalarValue);
+let chunk       = ptoken::chunk       : (ScalarString -> Parser (ParseError (ErrorItem ScalarValue ScalarString)) (PosTrack TxtPos SliceStream Str ScalarValue) ScalarString);
 
 // -------------------------------------------------------------
 *let one_of  = \xs. satisfy (\c. any? |(c `@{Eq a}.(==)`) xs);
@@ -22,15 +22,15 @@ use ::core::parser::ptoken;
 // -------------------------------------------------------------
 use ::core::ctype::*;
 
-*let digit      = label "<digit>"       (satisfy digit?);
-*let bin-digit  = label "<bin-digit>"   (satisfy bin-digit?);
-*let oct-digit  = label "<oct-digit>"   (satisfy oct-digit?);
-*let hex-digit  = label "<hex-digit>"   (satisfy hex-digit?);
+let digit      = label "<digit>"       (satisfy digit?);
+let bin-digit  = label "<bin-digit>"   (satisfy bin-digit?);
+let oct-digit  = label "<oct-digit>"   (satisfy oct-digit?);
+let hex-digit  = label "<hex-digit>"   (satisfy hex-digit?);
 
-*let lower      = label "<a-z>"         (satisfy lower?);
-*let upper      = label "<A-Z>"         (satisfy upper?);
-*let alpha      = label "<A-Z|a-z>"     (satisfy alpha?);
-*let alnum      = label "<A-Z|a-z|0-9>" (satisfy alnum?);
+let lower      = label "<a-z>"         (satisfy lower?);
+let upper      = label "<A-Z>"         (satisfy upper?);
+let alpha      = label "<A-Z|a-z>"     (satisfy alpha?);
+let alnum      = label "<A-Z|a-z|0-9>" (satisfy alnum?);
 
-*let space      = label "<space>"       (satisfy space?);
-*let whitespace = label "<whitespace>"  (satisfy whitespace?);
+let space      = label "<space>"       (satisfy space?);
+let whitespace = label "<whitespace>"  (satisfy whitespace?);
