@@ -12,15 +12,15 @@ trait Stream e s t c {
     take_some : Int -> s t -> Result e (c, s t);
 };
 
-/// Interface for resetable stream type.
-///
-/// `ResetStream stream cp` where
-/// - `stream` : stream type
-/// - `cp`     : check-point type
-trait ResetStream stream cp {
-    checkpoint: stream -> cp;
-    reset     : stream -> cp -> Result () stream;
-};
+// /// Interface for resetable stream type.
+// ///
+// /// `ResetStream stream cp` where
+// /// - `stream` : stream type
+// /// - `cp`     : check-point type
+// trait ResetStream stream cp {
+//     checkpoint: stream -> cp;
+//     reset     : stream -> cp -> Result () stream;
+// };
 
 // -------------------------------------------------------------
 /// Factory methods for error type of stream.
