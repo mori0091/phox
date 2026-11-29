@@ -1,0 +1,30 @@
+use ::core::*;
+use ::core::stream::*;
+use ::core::parser::{
+    Parser,
+    ParseResult,
+    Consumed,
+    Unconsumed,
+};
+use ::core::parser::parse_error::*;
+
+// -------------------------------------------------------------
+*let attempt = \Parser f. {
+    let g = \input. match (f input) {
+        Consumed (Err (err, _)) => Unconsumed (Err (err, input)),
+        r => r,
+    };
+    Parser g
+};
+
+// -------------------------------------------------------------
+*let map_parse-error = \error-f.\Parser f. {
+    let g = \input. match (f input) {
+        Consumed   (Err (err, rest)) => Consumed   (Err (error-f err, rest)),
+        Unconsumed (Err (err, rest)) => Unconsumed (Err (error-f err, rest)),
+        r => r,
+    };
+    Parser g
+};
+
+*let label = \s. map_parse-error (replace_expected @[err_label s]);

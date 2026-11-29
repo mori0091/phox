@@ -185,6 +185,30 @@ let enumerate = zip (counter 0);
 };
 
 // -------------------------------------------------------------
+// *let any? = \pred.\xs. xs |> map pred |> fold (||) false;
+*let any? = \pred.\it. {
+    let @{next} = @{Iter s a};
+    let (res, _) = for
+        (false, next it)
+        (\(b, opt). !b && some? opt)
+        (\(_, Some (x, it)). (pred x, next it))
+    ;
+    res
+};
+
+// -------------------------------------------------------------
+// *let all? = \pred.\xs. xs |> map pred |> fold (&&) true;
+*let all? = \pred.\it. {
+    let @{next} = @{Iter s a};
+    let (res, _) = for
+        (true, next it)
+        (\(b, opt). b && some? opt)
+        (\(_, Some (x, it)). (pred x, next it))
+    ;
+    res
+};
+
+// -------------------------------------------------------------
 trait Sink ci a co {
     update: ci -> a -> ci;
     finish: ci -> co;

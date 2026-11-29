@@ -1,0 +1,67 @@
+use ::core::*;
+use ::core::stream::*;
+
+mod parse_error;
+use parse_error::*;
+
+type ParseResult e i o = Consumed (Result (e, i) (o, i)) | Unconsumed (Result (e, i) (o, i));
+
+type Parser e i o = Parser (i -> ParseResult e i o);
+
+// -------------------------------------------------------------
+use ::core::fmt::{Pretty, Debug};
+
+impl Pretty (Debug (Parser e i o)) {
+    pp = \txt.\_. txt ++ "<parser>";
+};
+
+impl Pretty (Parser e i o) {
+    pp = \txt.\_. txt ++ "<parser>";
+};
+
+// -------------------------------------------------------------
+/// parse : Parser e i o -> i -> Result (e, i) (o, i);
+*let parse = \Parser f.\input. match (f input) {
+    Consumed r => r,
+    Unconsumed r => r,
+};
+
+// -------------------------------------------------------------
+*let parse_test = \p.\input. {
+    match (parse p input) {
+        Ok  (ok , rest) => {
+            @{Pretty o}.pp "" (Debug ok)
+        },
+        Err (err, rest) => {
+            let pos = @{CalcPos p s}.calc_pos input rest;
+            let @{pp = pp_err} = @{Pretty (ParseError e)};
+            let @{pp = pp_pos} = @{Pretty p};
+            let @{pp} = @{Pretty ScalarValue};
+            let msg = pp_err "parse error: " err;
+            let msg = pp msg '\n';
+            let msg = pp_pos msg pos;
+            let msg = pp msg ':';
+            msg
+        },
+    }
+};
+
+// -------------------------------------------------------------
+// === generic parsers (depending on error type and stream type) ===
+mod ptoken;
+
+// === generic parser combinators ===
+mod pcombinator;
+use pcombinator::*;
+
+mod prepeat;
+use prepeat::*;
+
+mod pchoice;
+use pchoice::*;
+
+// -------------------------------------------------------------
+// === (for ease to use) ===
+// === parsers specialized for a concrete error type and stream type. ===
+mod text_parser;
+mod tokens_parser;

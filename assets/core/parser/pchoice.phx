@@ -1,0 +1,60 @@
+use ::core::*;
+use ::core::stream::*;
+use ::core::parser::{
+    Parser,
+    ParseResult,
+    Consumed,
+    Unconsumed,
+};
+use ::core::parser::parse_error::*;
+
+// -------------------------------------------------------------
+// *let choice = \@[Parser f, ps..]. {
+//     let g = \input. {
+//         let (res, _) = for
+//             (f input, ps)
+//             (λ(_, ps). 0 < len ps)
+//             (λ(res, @[Parser f, ps..]). match (res) {
+//                 Unconsumed (Err _) => (f input, ps),
+//                 _ => (res, @[]),
+//             })
+//         ;
+//         res
+//     };
+//     Parser g
+// };
+*let choice = \@[Parser f, ps..]. {
+    let g = \input. {
+        let empty-err = ParseError @{unexpected_ = None, expected_ = @[]};
+        let err0 = (empty-err, 0);
+        let (res, err, _) = for
+            (f input, err0, ps)
+            (λ(_, _, ps). 0 < len ps)
+            (λ(res, err, @[Parser f, ps..]). match (res) {
+                Unconsumed (Err (pe, _)) => {
+                    let err = merge_errors err (pe, 0);
+                    (f input, err, ps)
+                },
+                Consumed (Err (pe, rest)) => {
+                    let err = merge_errors err (pe, 0);
+                    (Consumed (Err (err.0, rest)), err, @[])
+                },
+                _ => (res, err0, @[]),
+            })
+        ;
+        match (res) {
+            Unconsumed (Err (pe, rest)) => {
+                let (pe, _) = merge_errors err (pe, 0);
+                Unconsumed (Err (pe, rest))
+            },
+            Consumed (Err (pe, rest)) => {
+                let (pe, _) = merge_errors err (pe, 0);
+                Consumed (Err (pe, rest))
+            },
+            _ => res,
+        }
+    };
+    Parser g
+};
+
+*let or = \p1.\p2. choice @[p1, p2];

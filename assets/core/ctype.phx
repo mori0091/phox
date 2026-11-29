@@ -1,0 +1,66 @@
+use ::core::*;
+
+*let digit? = \c. match (c) {
+    '0' => true, '1' => true, '2' => true, '3' => true, '4' => true,
+    '5' => true, '6' => true, '7' => true, '8' => true, '9' => true,
+    _   => false,
+};
+
+*let bin-digit? = \c. match (c) {
+    '0' => true, '1' => true,
+    _   => false,
+};
+
+*let oct-digit? = \c. match (c) {
+    '0' => true, '1' => true, '2' => true, '3' => true, '4' => true,
+    '5' => true, '6' => true, '7' => true,
+    _   => false,
+};
+
+*let hex-digit? = \c. match (c) {
+    '0' => true, '1' => true, '2' => true, '3' => true, '4' => true,
+    '5' => true, '6' => true, '7' => true, '8' => true, '9' => true,
+    'a' => true, 'b' => true, 'c' => true, 'd' => true, 'e' => true, 'f' => true,
+    'A' => true, 'B' => true, 'C' => true, 'D' => true, 'E' => true, 'F' => true,
+    _   => false,
+};
+
+*let lower? = \c. match (c) {
+    'a' => true, 'b' => true, 'c' => true, 'd' => true, 'e' => true,
+    'f' => true, 'g' => true, 'h' => true, 'i' => true, 'j' => true,
+    'k' => true, 'l' => true, 'm' => true, 'n' => true, 'o' => true,
+    'p' => true, 'q' => true, 'r' => true, 's' => true, 't' => true,
+    'u' => true, 'v' => true, 'w' => true, 'x' => true, 'y' => true,
+    'z' => true,
+    _   => false,
+};
+
+*let upper? = \c. match (c) {
+    'A' => true, 'B' => true, 'C' => true, 'D' => true, 'E' => true,
+    'F' => true, 'G' => true, 'H' => true, 'I' => true, 'J' => true,
+    'K' => true, 'L' => true, 'M' => true, 'N' => true, 'O' => true,
+    'P' => true, 'Q' => true, 'R' => true, 'S' => true, 'T' => true,
+    'U' => true, 'V' => true, 'W' => true, 'X' => true, 'Y' => true,
+    'Z' => true,
+    _   => false,
+};
+
+*let alpha? = \c. lower? c || upper? c;
+
+*let alnum? = \c. digit? c || alpha? c;
+
+*let space? = \c. match (c) {
+    ' '  => true,
+    '\t' => true,               // horizontal-tab
+    _    => false,
+};
+
+*let whitespace? = \c. match (c) {
+    ' '     => true,
+    '\t'    => true,            // horizontal-tab
+    '\n'    => true,            // line-feed
+    '\r'    => true,            // caridge-return
+    '\u{B}' => true,            // vertical-tab
+    '\u{C}' => true,            // form-feed
+    _       => false,
+};
