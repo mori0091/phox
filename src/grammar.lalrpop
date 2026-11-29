@@ -456,8 +456,8 @@ ProcExpr: Expr = {
 };
 
 Proc: Expr = {
-    "proc" "()" <expr:Expr> => Expr::proc(vec![], expr),
-    "proc" "(" <args:SepByComma0<Pat>> ")" <expr:Expr> => Expr::proc(args, expr),
+    "proc" "()" <expr:ProcBlock> => Expr::proc(vec![], expr),
+    "proc" "(" <args:SepByComma0<Pat>> ")" <expr:ProcBlock> => Expr::proc(args, expr),
 };
 
 ProcCall: Expr = {
