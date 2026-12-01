@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use indexmap::IndexMap;
 use lalrpop_util::ParseError;
 
@@ -25,6 +27,28 @@ use loader::*;
 
 pub const DEFAULT_USER_ROOT_MODULE_NAME: &str = "__main__";
 
+pub struct SpecializedCache {
+    cache: HashMap<String, ExprBody>,
+}
+
+impl SpecializedCache {
+    pub fn new() -> Self {
+        Self { cache: HashMap::new() }
+    }
+
+    pub fn make_key(name: &Symbol, ty: &Type) -> String {
+        format!("{} : {}", name.qual(), ty.qual())
+    }
+
+    pub fn query(&self, key: &String) -> Option<&ExprBody> {
+        self.cache.get(key)
+    }
+
+    pub fn register(&mut self, key: String, expr: ExprBody) {
+        self.cache.insert(key, expr);
+    }
+}
+
 pub struct PhoxEngine {
     pub ctx: UnifiedContext,
     pub roots: RootModules,
@@ -34,6 +58,7 @@ pub struct PhoxEngine {
     pub starlet_env: StarletEnv,                      // starlet_env ; the set of `SchemeTeamplate<TypedStarlet>`s for each defined `*let`.
     pub impl_env: ImplEnv,                            // impl_env ; the set of `SchemeTeamplate<TypedImpl>`s for each defined `impl`.
     pub globals: vm::GlobalEnv,
+    pub cache: SpecializedCache,
 }
 
 impl PhoxEngine {
@@ -47,6 +72,7 @@ impl PhoxEngine {
             starlet_env: StarletEnv::new(),
             impl_env: ImplEnv::new(),
             globals: vm::GlobalEnv::new(),
+            cache: SpecializedCache::new(),
         };
 
         match phox.boot() {
@@ -195,20 +221,60 @@ impl PhoxEngine {
 
     /// Resolve and infer type scheme for each items.
     pub fn compile_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<TypeScheme, Error> {
-        // let mod_path = module.borrow().path().pretty();
-        // eprintln!("mod {mod_path}", );
+        #[cfg(feature = "debug-log")]
+        {
+            let mod_path = module.borrow().path();
+            let indent = " | ".repeat(mod_path.len() - 1);
+            let mod_path = mod_path.pretty();
+            // log for debug
+            eprintln!("{indent}mod {mod_path}");
+        }
 
-        // eprintln!("  {mod_path} resolve, infer, register...");
+        #[cfg(feature = "debug-log")]
+        use std::time::Instant;
+
+        #[cfg(feature = "debug-log")]
+        let t0 = Instant::now();
+
+        // -------------------------------------------------------------------
+        // === resolve, infer, register ===
         let ty = self.infer_items(module, items)?;
-        // eprintln!("  ty: {}", ty.repr(&mut self.ctx));
 
-        // eprintln!("  {mod_path} solve...");
+        // -------------------------------------------------------------------
+        #[cfg(feature = "debug-log")]
+        let t1 = Instant::now();
+
+        // -------------------------------------------------------------------
+        // === solve ===
         self.solve_items(module, items)?;
-        // eprintln!("  ty: {}", ty.repr(&mut self.ctx));
 
-        // eprintln!("  {mod_path} apply...");
+        // -------------------------------------------------------------------
+        #[cfg(feature = "debug-log")]
+        let t2 = Instant::now();
+
+        // -------------------------------------------------------------------
+        // === apply ===
         self.apply_items(module, items)?;
 
+        // -------------------------------------------------------------------
+        #[cfg(feature = "debug-log")]
+        let t3 = Instant::now();
+
+        #[cfg(feature = "debug-log")]
+        {
+            let mod_path = module.borrow().path();
+            let indent = " | ".repeat(mod_path.len() - 1);
+            let mod_path = mod_path.pretty();
+            // log for debug
+            eprintln!("{indent} └- {mod_path} ({:?} = {:?} + {:?} + {:?})",
+                      t3.duration_since(t0), // total
+                      t1.duration_since(t0), //   resolve, infer, register
+                      t2.duration_since(t1), //   solve
+                      t3.duration_since(t2)  //   apply
+            );
+        }
+
+        // -------------------------------------------------------------------
         let icx = &mut self.get_infer_ctx(module);
         let sch = generalize(&mut self.ctx, icx, &ty);
         Ok(sch)

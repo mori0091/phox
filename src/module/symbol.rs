@@ -110,3 +110,18 @@ impl Symbol {
         }
     }
 }
+
+impl Symbol {
+    /// Qualified name
+    pub fn qual(&self) -> String {
+        match self {
+            Symbol::Local(name) => {
+                PathComponent::Name(name.to_string()).pretty()
+            }
+            Symbol::Unique(path) => {
+                path.pretty()
+            }
+            other => other.to_string()
+        }
+    }
+}
