@@ -1,4 +1,5 @@
 use crate::api::PhoxEngine;
+use crate::api::SpecializedCache;
 use crate::resolve::*;
 use crate::syntax::ast::*;
 use crate::typesys::*;
@@ -97,6 +98,20 @@ pub fn apply_trait_impls_expr(
         }
         ExprBody::Var(name) => {
             if phox.get_infer_ctx(module).is_trait_member(name) {
+                let key = SpecializedCache::make_key(name, ty);
+                if let Some(cached_expr_inst_body) = phox.cache.query(&key) {
+                    expr.body = cached_expr_inst_body.clone();
+                    return Ok(())
+                }
+
+                #[cfg(feature = "debug-log")]
+                {
+                    // log for debug
+                    let mod_path = module.borrow().path();
+                    let indent = " | ".repeat(mod_path.len());
+                    eprintln!("{indent} <method> {} : {}", name.pretty(), ty.pretty());
+                }
+
                 let mut matches = Vec::new();
                 for tmpl in phox.impl_env.iter() {
                     if !tmpl.scheme_ref().target.members.iter().any(|(sym, _e, _ty)| sym == name) {
@@ -143,6 +158,7 @@ pub fn apply_trait_impls_expr(
 
                             apply_trait_impls_expr(phox, module, &mut expr_inst)?;
                         }
+                        phox.cache.register(key, expr_inst.body.clone());
                         expr.body = expr_inst.body;
                         // expr.ty は既に推論済みなのでそのままでOK
                     }
@@ -155,6 +171,20 @@ pub fn apply_trait_impls_expr(
                 }
             }
             else if phox.starlet_env.is_starlet(&name) {
+                let key = SpecializedCache::make_key(name, ty);
+                if let Some(cached_expr_inst_body) = phox.cache.query(&key) {
+                    expr.body = cached_expr_inst_body.clone();
+                    return Ok(())
+                }
+
+                #[cfg(feature = "debug-log")]
+                {
+                    // log for debug
+                    let mod_path = module.borrow().path();
+                    let indent = " | ".repeat(mod_path.len());
+                    eprintln!("{indent} <*let> {} : {}", name.pretty(), ty.pretty());
+                }
+
                 let mut matches = Vec::new();
                 let tmpls = phox.starlet_env.get_by_name(&name);
                 for tmpl in tmpls.iter() {
@@ -199,6 +229,7 @@ pub fn apply_trait_impls_expr(
 
                             apply_trait_impls_expr(phox, module, &mut expr_inst)?;
                         }
+                        phox.cache.register(key, expr_inst.body.clone());
                         expr.body = expr_inst.body;
                         // expr.ty は既に推論済みなのでそのままでOK
                     }
@@ -222,6 +253,19 @@ pub fn apply_trait_impls_expr(
         }
         ExprBody::TraitRecord(head) => {
             // eprintln!("[apply] @{{{}}}: {}", head, ty.repr(&mut phox.ctx));
+            let key = SpecializedCache::make_key(&head.name, ty);
+            if let Some(cached_expr_inst_body) = phox.cache.query(&key) {
+                expr.body = cached_expr_inst_body.clone();
+                return Ok(())
+            }
+
+            #[cfg(feature = "debug-log")]
+            {
+                // log for debug
+                let mod_path = module.borrow().path();
+                let indent = " | ".repeat(mod_path.len());
+                eprintln!("{indent} <trait-record> {} : {}", head.name.pretty(), ty.pretty());
+            }
 
             let body = make_record_from_trait(phox, head, &ty.clone())?;
             expr.body = body;
@@ -231,6 +275,7 @@ pub fn apply_trait_impls_expr(
             resolve_expr(phox, module, symbol_env, param_map, expr)?;
 
             apply_trait_impls_expr(phox, module, expr)?;
+            phox.cache.register(key, expr.body.clone());
         }
         ExprBody::Lit(_) => {}
     }

@@ -292,3 +292,57 @@ impl Pretty for Type {
         self.rename_var(&mut VarNameMap::new()).to_string()
    }
 }
+
+impl Type {
+    /// Qualified name
+    pub fn qual(&self) -> String {
+        self.rename_var(&mut VarNameMap::new()).qual_string()
+    }
+
+    pub fn qual_string(&self) -> String {
+        match self {
+            Type::Var(v) => format!("{}", v),
+            Type::Con(name) => format!("{}", name.qual()),
+            Type::Fun(a, b) => {
+                // 左側は必要なら括弧
+                match **a {
+                    Type::Fun(_, _) => format!("({}) -> {}", a.qual_string(), b.qual_string()),
+                    _ => format!("{} -> {}", a.qual_string(), b.qual_string()),
+                }
+            }
+            Type::App(fun, arg) => {
+                match **arg {
+                    TypeExpr::Ty(ref ty) => match ty {
+                        Type::Fun(_, _) | Type::App(_, _) => format!("{} ({})", fun.qual(), arg.qual()),
+                        _ => format!("{} {}", fun.qual(), arg.qual()),
+                    }
+                }
+            }
+            Type::Array(ty) => {
+                format!("@[{}]", ty.qual_string())
+            }
+            Type::Tuple(ts) => {
+                assert!(!ts.is_empty());
+                if ts.len() == 1 {
+                    format!("({},)", ts[0].qual_string())
+                }
+                else {
+                    let s: Vec<String> = ts.iter().map(|t| t.qual_string()).collect();
+                    format!("({})", s.join(", "))
+                }
+            }
+            Type::Record(fields) => {
+                if fields.is_empty() {
+                    format!("@{{}}")
+                }
+                else {
+                    let s: Vec<String>
+                        = fields.iter()
+                                .map(|(k, v)| format!("{}: {}", PathComponent::Name(k.clone()).pretty(), v.qual_string()))
+                                .collect();
+                    format!("@{{ {} }}", s.join(", "))
+                }
+            }
+        }
+    }
+}

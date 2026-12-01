@@ -11,3 +11,7 @@ logos = "0.14"
 
 [build-dependencies]
 lalrpop = "0.22"
+
+[features]
+default = []
+debug-log = []

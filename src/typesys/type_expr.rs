@@ -83,3 +83,12 @@ impl fmt::Display for TypeExpr {
         }
     }
 }
+
+impl TypeExpr {
+    /// Qualified name
+    pub fn qual(&self) -> String {
+        match self {
+            Self::Ty(ty) => ty.qual_string()
+        }
+    }
+}
