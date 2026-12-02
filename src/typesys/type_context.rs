@@ -37,13 +37,11 @@ impl TypeContext {
             }
             Type::Con(_name) => false,
 
-            Type::ProcType(p) => match p {
-                ProcType::DynArray(ty) => {
-                    self.occurs_in(tv, ty)
-                }
-                ProcType::Proc(args, ty) => {
-                    args.iter().any(|t| self.occurs_in(tv, t)) || self.occurs_in(tv, ty)
-                }
+            Type::DynArray(ty) => {
+                self.occurs_in(tv, ty)
+            }
+            Type::Proc(args, ty) => {
+                args.iter().any(|t| self.occurs_in(tv, t)) || self.occurs_in(tv, ty)
             }
         }
     }
@@ -123,23 +121,18 @@ impl TypeContext {
                 Ok(())
             }
 
-            (Type::ProcType(p1), Type::ProcType(p2)) => match (p1, p2) {
-                (ProcType::DynArray(t1), ProcType::DynArray(t2)) => {
-                    self.unify(t1, t2)
+            (Type::DynArray(t1), Type::DynArray(t2)) => {
+                self.unify(t1, t2)
+            }
+            (Type::Proc(args1, t1), Type::Proc(args2, t2)) if args1.len() == args2.len() => {
+                for (a1, a2) in args1.iter().zip(args2.iter()) {
+                    self.unify(a1, a2)?;
                 }
-                (ProcType::Proc(args1, t1), ProcType::Proc(args2, t2)) if args1.len() == args2.len() => {
-                    for (a1, a2) in args1.iter().zip(args2.iter()) {
-                        self.unify(a1, a2)?;
-                    }
-                    self.unify(t1, t2)
-                }
-                _ => {
-                    Err(Error::TypeMismatch(a.clone(), b.clone()))
-                }
+                self.unify(t1, t2)
             }
 
-            (Type::ProcType(ProcType::DynArray(ty)), Type::App(f, x)) |
-            (Type::App(f, x), Type::ProcType(ProcType::DynArray(ty))) => {
+            (Type::DynArray(ty), Type::App(f, x)) |
+            (Type::App(f, x), Type::DynArray(ty)) => {
                 self.unify(f.as_ref_type(), &Type::Con(Symbol::dynarray()))?;
                 self.unify(ty, x.as_ref_type())?;
                 Ok(())

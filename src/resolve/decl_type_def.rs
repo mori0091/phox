@@ -116,7 +116,7 @@ pub fn resolve_raw_type(
                 tys.push(ty);
             }
             let ty = resolve_raw_type(phox, module, symbol_env, rty, param_map)?;
-            Type::ProcType(ProcType::Proc(tys, Box::new(ty)))
+            Type::Proc(tys, Box::new(ty))
         }
     };
     Ok(ty)

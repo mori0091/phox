@@ -683,7 +683,7 @@ pub fn infer_expr(
             let (t_body, cbody) = infer_expr(phox, module, &mut icx2, expr)?;
             cs.extend(cbody);
 
-            let ty = Type::ProcType(ProcType::Proc(t_args, Box::new(t_body)));
+            let ty = Type::Proc(t_args, Box::new(t_body));
             (ty, cs)
         }
         ExprBody::ProcCall(f, args) => {
@@ -697,7 +697,7 @@ pub fn infer_expr(
                 cs.extend(ca);
             }
             let tr = Type::Var(phox.ctx.ty.fresh_var_id());
-            let tf2 = Type::ProcType(ProcType::Proc(tys, Box::new(tr.clone())));
+            let tf2 = Type::Proc(tys, Box::new(tr.clone()));
             cs.push(Constraint::type_eq(&tf, &tf2));
             (tr, cs)
         }

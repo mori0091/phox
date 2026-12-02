@@ -16,19 +16,15 @@ pub enum Type {
     Tuple(Vec<Type>),
     Record(Vec<(String, Type)>),
 
-    ProcType(ProcType),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ProcType {
-    DynArray(Box<Type>),        // dynamic array
     Proc(Vec<Type>, Box<Type>), // procedure w/ or w/o side-effects
+    DynArray(Box<Type>),        // dynamic array
 }
 
 impl Type {
     pub fn is_pure(&self) -> bool {
         match self {
-            Type::ProcType(_) => false,
+            Type::Proc(_, _)  => false,
+            Type::DynArray(_) => false,
             Type::App(f, _x) => {
                 let tycon = f.as_ref_type();
                 tycon != &Type::Con(Symbol::dynarray())
@@ -125,13 +121,11 @@ impl Type {
             Type::Array(ty) => {
                 ty.contains_type_var()
             },
-            Type::ProcType(p) => match p {
-                ProcType::DynArray(ty) => {
-                    ty.contains_type_var()
-                }
-                ProcType::Proc(args, ty) => {
-                    args.iter().any(|t| t.contains_type_var()) || ty.contains_type_var()
-                }
+            Type::DynArray(ty) => {
+                ty.contains_type_var()
+            },
+            Type::Proc(args, ty) => {
+                args.iter().any(|t| t.contains_type_var()) || ty.contains_type_var()
             }
         }
     }
@@ -160,16 +154,14 @@ impl ApplySubst for Type {
                 Type::Record(fields2)
             }
 
-            Type::ProcType(p) => match p {
-                ProcType::DynArray(ty) => {
-                    let ty = ty.apply_subst(subst);
-                    Type::ProcType(ProcType::DynArray(Box::new(ty)))
-                }
-                ProcType::Proc(args, ty) => {
-                    let args: Vec<_> = args.iter().map(|arg| arg.apply_subst(subst)).collect();
-                    let ty = ty.apply_subst(subst);
-                    Type::ProcType(ProcType::Proc(args, Box::new(ty)))
-                }
+            Type::DynArray(ty) => {
+                let ty = ty.apply_subst(subst);
+                Type::DynArray(Box::new(ty))
+            }
+            Type::Proc(args, ty) => {
+                let args: Vec<_> = args.iter().map(|arg| arg.apply_subst(subst)).collect();
+                let ty = ty.apply_subst(subst);
+                Type::Proc(args, Box::new(ty))
             }
         }
     }
@@ -204,16 +196,14 @@ impl FreeVars for Type {
                 }
             }
 
-            Type::ProcType(p) => match p {
-                ProcType::DynArray(ty) => {
-                    ty.free_vars(ctx, acc);
+            Type::DynArray(ty) => {
+                ty.free_vars(ctx, acc);
+            }
+            Type::Proc(args, ty) => {
+                for t in args {
+                    t.free_vars(ctx, acc);
                 }
-                ProcType::Proc(args, ty) => {
-                    for t in args {
-                        t.free_vars(ctx, acc);
-                    }
-                    ty.free_vars(ctx, acc);
-                }
+                ty.free_vars(ctx, acc);
             }
         }
     }
@@ -252,16 +242,14 @@ impl Repr for Type {
                 )
             }
 
-            Type::ProcType(p) => match p {
-                ProcType::DynArray(ty) => {
-                    let ty = ty.repr(ctx);
-                    Type::ProcType(ProcType::DynArray(Box::new(ty)))
-                }
-                ProcType::Proc(args, ty) => {
-                    let args: Vec<_> = args.iter().map(|arg| arg.repr(ctx)).collect();
-                    let ty = ty.repr(ctx);
-                    Type::ProcType(ProcType::Proc(args, Box::new(ty)))
-                }
+            Type::DynArray(ty) => {
+                let ty = ty.repr(ctx);
+                Type::DynArray(Box::new(ty))
+            }
+            Type::Proc(args, ty) => {
+                let args: Vec<_> = args.iter().map(|arg| arg.repr(ctx)).collect();
+                let ty = ty.repr(ctx);
+                Type::Proc(args, Box::new(ty))
             }
         }
     }
@@ -313,20 +301,10 @@ impl fmt::Display for Type {
                 }
             }
 
-            Type::ProcType(p) => {
-                write!(f, "{}", p)
-            }
-        }
-    }
-}
-
-impl fmt::Display for ProcType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ProcType::DynArray(a) => {
+            Type::DynArray(a) => {
                 write!(f, "DynArray {}", a)
             }
-            ProcType::Proc(args, ty) => {
+            Type::Proc(args, ty) => {
                 let s: Vec<String> = args.iter().map(|t| t.to_string()).collect();
                 write!(f, "proc({}) -> {}", s.join(", "), ty)
             }
@@ -367,16 +345,14 @@ impl RenameForPretty for Type {
                 )
             }
 
-            Type::ProcType(p) => match p {
-                ProcType::DynArray(ty) => {
-                    let ty = ty.rename_var(map);
-                    Type::ProcType(ProcType::DynArray(Box::new(ty)))
-                }
-                ProcType::Proc(args, ty) => {
-                    let args: Vec<_> = args.iter().map(|arg| arg.rename_var(map)).collect();
-                    let ty = ty.rename_var(map);
-                    Type::ProcType(ProcType::Proc(args, Box::new(ty)))
-                }
+            Type::DynArray(ty) => {
+                let ty = ty.rename_var(map);
+                Type::DynArray(Box::new(ty))
+            }
+            Type::Proc(args, ty) => {
+                let args: Vec<_> = args.iter().map(|arg| arg.rename_var(map)).collect();
+                let ty = ty.rename_var(map);
+                Type::Proc(args, Box::new(ty))
             }
         }
     }
@@ -439,16 +415,12 @@ impl Type {
                 }
             }
 
-            Type::ProcType(p) => {
-                match p {
-                    ProcType::DynArray(a) => {
-                        format!("DynArray {}", a.qual_string())
-                    }
-                    ProcType::Proc(args, ty) => {
-                        let s: Vec<String> = args.iter().map(|t| t.qual_string()).collect();
-                        format!("proc({}) -> {}", s.join(", "), ty.qual_string())
-                    }
-                }
+            Type::DynArray(a) => {
+                format!("DynArray {}", a.qual_string())
+            }
+            Type::Proc(args, ty) => {
+                let s: Vec<String> = args.iter().map(|t| t.qual_string()).collect();
+                format!("proc({}) -> {}", s.join(", "), ty.qual_string())
             }
 
         }
