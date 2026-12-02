@@ -339,5 +339,24 @@ fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
 
         ExprBody::RawTraitRecord(_) => unreachable!(),
         ExprBody::TraitRecord(_) => unreachable!(),
+
+        ExprBody::Proc(args, expr) => {
+            let mut expr = lower_expr(expr)?;
+            for p in args.iter().rev() {
+                expr = CoreExpr::lam(p.clone(), expr);
+            }
+            Ok(expr)
+        }
+        ExprBody::ProcCall(f, args) => {
+            let mut e = lower_expr(f)?;
+            for x in args {
+                let x = lower_expr(x)?;
+                e = CoreExpr::app(e, x);
+            }
+            Ok(e)
+        }
+        ExprBody::ProcBlock(items) => {
+            lower_local_items(items)
+        }
     }
 }

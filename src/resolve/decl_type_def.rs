@@ -109,6 +109,15 @@ pub fn resolve_raw_type(
             }
             Type::Record(fields2)
         }
+        RawType::Proc(args, rty) => {
+            let mut tys = Vec::new();
+            for t in args.iter() {
+                let ty = resolve_raw_type(phox, module, symbol_env, t, param_map)?;
+                tys.push(ty);
+            }
+            let ty = resolve_raw_type(phox, module, symbol_env, rty, param_map)?;
+            Type::Proc(tys, Box::new(ty))
+        }
     };
     Ok(ty)
 }

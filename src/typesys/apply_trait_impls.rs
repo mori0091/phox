@@ -96,6 +96,22 @@ pub fn apply_trait_impls_expr(
                 apply_trait_impls_item(phox, module, item)?;
             }
         }
+
+        ExprBody::Proc(_args, expr) => {
+            apply_trait_impls_expr(phox, module, expr)?;
+        }
+        ExprBody::ProcCall(f, args) => {
+            apply_trait_impls_expr(phox, module, f)?;
+            for arg in args.iter_mut() {
+                apply_trait_impls_expr(phox, module, arg)?;
+            }
+        }
+        ExprBody::ProcBlock(items) => {
+            for item in items.iter_mut() {
+                apply_trait_impls_item(phox, module, item)?;
+            }
+        }
+
         ExprBody::Var(name) => {
             if phox.get_infer_ctx(module).is_trait_member(name) {
                 let key = SpecializedCache::make_key(name, ty);

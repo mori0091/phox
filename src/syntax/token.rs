@@ -47,6 +47,9 @@ pub enum Token {
     // #[token("i32"  , priority = 10)] I32Type, // (reserved)
     // #[token("i64"  , priority = 10)] I64Type, // (reserved)
 
+    #[token("proc" , priority = 10)] Proc,
+    #[token("proc!", priority = 10)] ProcBang,
+
     // --- 演算子・記号 ---
     #[token(".."   , priority = 7)]  DotDot,
     #[token("::"   , priority = 7)]  ColonColon, // path separator
@@ -103,6 +106,9 @@ pub enum Token {
 
     #[regex(r"[a-z_]([-]*[a-zA-Z0-9_]+)*['?]*", |lex| lex.slice().to_string())]
     Ident(String),
+
+    #[regex(r"[a-z_]([-]*[a-zA-Z0-9_]+)*['?]*!", |lex| lex.slice().to_string())]
+    ProcIdent(String),
 
     #[regex(r"[A-Z][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
     ConIdent(String),

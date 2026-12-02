@@ -2,9 +2,14 @@ use super::*;
 
 pub type Addr = Rc<RefCell<Term>>;
 
+impl Default for Term {
+    fn default() -> Self {
+        Term::Val(Value::Unit)
+    }
+}
+
 pub fn alloc_reserved() -> Addr {
-    let dummy = Term::Val(Value::Unit);
-    alloc(dummy)
+    alloc(Default::default())
 }
 
 pub fn alloc(t: Term) -> Addr {
@@ -122,9 +127,21 @@ pub fn slice<T: Clone>(s: Slice<T>, i: i64, j: i64) -> Result<Slice<T>, RuntimeE
 
 /// Builtin::Push
 pub fn push<T: Clone>(s: Slice<T>, t: T) -> Slice<T> {
-    let buf = thaw(s);          // thaw!
+    let buf = thaw0(s);         // thaw!
     buf_push(&buf, t);          // push!
     freeze(buf)                 // freeze!
+}
+
+/// Consumes the immutable array and converts it to a dynamic array.
+/// (special version of `thaw!` optimized for `push`)
+fn thaw0<T: Clone>(s: Slice<T>) -> Buf<T> {
+    match s {
+        Slice::Some { arr, beg, end }
+        if beg == 0 && end == arr.len()
+            => arr,
+        _
+            => extract(&s),
+    }
 }
 
 /// Index access
@@ -160,12 +177,9 @@ pub fn thaw<T: Clone>(s: Slice<T>) -> Buf<T> {
     match s {
         Slice::Some { arr, beg, end }
         if beg == 0 && end == arr.len()
-            // => Rc::clone(&arr),
-            => arr,
+            => uniquify(arr),
         _
-            => {
-                extract(&s)
-            },
+            => extract(&s),
     }
 }
 
@@ -180,9 +194,24 @@ pub fn freeze<T>(b: Buf<T>) -> Slice<T> {
     }
 }
 
+
+// -------------------------------------------------------------
+/// Duplicates the dynamic array only if it was not unique; otherwise returns itself.
+/// > [!TODO] Implement Perceus like alias analysys (future work)
+pub fn uniquify<T: Clone>(b: Buf<T>) -> Buf<T> {
+    if 1 < Rc::strong_count(&b) {
+        return buf_dup(b)
+    }
+    b
+}
+
+/// Duplicates the dynamic array.
+pub fn buf_dup<T: Clone>(b: Buf<T>) -> Buf<T> {
+    array(b.borrow().to_vec())
+}
+
 /// Insert `t` at the end of buffer `b`.
 pub fn buf_push<T: Clone>(b: &Buf<T>, t: T) {
-    // insert(&b.ptr(b.len()), t);
     b.borrow_mut().push(t)
 }
 
@@ -223,10 +252,6 @@ pub fn replace_n<T: Clone>(p: &Ptr<T>, s: &Slice<T>) {
             dst[dst_range].clone_from_slice(src);
         }
     }
-}
-
-impl Default for Term {
-    fn default() -> Self { Term::Val(Value::Unit) }
 }
 
 /// Insert elements in `s` at write pointer `p`.

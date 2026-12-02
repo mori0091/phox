@@ -65,6 +65,11 @@ pub enum Builtin {
 
     // === i/o ===
     Write,
+
+    // === procedures ===
+    Thaw,
+    Freeze,
+    BufPush,
 }
 
 pub const ALL_BUILTINS: &[Builtin] = &[
@@ -133,6 +138,11 @@ pub const ALL_BUILTINS: &[Builtin] = &[
 
     // === i/o ===
     Builtin::Write,
+
+    // === procedures ===
+    Builtin::Thaw,
+    Builtin::Freeze,
+    Builtin::BufPush,
 ];
 
 impl Builtin {
@@ -261,6 +271,11 @@ impl Builtin {
 
             // === i/o ===
             Builtin::Write => ("__write__", 2, "Int -> @[u8] -> Int"),
+
+            // === procedures ===
+            Builtin::Thaw    => ("thaw!"  , 1, "proc(@[a]) -> DynArray a"),
+            Builtin::Freeze  => ("freeze!", 1, "proc(DynArray a) -> @[a]"),
+            Builtin::BufPush => ("push!"  , 2, "proc(DynArray a, a) -> ()"),
         }
     }
 }

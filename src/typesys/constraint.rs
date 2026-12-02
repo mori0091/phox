@@ -21,6 +21,9 @@ impl Constraint {
     pub fn overloaded(name: &Symbol, ty: &Type, tmpls: &Vec<SchemeTemplate<Type>>) -> Self {
         Self::Ty(TypeConstraint::Overloaded(name.clone(), ty.clone(), tmpls.clone()))
     }
+    pub fn pure(ty: &Type) -> Self {
+        Self::Ty(TypeConstraint::Pure(ty.clone()))
+    }
 }
 
 impl FreeVars for Constraint {

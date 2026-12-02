@@ -35,6 +35,9 @@ extern {
         // "i32"   => Token::I32Type, // i32 型 (reserved)
         // "i64"   => Token::I64Type, // i64 型 (reserved)
 
+        "proc"  => Token::Proc,
+        "proc!" => Token::ProcBang,
+
         // --- 演算子・記号 ---
         ".." =>  Token::DotDot,
         "::" =>  Token::ColonColon,
@@ -86,7 +89,8 @@ extern {
         "#"  =>  Token::NumberSign,
 
         // --- 識別子・リテラル ---
-        "mod_ident"   => Token::ModIdent(<String>),
+        "mod_ident"  => Token::ModIdent(<String>),
+        "proc_ident" => Token::ProcIdent(<String>),
         "identifier" => Token::Ident(<String>),
         "Identifier" => Token::ConIdent(<String>),
         "int"        => Token::Int(<i64>),
@@ -117,7 +121,7 @@ pub Program: Vec<Item> = {
 // ----------------------------------------------
 // === items ===
 pub ItemList: Vec<Item> = {
-    <mut v:(<Item> ";")*> <tail:Expr> => {
+    <mut v:(<Item> ";")*> <tail:PureExpr> => {
         v.push(Item::expr(tail));
         v
     },
@@ -129,13 +133,13 @@ pub ItemList: Vec<Item> = {
 
 pub Item: Item = {
     Decl => Item::decl(<>),
-    Stmt => Item::stmt(<>),
-    Expr => Item::expr(<>),
+    PureStmt => Item::stmt(<>),
+    PureExpr => Item::expr(<>),
 };
 
 // === block local items ===
 pub LocalItemList: Vec<Item> = {
-    <mut v:(<LocalItem> ";")*> <tail:Expr> => {
+    <mut v:(<LocalItem> ";")*> <tail:PureExpr> => {
         v.push(Item::expr(tail));
         v
     },
@@ -146,6 +150,23 @@ pub LocalItemList: Vec<Item> = {
 };
 
 pub LocalItem: Item = {
+    PureStmt => Item::stmt(<>),
+    PureExpr => Item::expr(<>),
+};
+
+// === proc block local items ===
+pub ProcItemList: Vec<Item> = {
+    <mut v:(<ProcItem> ";")*> <tail:Expr> => {
+        v.push(Item::expr(tail));
+        v
+    },
+    <mut v:(<ProcItem> ";")+> => {
+        v.push(Item::expr(Expr::unit()));
+        v
+    },
+};
+
+pub ProcItem: Item = {
     Stmt => Item::stmt(<>),
     Expr => Item::expr(<>),
 };
@@ -234,6 +255,7 @@ pub Type: RawType = {
 };
 
 TypeFun: RawType = {
+    "proc" "(" <args:SepByComma0<TypeApp>> ")" "->" <r:TypeFun> => RawType::Proc(args, Box::new(r)),
     <l:TypeApp> "->" <r:TypeFun> => RawType::Fun(Box::new(l), Box::new(r)),
     TypeApp,
 };
@@ -258,8 +280,10 @@ TypeVar: RawType = {
 
 TypeCon: RawType = {
     PathCon => RawType::ConName(Symbol::Unresolved(<>)),
-    <"()"> => RawType::ConName(Symbol::unit()), // Hmm..
-    <"@[]"> => RawType::ConName(Symbol::array()), // Hmm..
+    // <"()"> => RawType::ConName(Symbol::unit()), // Hmm..
+    // <"@[]"> => RawType::ConName(Symbol::array()), // Hmm..
+    <"()"> => RawType::ConName(Symbol::unresolved("()")), // Hmm..
+    <"@[]"> => RawType::ConName(Symbol::unresolved("@[]")), // Hmm..
 };
 
 TypeParen: RawType = {
@@ -303,13 +327,17 @@ DeclImpl: RawImpl = {
 };
 
 DeclImplMember: RawImplMember = {
-    <name:Ident> "=" <expr:Expr> ";"
+    <name:Ident> "=" <expr:PureExpr> ";"
         => RawImplMember { name: name, expr: Box::new(expr) },
 };
 
 // ----------------------------------------------
 DeclStarlet: RawStarlet = {
-    "*let" <name:Ident> "=" <expr:Expr>
+    "*let" <name:Ident> "=" <expr:PureExpr>
+        => RawStarlet { name: name, expr: Box::new(expr) },
+    "*let" <name:ProcIdent> "=" <expr:Proc>
+        => RawStarlet { name: name, expr: Box::new(expr) },
+    "*let" <name:ProcIdent> "=" <expr:Expr>
         => RawStarlet { name: name, expr: Box::new(expr) },
 };
 
@@ -334,6 +362,10 @@ PathGlobLeaf: PathGlobLeaf = {
     <p:Ident> <alias:("as" <Ident>)?> => {
         PathGlobLeaf::Elem(p, alias)
     },
+    // baz! as quax!
+    <p:ProcIdent> <alias:("as" <ProcIdent>)?> => {
+        PathGlobLeaf::Elem(p, alias)
+    },
     // Baz as Quax
     <p:ConIdent> <alias:("as" <ConIdent>)?> => {
         PathGlobLeaf::Elem(p, alias)
@@ -341,6 +373,7 @@ PathGlobLeaf: PathGlobLeaf = {
     "()" <alias:("as" <ConIdent>)?> => {
         PathGlobLeaf::Elem("()".to_string(), alias)
     },
+    // wildcard
     "*" => {
         PathGlobLeaf::Wildcard
     },
@@ -378,23 +411,69 @@ PathCon: Path = {
 };
 
 // ----------------------------------------------
+// === proc path ===
+ProcPath: Path = {
+    "::" <ps:ProcPathList> => Path::absolute(ps),
+    <ps:ProcPathList> => Path::relative(ps),
+};
+
+ProcPathList: Vec<String> = {
+    <mut ps:"mod_ident"*> <leaf:ProcPathLeaf> => {
+        ps.push(leaf);
+        ps
+    },
+};
+
+ProcPathLeaf: String = {
+    ProcIdent,
+};
+
+// ----------------------------------------------
 // === statements ===
 Stmt: Stmt = {
-    StmtLet,
-    StmtLetRec,
-};
-
-StmtLet: Stmt = {
     "let" <p:Pat> "=" <e:Expr> => Stmt::Let(p, Box::new(e)),
+    "let" "rec" <p:Pat> "=" <e:Expr> => Stmt::LetRec(p, Box::new(e)),
 };
 
-StmtLetRec: Stmt = {
-    "let" "rec" <p:Pat> "=" <e:Expr> => Stmt::LetRec(p, Box::new(e)),
+PureStmt: Stmt = {
+    "let" <p:Pat> "=" <e:PureExpr> => Stmt::Let(p, Box::new(e)),
+    "let" "rec" <p:Pat> "=" <e:PureExpr> => Stmt::LetRec(p, Box::new(e)),
 };
 
 // ----------------------------------------------
 // === expressions ===
 pub Expr: Expr = {
+    ProcExpr,
+    PureExpr,
+};
+
+// ----------------------------------------------
+ProcExpr: Expr = {
+    // Although `Proc` is a first-class object,
+    // it is not permitted to use it as such in expression syntax.
+    // Proc,
+    ProcCall,
+};
+
+Proc: Expr = {
+    "proc" "()" <expr:ProcBlock> => Expr::proc(vec![], expr),
+    "proc" "(" <args:SepByComma0<Pat>> ")" <expr:ProcBlock> => Expr::proc(args, expr),
+};
+
+ProcCall: Expr = {
+    <f:ProcVar> "()"
+        => Expr::proc_call(f, vec![]),
+    <f:ProcVar> "(" <args:SepByComma0<Expr>> ")"
+        => Expr::proc_call(f, args),
+};
+
+ProcVar: Expr = {
+    ProcPath => Expr::unresolved_qvar(<>),
+};
+
+
+// ----------------------------------------------
+PureExpr : Expr = {
     Expr0,
 };
 
@@ -555,13 +634,14 @@ Atom0: Expr = {
     ExprTuple,
     ExprRecord,
     ExprTraitRecord,
-    ExprBlock,
     ExprFieldAccess,
     ExprTupleAccess,
     ExprIndexAccess,
-
     <"LitUnicodeScalarValue"> => Expr::unicode_scalar_value(<>),
     <"LitUTF8"> => Expr::unicode_scalar_string(<>),
+
+    ExprBlock,
+    ExprProcBlock,
 };
 
 ExprSectionL: Expr = {
@@ -625,7 +705,7 @@ ExprSectionR_deprecated: Expr = {
 };
 
 ExprParen: Expr = {
-    "(" <e:Expr> ")" => e,
+    "(" <e:PureExpr> ")" => e,
 };
 
 ExprVar: Expr = {
@@ -634,11 +714,11 @@ ExprVar: Expr = {
 
 ExprArray: Expr = {
     "@[]" => Expr::array(vec![]),
-    "@" "[" <es:SepByComma0<Expr>> "]" => Expr::array(es),
+    "@" "[" <es:SepByComma0<PureExpr>> "]" => Expr::array(es),
 };
 
 ExprTuple: Expr = {
-    "(" <es:SepByComma<Expr>> ")" => Expr::tuple(es),
+    "(" <es:SepByComma<PureExpr>> ")" => Expr::tuple(es),
 };
 
 ExprRecord: Expr = {
@@ -659,7 +739,7 @@ TraitHead: RawTraitHead = {
 };
 
 ExprRecordField: (String, Expr) = {
-    <name:Ident> "=" <value:Expr> => (name, value)
+    <name:Ident> "=" <value:PureExpr> => (name, value)
 };
 
 ExprFieldAccess: Expr = {
@@ -671,7 +751,7 @@ ExprTupleAccess: Expr = {
 };
 
 ExprIndexAccess: Expr = {
-    <base:Atom> "[" <index:Expr> "]" => Expr::index_access(base, index),
+    <base:Atom> "[" <index:PureExpr> "]" => Expr::index_access(base, index),
 };
 
 ExprBlock: Expr = {
@@ -680,6 +760,18 @@ ExprBlock: Expr = {
     },
     "{" <items:LocalItemList> "}" => {
         Expr::block(items)
+    },
+};
+
+ExprProcBlock: Expr = {
+    "proc!" <ProcBlock> => <>,
+};
+ProcBlock: Expr = {
+    "{" "}" => {
+        Expr::proc_block(vec![Item::expr(Expr::unit())])
+    },
+    "{" <items:ProcItemList> "}" => {
+        Expr::proc_block(items)
     },
 };
 
@@ -850,6 +942,10 @@ ConIdent: String = {
     <"u16"> => "u16".to_string(),
     <"u32"> => "u32".to_string(),
     <"u64"> => "u64".to_string(),
+};
+
+ProcIdent: String = {
+    <"proc_ident">,
 };
 
 // === comma-separated list ===

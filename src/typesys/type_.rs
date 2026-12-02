@@ -15,6 +15,23 @@ pub enum Type {
     Array(Box<Type>),
     Tuple(Vec<Type>),
     Record(Vec<(String, Type)>),
+
+    Proc(Vec<Type>, Box<Type>), // procedure w/ or w/o side-effects
+    DynArray(Box<Type>),        // dynamic array
+}
+
+impl Type {
+    pub fn is_pure(&self) -> bool {
+        match self {
+            Type::Proc(_, _)  => false,
+            Type::DynArray(_) => false,
+            Type::App(f, _x) => {
+                let tycon = f.as_ref_type();
+                tycon != &Type::Con(Symbol::dynarray())
+            }
+            _ => true,
+        }
+    }
 }
 
 impl Type {
@@ -104,6 +121,12 @@ impl Type {
             Type::Array(ty) => {
                 ty.contains_type_var()
             },
+            Type::DynArray(ty) => {
+                ty.contains_type_var()
+            },
+            Type::Proc(args, ty) => {
+                args.iter().any(|t| t.contains_type_var()) || ty.contains_type_var()
+            }
         }
     }
 }
@@ -129,6 +152,16 @@ impl ApplySubst for Type {
             Type::Record(fields) => {
                 let fields2 = fields.iter().map(|(name, t)| (name.clone(), t.apply_subst(subst))).collect();
                 Type::Record(fields2)
+            }
+
+            Type::DynArray(ty) => {
+                let ty = ty.apply_subst(subst);
+                Type::DynArray(Box::new(ty))
+            }
+            Type::Proc(args, ty) => {
+                let args: Vec<_> = args.iter().map(|arg| arg.apply_subst(subst)).collect();
+                let ty = ty.apply_subst(subst);
+                Type::Proc(args, Box::new(ty))
             }
         }
     }
@@ -161,6 +194,16 @@ impl FreeVars for Type {
                 for (_, field_ty) in fields {
                     field_ty.free_vars(ctx, acc);
                 }
+            }
+
+            Type::DynArray(ty) => {
+                ty.free_vars(ctx, acc);
+            }
+            Type::Proc(args, ty) => {
+                for t in args {
+                    t.free_vars(ctx, acc);
+                }
+                ty.free_vars(ctx, acc);
             }
         }
     }
@@ -197,6 +240,16 @@ impl Repr for Type {
                           .map(|(field, t)| (field.clone(), t.repr(ctx)))
                           .collect()
                 )
+            }
+
+            Type::DynArray(ty) => {
+                let ty = ty.repr(ctx);
+                Type::DynArray(Box::new(ty))
+            }
+            Type::Proc(args, ty) => {
+                let args: Vec<_> = args.iter().map(|arg| arg.repr(ctx)).collect();
+                let ty = ty.repr(ctx);
+                Type::Proc(args, Box::new(ty))
             }
         }
     }
@@ -247,6 +300,14 @@ impl fmt::Display for Type {
                     write!(f, "@{{ {} }}", s.join(", "))
                 }
             }
+
+            Type::DynArray(a) => {
+                write!(f, "DynArray {}", a)
+            }
+            Type::Proc(args, ty) => {
+                let s: Vec<String> = args.iter().map(|t| t.to_string()).collect();
+                write!(f, "proc({}) -> {}", s.join(", "), ty)
+            }
         }
     }
 }
@@ -282,6 +343,16 @@ impl RenameForPretty for Type {
                 Type::Record(
                     fields.iter().map(|(f, t)| (f.clone(), t.rename_var(map))).collect()
                 )
+            }
+
+            Type::DynArray(ty) => {
+                let ty = ty.rename_var(map);
+                Type::DynArray(Box::new(ty))
+            }
+            Type::Proc(args, ty) => {
+                let args: Vec<_> = args.iter().map(|arg| arg.rename_var(map)).collect();
+                let ty = ty.rename_var(map);
+                Type::Proc(args, Box::new(ty))
             }
         }
     }
@@ -343,6 +414,15 @@ impl Type {
                     format!("@{{ {} }}", s.join(", "))
                 }
             }
+
+            Type::DynArray(a) => {
+                format!("DynArray {}", a.qual_string())
+            }
+            Type::Proc(args, ty) => {
+                let s: Vec<String> = args.iter().map(|t| t.qual_string()).collect();
+                format!("proc({}) -> {}", s.join(", "), ty.qual_string())
+            }
+
         }
     }
 }

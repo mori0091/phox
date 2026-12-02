@@ -36,6 +36,13 @@ impl TypeContext {
                 fields.iter().any(|(_, t)| self.occurs_in(tv, t))
             }
             Type::Con(_name) => false,
+
+            Type::DynArray(ty) => {
+                self.occurs_in(tv, ty)
+            }
+            Type::Proc(args, ty) => {
+                args.iter().any(|t| self.occurs_in(tv, t)) || self.occurs_in(tv, ty)
+            }
         }
     }
 }
@@ -111,6 +118,23 @@ impl TypeContext {
                     }
                 }
 
+                Ok(())
+            }
+
+            (Type::DynArray(t1), Type::DynArray(t2)) => {
+                self.unify(t1, t2)
+            }
+            (Type::Proc(args1, t1), Type::Proc(args2, t2)) if args1.len() == args2.len() => {
+                for (a1, a2) in args1.iter().zip(args2.iter()) {
+                    self.unify(a1, a2)?;
+                }
+                self.unify(t1, t2)
+            }
+
+            (Type::DynArray(ty), Type::App(f, x)) |
+            (Type::App(f, x), Type::DynArray(ty)) => {
+                self.unify(f.as_ref_type(), &Type::Con(Symbol::dynarray()))?;
+                self.unify(ty, x.as_ref_type())?;
                 Ok(())
             }
 

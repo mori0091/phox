@@ -214,6 +214,11 @@ pub enum Value {
     ArrayI64(Slice<i64>),
 
     DynArray(Buf<Term>),        // mutable reference of dynamic array
+    DynArrayU8(Buf<u8>),
+    DynArrayU16(Buf<u16>),
+    DynArrayU32(Buf<u32>),
+    DynArrayU64(Buf<u64>),
+    DynArrayI64(Buf<i64>),
 }
 
 // -------------------------------------------------------------
@@ -1450,6 +1455,46 @@ impl VM<'_> {
                     }
                 };
                 Value::I64(x)
+            }
+
+            // === builtin procedures ===
+            Builtin::Thaw => {
+                let xs = self.env_get_value(0)?;
+                match xs {
+                    Value::Array(s)    => Value::DynArray(heap::thaw(s)),
+                    Value::ArrayU8(s)  => Value::DynArrayU8(heap::thaw(s)),
+                    Value::ArrayU16(s) => Value::DynArrayU16(heap::thaw(s)),
+                    Value::ArrayU32(s) => Value::DynArrayU32(heap::thaw(s)),
+                    Value::ArrayU64(s) => Value::DynArrayU64(heap::thaw(s)),
+                    Value::ArrayI64(s) => Value::DynArrayI64(heap::thaw(s)),
+                    _ => unreachable!(),
+                }
+            }
+            Builtin::Freeze => {
+                let xs = self.env_get_value(0)?;
+                match xs {
+                    Value::DynArray(buf)    => Value::Array(heap::freeze(buf)),
+                    Value::DynArrayU8(buf)  => Value::ArrayU8(heap::freeze(buf)),
+                    Value::DynArrayU16(buf) => Value::ArrayU16(heap::freeze(buf)),
+                    Value::DynArrayU32(buf) => Value::ArrayU32(heap::freeze(buf)),
+                    Value::DynArrayU64(buf) => Value::ArrayU64(heap::freeze(buf)),
+                    Value::DynArrayI64(buf) => Value::ArrayI64(heap::freeze(buf)),
+                    _ => unreachable!(),
+                }
+            }
+            Builtin::BufPush => {
+                let xs = self.env_get_value(1)?;
+                let x = self.env_get_term(0)?;
+                match xs {
+                    Value::DynArray(buf)    => heap::buf_push(&buf, x),
+                    Value::DynArrayU8(buf)  => heap::buf_push(&buf, x.try_into()?),
+                    Value::DynArrayU16(buf) => heap::buf_push(&buf, x.try_into()?),
+                    Value::DynArrayU32(buf) => heap::buf_push(&buf, x.try_into()?),
+                    Value::DynArrayU64(buf) => heap::buf_push(&buf, x.try_into()?),
+                    Value::DynArrayI64(buf) => heap::buf_push(&buf, x.try_into()?),
+                    _ => unreachable!(),
+                }
+                Value::Unit
             }
         };
         self.set_value(val);
