@@ -438,6 +438,19 @@ impl Type {
                     format!("@{{ {} }}", s.join(", "))
                 }
             }
+
+            Type::ProcType(p) => {
+                match p {
+                    ProcType::DynArray(a) => {
+                        format!("DynArray {}", a.qual_string())
+                    }
+                    ProcType::Proc(args, ty) => {
+                        let s: Vec<String> = args.iter().map(|t| t.qual_string()).collect();
+                        format!("proc({}) -> {}", s.join(", "), ty.qual_string())
+                    }
+                }
+            }
+
         }
     }
 }
