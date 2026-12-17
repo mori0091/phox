@@ -9,6 +9,7 @@ pub enum Error {
 
     // ---- from `resolve_*`
     UnknownPath(Path),
+    ModuleDependencyCycle(Vec<Path>),
     UnknownTrait(Symbol),
     UnknownTraitMember(String),
 
@@ -76,6 +77,14 @@ impl fmt::Display for Error {
             // ---- resolve errors
             Error::UnknownPath(path) => {
                 write!(f, "cannot resolve path `{}`", path.pretty())
+            }
+            Error::ModuleDependencyCycle(cycle) => {
+                let path = cycle
+                    .iter()
+                    .map(Path::pretty)
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+                write!(f, "module dependency cycle: {}", path)
             }
             Error::UnknownTrait(symbol) => {
                 write!(f, "unknown trait `{}`", symbol.pretty())

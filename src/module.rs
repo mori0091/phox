@@ -6,6 +6,9 @@ pub use module::{Module, ModuleExt, RefModule};
 mod rootmodules;
 pub use rootmodules::RootModules;
 
+mod dependency;
+pub use dependency::ModuleGraph;
+
 mod path;
 pub use path::{PathComponent, Path};
 
