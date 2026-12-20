@@ -23,6 +23,7 @@ mod bootstrap;
 use bootstrap::*;
 
 mod discovery;
+pub use discovery::{Declaration, DeclarationIndex, DeclarationNamespace, DeclarationOrigin};
 
 pub mod loader;
 use loader::*;
@@ -62,6 +63,7 @@ pub struct PhoxEngine {
     pub globals: vm::GlobalEnv,
     pub cache: SpecializedCache,
     pub(crate) discovered_module_items: HashMap<Path, Vec<Item>>,
+    declaration_index: DeclarationIndex,
 }
 
 impl PhoxEngine {
@@ -77,6 +79,7 @@ impl PhoxEngine {
             globals: vm::GlobalEnv::new(),
             cache: SpecializedCache::new(),
             discovered_module_items: HashMap::new(),
+            declaration_index: DeclarationIndex::default(),
         };
 
         match phox.boot() {
@@ -312,7 +315,12 @@ impl PhoxEngine {
     pub fn run_mod(&mut self, module: &RefModule, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
         let mut items = parse(src)
             .map_err(|e| Error::Message(format!("parse error: {e:?}")))?;
-        self.discovered_module_items = discovery::discover_module_items(&module.borrow().path(), &items)?;
+        let root_path = module.borrow().path();
+        self.discovered_module_items = discovery::discover_module_items(&root_path, &items)?;
+        self.declaration_index.index_source_items(&root_path, &items);
+        for (path, module_items) in &self.discovered_module_items {
+            self.declaration_index.index_source_items(path, module_items);
+        }
         let result = self.run_items(module, &mut items);
         self.discovered_module_items.clear();
         result
@@ -320,6 +328,10 @@ impl PhoxEngine {
 
     pub(crate) fn take_discovered_module_items(&mut self, path: &Path) -> Option<Vec<Item>> {
         self.discovered_module_items.remove(path)
+    }
+
+    pub fn declaration_index(&self) -> &DeclarationIndex {
+        &self.declaration_index
     }
 
     /// Parse, resolve, infer type scheme, and evaluate a program source code in "::__main__" module.

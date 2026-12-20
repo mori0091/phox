@@ -16,7 +16,7 @@
 
 **Goal:** Record the behavior that the new resolver must preserve.
 
-**Work:** Add cases for absolute and relative paths, aliases, grouped and wildcard imports, constructors, types, trait members, impls, block-local `use`, and root-crossing cycles. State explicitly that same-root import cycles are allowed.
+**Work:** Add cases for absolute and relative paths, aliases, grouped and wildcard imports, constructors, types, trait members, impls, and root-crossing cycles. State explicitly that same-root import cycles are allowed. Block-local `use` is outside the current language scope.
 
 **Completion:** Existing resolution passes these tests and the expected behavior is clear.
 
@@ -36,17 +36,17 @@
 
 **Goal:** Make declaration names available without consulting type environments.
 
-**Work:** Index declarations by module, namespace, canonical `Symbol::Unique(Path)`, declaration kind, and origin (source or bootstrap). Include type constructors, value constructors, traits, values/functions, and `*let` names. Add bootstrap-provided names explicitly.
+**Work:** Index declarations by module, namespace, canonical `Symbol::Unique(Path)`, declaration kind, and origin (source or bootstrap). Include type constructors, value constructors, traits, trait members with owner-trait identity, values/functions, and `*let` names. Provide lookup by module, namespace, and name while preserving all matching occurrences. Add bootstrap-provided names explicitly.
 
 **Completion:** All discovered module declarations can be queried without mutating `SymbolEnv` or `InferCtx`.
 
-**Coexistence and risks:** Build the index alongside the old resolver. Check duplicate names, constructor names, trait member names, and bootstrap origins against current lookup behavior.
+**Coexistence and risks:** Build the index alongside the old resolver without changing lookup behavior. Check duplicate names, constructor names, trait member names, and bootstrap origins. Do not infer duplicate rejection rules from indexing; reconcile repeated `run_mod` lifecycle with existing environments before later stages consume the index.
 
 ### Stage 3: Build import and alias bindings
 
 **Goal:** Resolve imports independently of type checking.
 
-**Work:** Use `PathGlob::flatten` and current `Path::resolve` behavior to build import bindings from the declaration index. Support aliases, grouped imports, wildcards, and module aliases. Process block-local `use` in lexical scope. Permit same-root import cycles; reject only root-crossing cycles.
+**Work:** Use `PathGlob::flatten` and current `Path::resolve` behavior to build import bindings from the declaration index. Support aliases, grouped imports, wildcards, and module aliases. Permit same-root import cycles; reject only root-crossing cycles.
 
 **Completion:** The new import table returns the same bindings as the old resolver and does not copy type information.
 
