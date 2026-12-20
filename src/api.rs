@@ -23,7 +23,10 @@ mod bootstrap;
 use bootstrap::*;
 
 mod discovery;
-pub use discovery::{Declaration, DeclarationIndex, DeclarationNamespace, DeclarationOrigin};
+pub use discovery::{
+    Declaration, DeclarationIndex, DeclarationNamespace, DeclarationOrigin, ImportBinding,
+    ImportIndex, ImportTarget,
+};
 
 pub mod loader;
 use loader::*;
@@ -64,6 +67,7 @@ pub struct PhoxEngine {
     pub cache: SpecializedCache,
     pub(crate) discovered_module_items: HashMap<Path, Vec<Item>>,
     declaration_index: DeclarationIndex,
+    import_index: ImportIndex,
 }
 
 impl PhoxEngine {
@@ -80,6 +84,7 @@ impl PhoxEngine {
             cache: SpecializedCache::new(),
             discovered_module_items: HashMap::new(),
             declaration_index: DeclarationIndex::default(),
+            import_index: ImportIndex::default(),
         };
 
         match phox.boot() {
@@ -321,6 +326,18 @@ impl PhoxEngine {
         for (path, module_items) in &self.discovered_module_items {
             self.declaration_index.index_source_items(path, module_items);
         }
+        let mut known_modules = self.roots.module_paths();
+        known_modules.extend(self.discovered_module_items.keys().cloned());
+        known_modules.push(root_path.clone());
+        known_modules.sort();
+        known_modules.dedup();
+        self.import_index = discovery::build_import_index(
+            &root_path,
+            &items,
+            &self.discovered_module_items,
+            &known_modules,
+            &self.declaration_index,
+        )?;
         let result = self.run_items(module, &mut items);
         self.discovered_module_items.clear();
         result
@@ -332,6 +349,10 @@ impl PhoxEngine {
 
     pub fn declaration_index(&self) -> &DeclarationIndex {
         &self.declaration_index
+    }
+
+    pub fn import_index(&self) -> &ImportIndex {
+        &self.import_index
     }
 
     /// Parse, resolve, infer type scheme, and evaluate a program source code in "::__main__" module.

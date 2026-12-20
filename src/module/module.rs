@@ -19,6 +19,7 @@ pub struct Module {
 pub trait ModuleExt {
     fn add_submod(&self, name: &str) -> RefModule;
     fn get_submod(&self, name: &str) -> Option<RefModule>;
+    fn submods(&self) -> Vec<RefModule>;
 }
 
 impl ModuleExt for RefModule {
@@ -36,6 +37,9 @@ impl ModuleExt for RefModule {
     }
     fn get_submod(&self, name: &str) -> Option<RefModule> {
         self.borrow().submods.get(name).cloned()
+    }
+    fn submods(&self) -> Vec<RefModule> {
+        self.borrow().submods.values().cloned().collect()
     }
 }
 

@@ -2,6 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use phox::api::PhoxEngine;
+use phox::module::{Module, ModuleExt, Path, RootModules};
 
 struct FixtureFile {
     path: PathBuf,
@@ -53,4 +54,34 @@ fn discovers_inline_modules_and_preserves_existing_evaluation() {
         .unwrap();
 
     assert_eq!(format!("{value}"), "42");
+}
+
+#[test]
+fn root_modules_lists_every_current_module_tree_path() {
+    let core = Module::new_root("core");
+    let cmp = core.add_submod("cmp");
+    cmp.add_submod("ordering");
+    core.add_submod("fmt");
+
+    let prelude = Module::new_root("prelude");
+    prelude.add_submod("iter");
+
+    let mut roots = RootModules::new();
+    roots.add(core.clone());
+    roots.add(prelude);
+
+    let mut paths = roots.module_paths();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![
+            Path::absolute(vec!["core"]),
+            Path::absolute(vec!["core", "cmp"]),
+            Path::absolute(vec!["core", "cmp", "ordering"]),
+            Path::absolute(vec!["core", "fmt"]),
+            Path::absolute(vec!["prelude"]),
+            Path::absolute(vec!["prelude", "iter"]),
+        ]
+    );
+    assert_eq!(core.submods().len(), 2);
 }

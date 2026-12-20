@@ -38,6 +38,177 @@ pub struct DeclarationIndex {
     by_module: HashMap<Path, Vec<Declaration>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportTarget {
+    Module(Path),
+    Declaration {
+        path: Path,
+        providers: Vec<Declaration>,
+    },
+    Wildcard(Path),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportBinding {
+    pub module: Path,
+    /// `None` represents a wildcard import clause.
+    pub local_name: Option<String>,
+    pub target: ImportTarget,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ImportIndex {
+    by_module: HashMap<Path, Vec<ImportBinding>>,
+}
+
+impl ImportIndex {
+    pub fn bindings_in(&self, module: &Path) -> &[ImportBinding] {
+        self.by_module.get(module).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn lookup(&self, module: &Path, local_name: &str) -> Vec<&ImportBinding> {
+        self.bindings_in(module)
+            .iter()
+            .filter(|binding| binding.local_name.as_deref() == Some(local_name))
+            .collect()
+    }
+
+    pub fn wildcards_in(&self, module: &Path) -> Vec<&ImportBinding> {
+        self.bindings_in(module)
+            .iter()
+            .filter(|binding| binding.local_name.is_none())
+            .collect()
+    }
+
+    /// Return an unambiguous module alias target for normal qualified-name
+    /// expansion. Every binding with this name must refer to the same module.
+    /// Repeated bindings to that module remain recorded but do not make
+    /// expansion ambiguous; mixed or distinct targets return `None`.
+    pub fn module_alias_target(&self, module: &Path, local_name: &str) -> Option<&Path> {
+        let mut target = None;
+        for binding in self.lookup(module, local_name) {
+            let ImportTarget::Module(path) = &binding.target else {
+                return None;
+            };
+            match target {
+                None => target = Some(path),
+                Some(previous) if previous == path => {}
+                Some(_) => return None,
+            }
+        }
+        target
+    }
+
+    /// Expand the first component of a relative qualified name when it is an
+    /// unambiguous module alias. This query is for ordinary name references;
+    /// import target paths are intentionally not passed through it.
+    pub fn expand_module_alias_prefix(&self, module: &Path, path: &Path) -> Option<Path> {
+        let Path::Relative(parts) = path else {
+            return None;
+        };
+        let PathComponent::Name(first) = parts.first()? else {
+            return None;
+        };
+        self.module_alias_target(module, first)
+            .map(|target| target.concat(&parts[1..]))
+    }
+}
+
+pub(super) fn build_import_index(
+    root: &Path,
+    root_items: &[Item],
+    discovered: &HashMap<Path, Vec<Item>>,
+    known_modules: &[Path],
+    declarations: &DeclarationIndex,
+) -> Result<ImportIndex, Error> {
+    let mut units = discovered.clone();
+    units.insert(root.clone(), root_items.to_vec());
+    let mut known_modules = known_modules.to_vec();
+    for (module, items) in &units {
+        collect_declared_modules(module, items, &mut known_modules);
+    }
+    known_modules.extend(units.keys().cloned());
+    known_modules.sort();
+    known_modules.dedup();
+    let mut index = ImportIndex::default();
+
+    for (module, items) in &units {
+        for item in items {
+            let ItemBody::Decl(Decl::Use(pathglob)) = &item.body else {
+                continue;
+            };
+            for (local_name, path) in pathglob.flatten() {
+                let absolute = match &path {
+                    Path::Absolute(_) => path.clone(),
+                    Path::Relative(_) => module.concat_path(&path),
+                };
+                let Some((provider, remainder)) = resolve_module_prefix(&absolute, &known_modules)
+                else {
+                    return Err(Error::UnknownPath(path.clone()));
+                };
+                let target = match remainder.as_slice() {
+                    [] => ImportTarget::Module(provider),
+                    [PathComponent::Wildcard] => ImportTarget::Wildcard(provider),
+                    [PathComponent::Name(_)] => {
+                        let providers = declarations
+                            .declarations_in(&provider)
+                            .iter()
+                            .filter(|declaration| declaration.name == remainder[0].to_string())
+                            .cloned()
+                            .collect();
+                        ImportTarget::Declaration {
+                            path: absolute.clone(),
+                            providers,
+                        }
+                    }
+                    _ => return Err(Error::UnknownPath(Path::Relative(remainder))),
+                };
+                let local_name = if local_name == "<wildcard>" {
+                    None
+                } else {
+                    Some(local_name)
+                };
+                index
+                    .by_module
+                    .entry(module.clone())
+                    .or_default()
+                    .push(ImportBinding {
+                        module: module.clone(),
+                        local_name,
+                        target,
+                    });
+            }
+        }
+    }
+    Ok(index)
+}
+
+fn collect_declared_modules(module: &Path, items: &[Item], modules: &mut Vec<Path>) {
+    for item in items {
+        if let ItemBody::Decl(Decl::Mod(name, Some(children))) = &item.body {
+            let child = module.concat(&[PathComponent::Name(name.clone())]);
+            modules.push(child.clone());
+            collect_declared_modules(&child, children, modules);
+        }
+    }
+}
+
+fn resolve_module_prefix(path: &Path, modules: &[Path]) -> Option<(Path, Vec<PathComponent>)> {
+    let Path::Absolute(parts) = path else {
+        return None;
+    };
+    modules
+        .iter()
+        .filter_map(|module| match module {
+            Path::Absolute(prefix) if parts.starts_with(prefix) => {
+                Some((module, parts[prefix.len()..].to_vec()))
+            }
+            _ => None,
+        })
+        .max_by_key(|(module, _)| module.len())
+        .map(|(module, rest)| (module.clone(), rest))
+}
+
 impl DeclarationIndex {
     pub fn declarations_in(&self, module: &Path) -> &[Declaration] {
         self.by_module.get(module).map(Vec::as_slice).unwrap_or(&[])

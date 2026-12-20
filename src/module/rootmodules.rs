@@ -27,6 +27,22 @@ impl RootModules {
         self.map.values()
     }
 
+    /// Collect the paths of all registered roots and their current submodules.
+    pub fn module_paths(&self) -> Vec<Path> {
+        fn collect(module: &RefModule, paths: &mut Vec<Path>) {
+            paths.push(module.borrow().path());
+            for submodule in module.submods() {
+                collect(&submodule, paths);
+            }
+        }
+
+        let mut paths = Vec::new();
+        for root in self.values() {
+            collect(root, &mut paths);
+        }
+        paths
+    }
+
     pub fn iter(&self) -> std::collections::hash_map::Iter<'_, String, RefModule> {
         self.map.iter()
     }
