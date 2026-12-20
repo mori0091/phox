@@ -22,6 +22,8 @@ use crate::vm;
 mod bootstrap;
 use bootstrap::*;
 
+mod discovery;
+
 pub mod loader;
 use loader::*;
 
@@ -59,6 +61,7 @@ pub struct PhoxEngine {
     pub impl_env: ImplEnv,                            // impl_env ; the set of `SchemeTeamplate<TypedImpl>`s for each defined `impl`.
     pub globals: vm::GlobalEnv,
     pub cache: SpecializedCache,
+    pub(crate) discovered_module_items: HashMap<Path, Vec<Item>>,
 }
 
 impl PhoxEngine {
@@ -73,6 +76,7 @@ impl PhoxEngine {
             impl_env: ImplEnv::new(),
             globals: vm::GlobalEnv::new(),
             cache: SpecializedCache::new(),
+            discovered_module_items: HashMap::new(),
         };
 
         match phox.boot() {
@@ -308,7 +312,14 @@ impl PhoxEngine {
     pub fn run_mod(&mut self, module: &RefModule, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
         let mut items = parse(src)
             .map_err(|e| Error::Message(format!("parse error: {e:?}")))?;
-        self.run_items(module, &mut items)
+        self.discovered_module_items = discovery::discover_module_items(&module.borrow().path(), &items)?;
+        let result = self.run_items(module, &mut items);
+        self.discovered_module_items.clear();
+        result
+    }
+
+    pub(crate) fn take_discovered_module_items(&mut self, path: &Path) -> Option<Vec<Item>> {
+        self.discovered_module_items.remove(path)
     }
 
     /// Parse, resolve, infer type scheme, and evaluate a program source code in "::__main__" module.

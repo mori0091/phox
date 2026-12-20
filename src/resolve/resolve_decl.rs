@@ -20,17 +20,17 @@ pub fn resolve_decl(
                     phox.resolve_item(sub, x)?;
                 }
             }
-            let mut items = Vec::new();
-            if let Some(xs) = opt_items {
-                items.extend(xs.clone());
-            }
-            else {
+            let mut items = if let Some(xs) = phox.take_discovered_module_items(&sub.borrow().path()) {
+                xs
+            } else if let Some(xs) = opt_items {
+                xs.clone()
+            } else {
                 let (file, src) = load_module_src(&sub.borrow().path())?;
                 let xs = parse(&src).map_err(|e| {
                     Error::Message(format!("parse error `{}` {:?}", file.display(), e))
                 })?;
-                items.extend(xs);
-            }
+                xs
+            };
             // -------------------------------------------------
             phox.run_items(sub, &mut items)?;
 
