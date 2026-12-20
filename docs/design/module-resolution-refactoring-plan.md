@@ -1,0 +1,97 @@
+# Module Resolution Refactoring Plan
+
+## Design boundaries
+
+- `mod` builds the module tree and discovers source/inline modules. It does not itself create a compile dependency.
+- `use` imports or re-exports names and aliases. Import cycles within one root are allowed.
+- Only cycles crossing root modules are rejected. A root is equivalent to a Rust crate for this rule.
+- Name resolution runs before type checking and produces canonical symbols.
+- Reuse the existing AST, `Symbol::Unique(Path)`, `TypeDef`, `NamedImpl`, and `NamedStarlet` wherever practical.
+- Do not build a compile dependency graph or refresh the AST wholesale in this work.
+- Preserve existing inference, type checking, and trait implementation behavior as closely as possible.
+
+## Staged migration
+
+### Stage 0: Fix name-resolution regression cases
+
+**Goal:** Record the behavior that the new resolver must preserve.
+
+**Work:** Add cases for absolute and relative paths, aliases, grouped and wildcard imports, constructors, types, trait members, impls, block-local `use`, and root-crossing cycles. State explicitly that same-root import cycles are allowed.
+
+**Completion:** Existing resolution passes these tests and the expected behavior is clear.
+
+**Coexistence and risks:** No compiler path changes. Check that tests capture intended behavior rather than accidental declaration-order effects.
+
+### Stage 1: Separate module discovery from compilation
+
+**Goal:** Discover modules and retain parsed AST before compiling children.
+
+**Work:** Add a discovery prepass that records module paths and parsed `Vec<Item>` for inline and file-backed modules. Make `mod` build the tree and discovery result. Add an adapter so the existing resolver/compiler can consume retained child ASTs instead of reading them again.
+
+**Completion:** The full module tree and AST are available before the existing typecheck/evaluation path runs; behavior and evaluation order remain unchanged.
+
+**Coexistence and risks:** Keep `run_items` and the old resolver. Check module-tree construction, parse diagnostics, and VM global initialization order.
+
+### Stage 2: Add a declaration index
+
+**Goal:** Make declaration names available without consulting type environments.
+
+**Work:** Index declarations by module, namespace, canonical `Symbol::Unique(Path)`, declaration kind, and origin (source or bootstrap). Include type constructors, value constructors, traits, values/functions, and `*let` names. Add bootstrap-provided names explicitly.
+
+**Completion:** All discovered module declarations can be queried without mutating `SymbolEnv` or `InferCtx`.
+
+**Coexistence and risks:** Build the index alongside the old resolver. Check duplicate names, constructor names, trait member names, and bootstrap origins against current lookup behavior.
+
+### Stage 3: Build import and alias bindings
+
+**Goal:** Resolve imports independently of type checking.
+
+**Work:** Use `PathGlob::flatten` and current `Path::resolve` behavior to build import bindings from the declaration index. Support aliases, grouped imports, wildcards, and module aliases. Process block-local `use` in lexical scope. Permit same-root import cycles; reject only root-crossing cycles.
+
+**Completion:** The new import table returns the same bindings as the old resolver and does not copy type information.
+
+**Coexistence and risks:** Build old and new import results in parallel and compare them. Check wildcard contents, re-export chains, alias conflicts, and root-cycle detection.
+
+### Stage 4: Resolve references before type checking
+
+**Goal:** Convert references in expressions, patterns, types, traits, and impls to canonical symbols before type checking.
+
+**Work:** Resolve through the declaration index and import bindings. Reuse `Symbol::Unique(Path)`, `TypeDef`, `NamedImpl`, `NamedStarlet`, and `TypeAnnotation::Named`. Reuse existing raw-to-named conversions where possible. Add a small resolved form only where names remain plain strings and cannot otherwise be retained.
+
+**Completion:** The typechecker receives resolved references; this stage does not modify `InferCtx` or `UnifiedContext`.
+
+**Coexistence and risks:** Initially run the new resolver in shadow mode and compare its output with the old resolver. Check local bindings, constructor patterns, trait members, annotations, impl bodies, and block scopes.
+
+### Stage 5: Move imported type information into the type phase
+
+**Goal:** Separate symbol resolution from kind and type-scheme transfer.
+
+**Work:** Use resolved provider information to supply imported kinds, type schemes, and trait member schemes during type-environment setup. Keep the existing `InferCtx` and engine-wide `UnifiedContext`.
+
+**Completion:** The resolver handles names only, while type checking sees the same schemes and kinds as before.
+
+**Coexistence and risks:** Compare new transfers with the old resolver's copies. Check duplicate insertion, shared `TypeVarId` correctness, polymorphic instantiation, and trait-member visibility.
+
+### Stage 6: Make the new prepass the standard path
+
+**Goal:** Remove duplicate old resolution logic after parity is established.
+
+**Work:** Connect `run_mod`/`run_items` to discovery, declaration indexing, imports, reference resolution, and then the existing typecheck path. Remove old resolver code only when no longer needed.
+
+**Completion:** Existing and added regression tests pass through the new path, and the old resolver is no longer required.
+
+**Coexistence and risks:** Keep a rollback path until final parity. Check evaluation order, runtime globals, and engine-global impl/`*let` lookup.
+
+## Dependency order
+
+The stages depend on one another in this order:
+
+1. Discovery must provide the complete module set before declaration names can be indexed.
+2. The declaration index must exist before imports and aliases can be resolved without type environments.
+3. Import bindings must exist before references can be resolved to canonical symbols.
+4. Resolved provider information must exist before imported type information can move into a separate type phase.
+5. The old resolver can be removed only after the new path matches its behavior.
+
+## First implementation step
+
+Start with **Stage 0: Fix name-resolution regression cases**. It is the smallest change and gives every later stage a behavior baseline while leaving the compiler path untouched.
