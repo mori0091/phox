@@ -4,7 +4,7 @@
 
 - Stage 0–3 groundwork and Stage 4 / Step B are committed through `305aa15` (`feat: complete Step B declaration and import indexes`) on `codex/module-refactor`.
 - Stage 4 / Step A established the language rules. Follow those rules when the legacy resolver differs, including where its behavior depends on processing order.
-- Step B and Step C1–C5 are complete. The legacy resolver remains on the compilation path. Step D is next.
+- Step B, Step C1–C5 and Step D1–D5 are complete. The legacy resolver remains on the compilation path. Step E is next.
 
 ## Step B results
 
@@ -68,7 +68,39 @@
 
 - `tests/reference_module_pipeline.rs` checks complete standalone resolution across modules and re-exports. It verifies canonical constructor paths, trait owner IDs, Starlet candidate IDs, resolved annotations and trait records.
 - Diagnostic tests check missing names and import conflicts with their provider IDs. Existing lexical, type, module and REPL tests cover the individual boundaries.
-- These tests exercise the standalone resolver. Legacy comparison and compiler integration remain future steps.
+- These tests exercise the standalone resolver. Step D adds legacy comparison. Compiler integration remains a future step.
+
+## Step D results
+
+- D1 defined a limited semantic comparison of selected references. D2
+  (`988ada7`) added test-only index construction and legacy observations in
+  `src/api/shadow_tests.rs`. Legacy items are captured immediately after
+  resolution, before inference. Inference and registration still run between
+  items. Items after a failure are unobservable.
+- D3 (`240ce69`) covered imports, re-exports, aliases, wildcard imports,
+  lexical shadowing, constructors, trait members, Starlets, type names, type
+  variable sharing, forward references and REPL redefinition.
+- D4 (`f32873d`) recorded the classifications in
+  `docs/design/module-resolution-shadow-findings.md`. Explicit imports take
+  precedence over wildcards under Step A. Legacy relative lookup can construct
+  a path for an unknown name. Legacy symbols cannot expose candidate sets or
+  historical declaration occurrences.
+- D5 verifies the focused comparison and structural tests and records the
+  remaining integration work. No new resolution path is connected to compilation.
+
+### Step E handoff
+
+- Preserve the intended provider when transferring imported type information.
+  Ordinary resolved symbols carry paths, while the index retains historical
+  occurrences after REPL redefinition.
+- Adapt `WithCandidates` to the existing trait and Starlet type environments,
+  preserving owner identity and deferring selection to inference. Type variable
+  IDs must come from the inference context or be remapped explicitly.
+- Keep forward-reference inference and evaluation behavior unchanged. Distinct
+  cross-namespace providers without an agreed precedence remain an open language
+  question. Do not use legacy processing order to settle it.
+- Start with targeted integration tests for imported schemes, kinds, trait
+  owners, overloads and REPL history. Retain the legacy path during migration.
 
 ## Verification
 
@@ -79,6 +111,11 @@
 - C3: reference type tests cover declaration bodies, type variable sharing, qualified imports, trait ownership, annotations, and nested types. Reference lookup and lexical tests passed alongside them. `cargo check` and `git diff --check` passed.
 - C4–C5: `cargo test -r --test reference_module_pipeline --test reference_items --test reference_types --test reference_lexical --test reference_lookup` — 16 passed. `cargo check` and `git diff --check` passed.
 - Tests cover repeated runs, replaced modules, re-export routes, alias and namespace conflicts, trait owners, cyclic paths with reachable providers, and order-dependent precedence cases.
+- D5: `cargo test -r --lib api::shadow_tests` passed (8 tests).
+- D5: `cargo test -r --test reference_module_pipeline --test reference_items
+  --test reference_types --test reference_lexical --test reference_lookup`
+  passed (16 tests).
+- D5: `cargo check` and `git diff --check` passed. The full suite was not run.
 
 ## Performance baseline
 
@@ -99,8 +136,7 @@ Startup varied across runs. The total startup difference cannot be attributed en
 
 ## Next steps
 
-1. **Step D** — compare the new resolver with the legacy resolver in shadow mode. Use regression and comparison tests, documenting intended differences against Step A.
-2. **Step E** — pass resolved names to type inference and retire the old path gradually after verification.
+1. **Step E** — pass resolved names to type inference and retire the old path gradually after verification.
 
 ## Open issues and boundaries
 
