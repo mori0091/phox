@@ -98,6 +98,24 @@ impl DeclarationIndex {
         ids
     }
 
+    /// Active occurrences in one namespace.
+    pub fn ids_in_namespace(
+        &self,
+        module: &Path,
+        namespace: DeclarationNamespace,
+        name: &str,
+    ) -> Vec<DeclarationId> {
+        self.active
+            .get(&(module.clone(), namespace, name.to_string()))
+            .into_iter()
+            .flatten()
+            .map(|&occurrence| DeclarationId {
+                module: module.clone(),
+                occurrence,
+            })
+            .collect()
+    }
+
     fn active_ids(&self, module: &Path) -> Vec<DeclarationId> {
         let mut ids: Vec<_> = self
             .active
@@ -435,10 +453,9 @@ impl DeclarationIndex {
         namespace: DeclarationNamespace,
         name: &str,
     ) -> Vec<&'a Declaration> {
-        self.ids_named(module, name)
+        self.ids_in_namespace(module, namespace, name)
             .iter()
             .filter_map(|id| self.get(id))
-            .filter(|declaration| declaration.namespace == namespace)
             .collect()
     }
 
@@ -570,7 +587,7 @@ impl DeclarationIndex {
         origin: DeclarationOrigin,
     ) {
         let symbol = if namespace == DeclarationNamespace::TraitMember {
-            Symbol::trait_member(name.clone())
+            Symbol::Method(name.clone())
         } else {
             Symbol::Unique(module.concat(&[PathComponent::Name(name.clone())]))
         };

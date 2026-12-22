@@ -4,6 +4,8 @@ use super::{Path, PathComponent};
 pub enum Symbol {
     Unresolved(Path),   // `foo`, `foo::Foo`
     Local(String),      // `map`, `foo`, `bar`
+    /// A trait member whose implementation may be selected during type inference.
+    Method(String),
     Unique(Path),       // `::foo::bar`
 }
 
@@ -14,6 +16,7 @@ impl Symbol {
     pub fn local<S: Into<String>>(name: S) -> Self {
         Symbol::Local(name.into())
     }
+    /// Symbol used by the legacy resolver and its type environment.
     pub fn trait_member<S: Into<String>>(name: S) -> Self {
         Symbol::local(name)
     }
@@ -72,6 +75,9 @@ impl std::fmt::Debug for Symbol {
             Symbol::Local(name) => {
                 write!(f, "Local({})", name)
             }
+            Symbol::Method(name) => {
+                write!(f, "Method({})", name)
+            }
             Symbol::Unique(path) => {
                 write!(f, "Unique({})", path)
             }
@@ -85,7 +91,7 @@ impl std::fmt::Display for Symbol {
             Symbol::Unresolved(path) => {
                 write!(f, "<unresolved {}>", path)
             }
-            Symbol::Local(name) => {
+            Symbol::Local(name) | Symbol::Method(name) => {
                 write!(f, "{}", name)
             }
             Symbol::Unique(path) => {
@@ -99,7 +105,7 @@ impl std::fmt::Display for Symbol {
 impl Symbol {
     pub fn pretty(&self) -> String {
         match self {
-            Symbol::Local(name) => {
+            Symbol::Local(name) | Symbol::Method(name) => {
                 PathComponent::Name(name.to_string()).pretty()
             }
             Symbol::Unique(path) => {
@@ -115,7 +121,7 @@ impl Symbol {
     /// Qualified name
     pub fn qual(&self) -> String {
         match self {
-            Symbol::Local(name) => {
+            Symbol::Local(name) | Symbol::Method(name) => {
                 PathComponent::Name(name.to_string()).pretty()
             }
             Symbol::Unique(path) => {

@@ -2,29 +2,75 @@
 
 ## Current state
 
-- Stage 0–2 are committed through `bb5f9a2` (`feat: index module declarations before resolution`).
-- Stage 3 import indexing is implemented alongside the legacy resolver; it does not replace name resolution or copy type information.
-- `ModuleExt::submods()` and `RootModules::module_paths()` enumerate the current module tree. `run_mod()` builds `known_modules` from that tree plus the current discovery result, not from `module_symbol_envs`.
+- Stage 0–3 groundwork and Stage 4 / Step B are committed through `305aa15` (`feat: complete Step B declaration and import indexes`) on `codex/module-refactor`.
+- Stage 4 / Step A established the language rules. Follow those rules when the legacy resolver differs, including where its behavior depends on processing order.
+- Step B is complete. Step C1 implements namespace-aware declaration lookup. Step C2 is next. The legacy resolver remains on the compilation path.
 
-## Implemented in the current changes
+## Step B results
 
-- `ImportIndex` records module, declaration, and wildcard imports per module. Repeated bindings and declaration occurrences are preserved.
-- Module alias prefix expansion is exposed only for unambiguous module targets. Declaration aliases and import target paths are not prefix-expanded.
-- Declaration providers retain their full `Declaration` data: module, name, symbol, namespace, owner, and origin.
-- The legacy resolver and compile path remain active.
+- `DeclarationIndex` identifies declaration occurrences by module and occurrence number. It retains historical IDs while tracking active declarations. Repeated REPL submissions accumulate declarations, while redeclaring a submodule retires its previous active tree.
+- `ImportIndex` records bindings, resolved providers, and routes through re-exports. Binding IDs include a generation for replaced modules. Previous bindings and routes remain available to existing imports.
+- Explicit imports and wildcards are resolved during index construction. Provider queries use stored results. Multiple routes to the same declaration retain their provenance without becoming conflicts.
+- Namespace-specific conflicts, module alias conflicts, unresolved paths, and cycles are recorded as index information. They are not emitted as compiler errors. Same-root cycles are allowed; reachable providers are retained.
+- Trait member occurrences retain their owner. Starlet overloads remain supported. Selection based on types or constraints is deferred.
+- `routes_by_binding` was removed in favor of reading usable routes from stored resolution results. Provider slices remain indexed for the existing API.
+
+### Implementation map
+
+- `src/api/discovery.rs` contains the index types and lookup APIs.
+- `src/api/discovery/import_resolution.rs` builds the import and module scopes, follows re-exports, and records issues.
+- `src/api.rs` builds the indexes before `run_items()`. `src/repl.rs` routes submissions through `run_mod()`.
+- `indexed_reference_candidates()` is still a transitional API. It does not implement lexical scope or final reference selection.
+
+### Rules to preserve in Step C
+
+- Resolve lexical bindings at the reference site before global names.
+- Keep declaration namespaces separate. Explicit imports take precedence over wildcard imports in the same namespace. Distinct competing declarations are recorded as conflicts; repeated paths to the same declaration do not create a conflict.
+- Keep module aliases separate from declaration namespaces. An ambiguous module alias has no single expansion.
+- Preserve trait member owners and Starlet overload candidates for the later selection phase.
+- Same-root cycles alone are permitted. Preserve reachable providers while retaining cycle diagnostics.
+- Name resolution recognizes later declarations within a module. Type inference and evaluation retain their existing forward-reference behavior for now. General forward references and mutual recursion are separate language features for future consideration.
+
+## Step C1 results
+
+- `src/reference_resolution.rs` provides namespace-aware lookup and path lookup. Results distinguish declarations, overloads, candidates, conflicts, and missing names.
+- `DeclarationIndex::ids_in_namespace()` provides namespace-filtered access to indexed declarations.
+- `Symbol::Method` distinguishes trait member references from lexical `Symbol::Local` bindings. The legacy trait member key helper remains unchanged for existing type and implementation maps.
+- C1 does not implement lexical scope resolution, type-directed member selection, or compiler integration. The lookup API can see later indexed declarations without changing inference or evaluation order.
 
 ## Verification
 
-- `cargo test -r --test module_discovery` — 3 passed.
-- `cargo test -r --test module_import_index` — 6 passed.
-- `cargo test -r --test module_resolution_baseline` — 3 passed.
-- `git diff --check` passed. Rustfmt check passed for discovery and test files; existing formatting in `api.rs` and `module.rs` prevents a clean whole-file check without unrelated formatting changes.
-- No full test suite was run.
+- `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.
+- `cargo check` and `git diff --check` passed. The full test suite was not run.
+- C1: `cargo test -r --test reference_lookup --test module_declaration_index --test module_import_index` — 21 passed. A final focused reference lookup test also passed.
+- Tests cover repeated runs, replaced modules, re-export routes, alias and namespace conflicts, trait owners, cyclic paths with reachable providers, and order-dependent precedence cases.
 
-## Open issues
+## Performance baseline
 
-- Cross-root import-cycle detection is not implemented; same-root cycles remain allowed.
-- Re-export chains are recorded directly and are not recursively followed to final providers.
-- No same-name import selection or priority rule has been added.
-- `DeclarationIndex` and `ImportIndex` lifetime/accumulation across repeated `run_mod()` calls remains undecided.
-- Compile dependency graph construction and migration from the old resolver remain out of scope for Stage 3.
+Release measurements used three process launches per condition. Each process measured 22 REPL-like `run()` calls, excluding the first two from the response-time median. A temporary measurement build bypassed index construction in `run_mod()` for comparison while retaining discovery and legacy compilation. Instrumentation was removed afterward.
+
+| Measurement | Median |
+| --- | ---: |
+| Startup, indexed | 29.12 s |
+| Startup, index construction bypassed | 25.22 s |
+| REPL-like response, indexed | 143.31 ms |
+| REPL-like response, bypassed | 0.37 ms |
+| Index construction per REPL-like call | 121.57 ms |
+| All-module scope reconstruction per call | 66.97 ms |
+| Copy of prior binding/generation/retired-binding data | 0.31 ms |
+| Index construction during startup | 1.12 s |
+
+Startup varied across runs. The total startup difference cannot be attributed entirely to indexing. Full scope reconstruction is a significant cost for small submissions; incremental updates are a future optimization.
+
+## Next steps
+
+1. **Step C2 onward** — add lexical scope resolution, module alias handling, and trait member candidate handling in stages. Keep candidate selection distinct from index construction and preserve the Step A rules and forward-reference decision.
+2. **Step D** — compare the new resolver with the legacy resolver in shadow mode. Use regression and comparison tests, documenting intended differences against Step A.
+3. **Step E** — pass resolved names to type inference and retire the old path gradually after verification.
+
+## Open issues and boundaries
+
+- Failed `run()` submissions can leave pre-indexed declarations that the legacy execution path never reached. Full synchronization with partially updated environments remains deferred.
+- Cross-root cycle rejection is still unimplemented. Same-root cycles are permitted.
+- The old resolver, type-environment transfer, and compile execution order remain unchanged. Index diagnostics are not yet compiler errors.
+- Index construction currently rebuilds scopes across modules. Avoid broad optimization while implementing Step C unless measurements justify a separate change.
