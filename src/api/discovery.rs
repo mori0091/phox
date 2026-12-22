@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::api::{load_module_src, parse};
 use crate::error::Error;
+pub use crate::module::DeclarationId;
 use crate::module::{Path, PathComponent, Symbol};
 use crate::syntax::ast::{Decl, Item, ItemBody, Pat, RawVariant, Stmt};
 
@@ -33,14 +34,6 @@ pub struct Declaration {
     /// existing name-based `Symbol` representation, so the owner is separate.
     pub owner: Option<Symbol>,
     pub origin: DeclarationOrigin,
-}
-
-/// Identifies one declaration occurrence in the current declaration-index
-/// snapshot. The occurrence is the position in its module's declaration list.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DeclarationId {
-    pub module: Path,
-    pub occurrence: usize,
 }
 
 #[derive(Clone, Debug, Default)]

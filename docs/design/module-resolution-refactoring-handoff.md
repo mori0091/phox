@@ -4,7 +4,7 @@
 
 - Stage 0–3 groundwork and Stage 4 / Step B are committed through `305aa15` (`feat: complete Step B declaration and import indexes`) on `codex/module-refactor`.
 - Stage 4 / Step A established the language rules. Follow those rules when the legacy resolver differs, including where its behavior depends on processing order.
-- Step B is complete. Step C1 implements namespace-aware declaration lookup. Step C2 is next. The legacy resolver remains on the compilation path.
+- Step B and Step C1–C2 are complete. Step C3 covers type expressions and declaration-side resolution. The legacy resolver remains on the compilation path.
 
 ## Step B results
 
@@ -38,11 +38,21 @@
 - `Symbol::Method` distinguishes trait member references from lexical `Symbol::Local` bindings. The legacy trait member key helper remains unchanged for existing type and implementation maps.
 - C1 does not implement lexical scope resolution, type-directed member selection, or compiler integration. The lookup API can see later indexed declarations without changing inference or evaluation order.
 
+## Step C2 results
+
+- `src/reference_resolution/lexical.rs` resolves expressions and patterns with nested lexical scopes. Nonrecursive initializers precede binding, while recursive bindings are visible in their initializer. Match arms and blocks have independent scopes.
+- Lexical references use `Symbol::Local`, following the existing type environment and lowering model. Lowering searches the binding stack from the end. Repeated names in one pattern retain legacy behavior, with the last binding visible.
+- `Symbol::WithCandidates` attaches method and Starlet declaration IDs to the AST reference. No traversal-order side table or separate lexical IDs are retained. The IDs refer to the declaration-index snapshot.
+- `WithCandidates` is not yet consumed by `InferCtx`, Starlet or impl environments, or lowering. The later type-phase connection must translate/select candidates consistently with existing symbol keys and trait ownership. Lowering rejects unresolved candidates.
+- Ordinary symbols precede trait members in successful legacy lookups. A Starlet sharing the exact canonical symbol with a value is preferred by legacy inference. Different providers across namespaces and Starlet/member overlaps without a settled rule return `NamespaceOverlap` for investigation. Legacy declaration-order failures, including a panic when a trait member precedes a same-name value, are not language rules. Cross-namespace policy remains open where no rule is established.
+- C2 leaves type annotations, trait records, declaration bodies, and compiler integration for later work.
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.
 - `cargo check` and `git diff --check` passed. The full test suite was not run.
 - C1: `cargo test -r --test reference_lookup --test module_declaration_index --test module_import_index` — 21 passed. A final focused reference lookup test also passed.
+- C2: `cargo test -r --test reference_lexical --test reference_lookup --test module_declaration_index --test module_import_index` — 27 passed. `cargo check` and `git diff --check` passed. Legacy probes confirmed repeated pattern names select the last binding.
 - Tests cover repeated runs, replaced modules, re-export routes, alias and namespace conflicts, trait owners, cyclic paths with reachable providers, and order-dependent precedence cases.
 
 ## Performance baseline
@@ -64,7 +74,7 @@ Startup varied across runs. The total startup difference cannot be attributed en
 
 ## Next steps
 
-1. **Step C2 onward** — add lexical scope resolution, module alias handling, and trait member candidate handling in stages. Keep candidate selection distinct from index construction and preserve the Step A rules and forward-reference decision.
+1. **Step C3 onward** — resolve type expressions and trait, impl and Starlet definitions, reusing C2 for expression bodies. Preserve the Step A rules and forward-reference decision.
 2. **Step D** — compare the new resolver with the legacy resolver in shadow mode. Use regression and comparison tests, documenting intended differences against Step A.
 3. **Step E** — pass resolved names to type inference and retire the old path gradually after verification.
 

@@ -1,0 +1,296 @@
+//! Expression and pattern resolution. Type annotations and trait records are left
+//! for the declaration/type resolution pass.
+use std::collections::HashSet;
+
+use super::{lookup_path, ReferenceLookup};
+use crate::api::{
+    DeclarationId, DeclarationIndex, DeclarationNamespace as Ns, ImportConflict, ImportIndex,
+};
+use crate::module::{Path, PathComponent, Symbol};
+use crate::syntax::ast::{Expr, ExprBody, ItemBody, Pat, PatRest, Stmt};
+
+/// Structural lookup failures. No compiler diagnostics are emitted by this pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolutionError {
+    Unknown(Path),
+    Conflict(Path, ImportConflict),
+    Ambiguous(Path, Vec<DeclarationId>),
+    /// Different namespaces overlap without a defined selection rule.
+    NamespaceOverlap(Path, Vec<DeclarationId>),
+    InvalidBinding(Symbol),
+    UnsupportedBlockDeclaration,
+}
+
+struct Resolver<'a> {
+    declarations: &'a DeclarationIndex,
+    imports: &'a ImportIndex,
+    module: &'a Path,
+    scopes: Vec<HashSet<String>>,
+}
+
+/// Resolve a copy of an expression. An error leaves the input unchanged.
+/// Type annotations and trait records are preserved for the later pass.
+pub fn resolve_expression(
+    declarations: &DeclarationIndex,
+    imports: &ImportIndex,
+    module: &Path,
+    expression: &Expr,
+) -> Result<Expr, ResolutionError> {
+    let mut resolver = Resolver {
+        declarations,
+        imports,
+        module,
+        scopes: vec![HashSet::new()],
+    };
+    let mut expression = expression.clone();
+    resolver.expr(&mut expression)?;
+    Ok(expression)
+}
+
+fn simple_name(path: &Path) -> Option<&str> {
+    match path {
+        Path::Relative(parts) => match parts.as_slice() {
+            [PathComponent::Name(name)] => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl Resolver<'_> {
+    fn bind(&mut self, symbol: &mut Symbol) -> Result<(), ResolutionError> {
+        let name = match symbol {
+            Symbol::Unresolved(path) => simple_name(path).map(str::to_owned),
+            Symbol::Local(name) => Some(name.clone()),
+            _ => None,
+        }
+        .ok_or_else(|| ResolutionError::InvalidBinding(symbol.clone()))?;
+        // Repeated names use the same Local symbol, as in the legacy AST.
+        // Lowering searches the binding stack from the end.
+        self.scopes.last_mut().unwrap().insert(name.clone());
+        *symbol = Symbol::Local(name);
+        Ok(())
+    }
+
+    fn pattern(&mut self, pat: &mut Pat) -> Result<(), ResolutionError> {
+        match pat {
+            Pat::Wildcard | Pat::Lit(_) => Ok(()),
+            Pat::Var(symbol) => self.bind(symbol),
+            Pat::Con(symbol, args) => {
+                self.reference(symbol, &[Ns::ValueConstructor], false)?;
+                for arg in args {
+                    self.pattern(arg)?;
+                }
+                Ok(())
+            }
+            Pat::Tuple(args) => {
+                for arg in args {
+                    self.pattern(arg)?;
+                }
+                Ok(())
+            }
+            Pat::Record(fields) => {
+                for (_, pat) in fields {
+                    self.pattern(pat)?;
+                }
+                Ok(())
+            }
+            Pat::Array(args, rest) => {
+                for arg in args {
+                    self.pattern(arg)?;
+                }
+                if let Some(PatRest::Named(symbol)) = rest {
+                    self.bind(symbol)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn reference(
+        &mut self,
+        symbol: &mut Symbol,
+        namespaces: &[Ns],
+        lexical: bool,
+    ) -> Result<(), ResolutionError> {
+        let local_only = matches!(symbol, Symbol::Local(_));
+        let path = match symbol {
+            Symbol::Unresolved(path) => path.clone(),
+            Symbol::Local(name) if lexical => Path::relative(vec![name.clone()]),
+            // Already canonical symbols can be supplied by desugaring.
+            _ => return Ok(()),
+        };
+        if lexical {
+            if let Some(name) = simple_name(&path) {
+                if self.scopes.iter().rev().any(|scope| scope.contains(name)) {
+                    *symbol = Symbol::Local(name.to_owned());
+                    return Ok(());
+                }
+            }
+        }
+        if local_only {
+            return Err(ResolutionError::Unknown(path));
+        }
+        let mut candidates = Vec::new();
+        for &namespace in namespaces {
+            match lookup_path(
+                self.declarations,
+                self.imports,
+                self.module,
+                &path,
+                namespace,
+            ) {
+                ReferenceLookup::NotFound => {}
+                ReferenceLookup::Declaration(id) => candidates.push(id),
+                ReferenceLookup::Overloads(ids) | ReferenceLookup::Candidates(ids) => {
+                    candidates.extend(ids)
+                }
+                ReferenceLookup::Conflict(conflict) => {
+                    return Err(ResolutionError::Conflict(path, conflict))
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return Err(ResolutionError::Unknown(path));
+        }
+        // Legacy lookup uses an ordinary symbol before falling back to a
+        // trait member. Starlets sharing that exact global symbol are
+        // recognized first by inference. Distinct providers across these
+        // namespaces have no established selection rule.
+        let namespace = |id: &DeclarationId| self.declarations.get(id).unwrap().namespace;
+        let ordinary: Vec<_> = candidates
+            .iter()
+            .filter(|id| matches!(namespace(id), Ns::Value | Ns::ValueConstructor))
+            .cloned()
+            .collect();
+        let starlets: Vec<_> = candidates
+            .iter()
+            .filter(|id| namespace(id) == Ns::Starlet)
+            .cloned()
+            .collect();
+        let methods: Vec<_> = candidates
+            .iter()
+            .filter(|id| namespace(id) == Ns::TraitMember)
+            .cloned()
+            .collect();
+        if !ordinary.is_empty() {
+            if !starlets.is_empty() {
+                let symbol = &self.declarations.get(&ordinary[0]).unwrap().symbol;
+                if ordinary
+                    .iter()
+                    .chain(&starlets)
+                    .all(|id| self.declarations.get(id).unwrap().symbol == *symbol)
+                {
+                    candidates = starlets;
+                } else {
+                    return Err(ResolutionError::NamespaceOverlap(path, candidates));
+                }
+            } else {
+                candidates = ordinary;
+            }
+        } else if !starlets.is_empty() && !methods.is_empty() {
+            return Err(ResolutionError::NamespaceOverlap(path, candidates));
+        }
+        let first = self.declarations.get(&candidates[0]).unwrap();
+        let overloaded = matches!(first.namespace, Ns::TraitMember | Ns::Starlet)
+            && candidates.iter().all(|id| namespace(id) == first.namespace);
+        if candidates.len() > 1 && !overloaded {
+            return Err(ResolutionError::Ambiguous(path, candidates));
+        }
+        *symbol = if overloaded {
+            Symbol::WithCandidates {
+                symbol: Box::new(first.symbol.clone()),
+                declarations: candidates,
+            }
+        } else {
+            first.symbol.clone()
+        };
+        Ok(())
+    }
+
+    fn expr(&mut self, expr: &mut Expr) -> Result<(), ResolutionError> {
+        match &mut expr.body {
+            ExprBody::Lit(_)
+            | ExprBody::Builtin(_)
+            | ExprBody::RawTraitRecord(_)
+            | ExprBody::TraitRecord(_) => Ok(()),
+            ExprBody::Var(symbol) => self.reference(
+                symbol,
+                &[
+                    Ns::Value,
+                    Ns::ValueConstructor,
+                    Ns::Starlet,
+                    Ns::TraitMember,
+                ],
+                true,
+            ),
+            ExprBody::Con(symbol, args) => {
+                self.reference(symbol, &[Ns::ValueConstructor], false)?;
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                Ok(())
+            }
+            ExprBody::Abs(pat, body) => {
+                self.scopes.push(HashSet::new());
+                self.pattern(pat)?;
+                self.expr(body)?;
+                self.scopes.pop();
+                Ok(())
+            }
+            ExprBody::Match(scrutinee, arms) => {
+                self.expr(scrutinee)?;
+                for (pat, body) in arms {
+                    self.scopes.push(HashSet::new());
+                    self.pattern(pat)?;
+                    self.expr(body)?;
+                    self.scopes.pop();
+                }
+                Ok(())
+            }
+            ExprBody::Block(items) => {
+                self.scopes.push(HashSet::new());
+                for item in items {
+                    match &mut item.body {
+                        ItemBody::Stmt(Stmt::Let(pat, value)) => {
+                            self.expr(value)?;
+                            self.pattern(pat)?;
+                        }
+                        ItemBody::Stmt(Stmt::LetRec(pat, value)) => {
+                            self.pattern(pat)?;
+                            self.expr(value)?;
+                        }
+                        ItemBody::Expr(expr) => self.expr(expr)?,
+                        ItemBody::Decl(_) => {
+                            return Err(ResolutionError::UnsupportedBlockDeclaration)
+                        }
+                    }
+                }
+                self.scopes.pop();
+                Ok(())
+            }
+            ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
+                self.expr(a)?;
+                self.expr(b)
+            }
+            ExprBody::If(cond, yes, no) => {
+                self.expr(cond)?;
+                self.expr(yes)?;
+                self.expr(no)
+            }
+            ExprBody::Array(args) | ExprBody::Tuple(args) => {
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                Ok(())
+            }
+            ExprBody::Record(fields) => {
+                for (_, value) in fields {
+                    self.expr(value)?;
+                }
+                Ok(())
+            }
+            ExprBody::TupleAccess(base, _) | ExprBody::FieldAccess(base, _) => self.expr(base),
+        }
+    }
+}

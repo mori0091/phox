@@ -226,7 +226,9 @@ fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
             match sym {
                 Symbol::Local(_) => Ok(CoreExpr::Var(sym.clone())),
                 Symbol::Unique(_) => Ok(CoreExpr::GlobalVar(sym.clone())),
-                Symbol::Unresolved(_) | Symbol::Method(_) => Err(Error::UnboundVariable(sym.clone())),
+                Symbol::Unresolved(_) | Symbol::Method(_) | Symbol::WithCandidates { .. } => {
+                    Err(Error::UnboundVariable(sym.clone()))
+                }
             }
         }
         ExprBody::Abs(p, e) => {

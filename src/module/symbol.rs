@@ -1,11 +1,23 @@
 use super::{Path, PathComponent};
 
+/// One declaration occurrence in a declaration-index snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DeclarationId {
+    pub module: Path,
+    pub occurrence: usize,
+}
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Symbol {
     Unresolved(Path),   // `foo`, `foo::Foo`
     Local(String),      // `map`, `foo`, `bar`
     /// A trait member whose implementation may be selected during type inference.
     Method(String),
+    /// Candidates for a method or Starlet reference, attached to its AST node.
+    WithCandidates {
+        symbol: Box<Symbol>,
+        declarations: Vec<DeclarationId>,
+    },
     Unique(Path),       // `::foo::bar`
 }
 
@@ -78,6 +90,9 @@ impl std::fmt::Debug for Symbol {
             Symbol::Method(name) => {
                 write!(f, "Method({})", name)
             }
+            Symbol::WithCandidates { symbol, declarations } => {
+                write!(f, "WithCandidates({:?}, {:?})", symbol, declarations)
+            }
             Symbol::Unique(path) => {
                 write!(f, "Unique({})", path)
             }
@@ -94,6 +109,7 @@ impl std::fmt::Display for Symbol {
             Symbol::Local(name) | Symbol::Method(name) => {
                 write!(f, "{}", name)
             }
+            Symbol::WithCandidates { symbol, .. } => write!(f, "{}", symbol),
             Symbol::Unique(path) => {
                 // write!(f, "{}", path)
                 write!(f, "{}", path.last().unwrap().pretty())
@@ -108,6 +124,7 @@ impl Symbol {
             Symbol::Local(name) | Symbol::Method(name) => {
                 PathComponent::Name(name.to_string()).pretty()
             }
+            Symbol::WithCandidates { symbol, .. } => symbol.pretty(),
             Symbol::Unique(path) => {
                 path.last().unwrap().pretty()
                 // path.pretty()
@@ -124,6 +141,7 @@ impl Symbol {
             Symbol::Local(name) | Symbol::Method(name) => {
                 PathComponent::Name(name.to_string()).pretty()
             }
+            Symbol::WithCandidates { symbol, .. } => symbol.qual(),
             Symbol::Unique(path) => {
                 path.pretty()
             }

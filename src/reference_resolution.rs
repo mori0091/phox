@@ -1,7 +1,7 @@
 //! Namespace lookup for references in the declaration and import indexes.
 //!
-//! This layer queries module names only. Lexical scope, source position,
-//! and type based overload selection are handled by later steps.
+//! Namespace lookup is shared with expression and pattern resolution.
+//! Type based overload selection remains a later step.
 
 use crate::api::{
     DeclarationId, DeclarationIndex, DeclarationNamespace, ImportConflict, ImportIndex,
@@ -120,3 +120,6 @@ pub fn lookup_path(
     }
     lookup(declarations, imports, &module, name, namespace)
 }
+
+mod lexical;
+pub use lexical::{resolve_expression, ResolutionError};
