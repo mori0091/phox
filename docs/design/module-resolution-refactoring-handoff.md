@@ -4,7 +4,7 @@
 
 - Stage 0–3 groundwork and Stage 4 / Step B are committed through `305aa15` (`feat: complete Step B declaration and import indexes`) on `codex/module-refactor`.
 - Stage 4 / Step A established the language rules. Follow those rules when the legacy resolver differs, including where its behavior depends on processing order.
-- Step B and Step C1–C2 are complete. Step C3 covers type expressions and declaration-side resolution. The legacy resolver remains on the compilation path.
+- Step B and Step C1–C2 are committed through `e7688c9`. Step C3 has a standalone implementation in the working tree. The legacy resolver remains on the compilation path.
 
 ## Step B results
 
@@ -47,12 +47,22 @@
 - Ordinary symbols precede trait members in successful legacy lookups. A Starlet sharing the exact canonical symbol with a value is preferred by legacy inference. Different providers across namespaces and Starlet/member overlaps without a settled rule return `NamespaceOverlap` for investigation. Legacy declaration-order failures, including a panic when a trait member precedes a same-name value, are not language rules. Cross-namespace policy remains open where no rule is established.
 - C2 leaves type annotations, trait records, declaration bodies, and compiler integration for later work.
 
+## Step C3 progress
+
+- `TypeResolver` in `src/reference_resolution/types.rs` resolves raw type expressions, trait heads, type and trait definitions, impl bodies and Starlet bodies. It uses the declaration and import indexes and reuses `TypeDef`, `NamedImpl`, and `NamedStarlet`. `NamedTrait` retains resolved member types.
+- Expression annotations and trait records are resolved after C2 lexical resolution. The supplied `TypeContext` is used for fresh variable IDs only. Type variables are shared within the appropriate declaration or expression scope.
+- Impl member names are checked against the indexed trait owner. Type checking, impl overlap checks, overload selection, type-environment transfer, and compiler integration remain deferred.
+- The existing parser can discard an annotation inside parentheses such as `(x : Int)` when the outer atom has no annotation. C3 resolves annotations present in the AST. Parser behavior is unchanged.
+- C3 scope review matches the legacy map boundaries. Type definitions copy declared parameters per constructor argument and trait definitions copy them per member. Undeclared variables introduced in those copies remain separate. An impl shares one map across its head and member expressions. Each Starlet starts a fresh map. Expression annotations and trait records share the supplied map across nested expressions.
+- Allocate IDs from the same `UnifiedContext.ty` used by subsequent inference. Independent or cloned contexts can allocate overlapping IDs. Resolved ASTs and `TypeParameters` must stay with their allocating context or have all IDs remapped before handoff. Existing inference still performs generalization, instantiation, and impl-head protection. These steps are not connected to C3 yet.
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.
 - `cargo check` and `git diff --check` passed. The full test suite was not run.
 - C1: `cargo test -r --test reference_lookup --test module_declaration_index --test module_import_index` — 21 passed. A final focused reference lookup test also passed.
 - C2: `cargo test -r --test reference_lexical --test reference_lookup --test module_declaration_index --test module_import_index` — 27 passed. `cargo check` and `git diff --check` passed. Legacy probes confirmed repeated pattern names select the last binding.
+- C3: reference type tests cover declaration bodies, type variable sharing, qualified imports, trait ownership, annotations, and nested types. Reference lookup and lexical tests passed alongside them. `cargo check` and `git diff --check` passed.
 - Tests cover repeated runs, replaced modules, re-export routes, alias and namespace conflicts, trait owners, cyclic paths with reachable providers, and order-dependent precedence cases.
 
 ## Performance baseline
@@ -74,7 +84,7 @@ Startup varied across runs. The total startup difference cannot be attributed en
 
 ## Next steps
 
-1. **Step C3 onward** — resolve type expressions and trait, impl and Starlet definitions, reusing C2 for expression bodies. Preserve the Step A rules and forward-reference decision.
+1. **Step C3 follow-up** — review standalone resolution APIs and remaining namespace policy questions. Preserve the Step A rules and forward-reference decision.
 2. **Step D** — compare the new resolver with the legacy resolver in shadow mode. Use regression and comparison tests, documenting intended differences against Step A.
 3. **Step E** — pass resolved names to type inference and retire the old path gradually after verification.
 

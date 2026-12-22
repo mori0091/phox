@@ -19,6 +19,7 @@ pub enum ResolutionError {
     NamespaceOverlap(Path, Vec<DeclarationId>),
     InvalidBinding(Symbol),
     UnsupportedBlockDeclaration,
+    UnknownTraitMember { trait_name: Symbol, name: String },
 }
 
 struct Resolver<'a> {
