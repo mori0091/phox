@@ -24,8 +24,9 @@ use bootstrap::*;
 
 mod discovery;
 pub use discovery::{
-    Declaration, DeclarationIndex, DeclarationNamespace, DeclarationOrigin, ImportBinding,
-    ImportIndex, ImportTarget,
+    Declaration, DeclarationId, DeclarationIndex, DeclarationNamespace, DeclarationOrigin,
+    ImportBinding, ImportBindingId, ImportConflict, ImportIndex, ImportIssue, ImportIssueKind,
+    ImportRoute, ImportTarget, ModuleImportRoute,
 };
 
 pub mod loader;
@@ -322,6 +323,9 @@ impl PhoxEngine {
             .map_err(|e| Error::Message(format!("parse error: {e:?}")))?;
         let root_path = module.borrow().path();
         self.discovered_module_items = discovery::discover_module_items(&root_path, &items)?;
+        for path in self.discovered_module_items.keys() {
+            self.declaration_index.retire_module_tree(path);
+        }
         self.declaration_index.index_source_items(&root_path, &items);
         for (path, module_items) in &self.discovered_module_items {
             self.declaration_index.index_source_items(path, module_items);
@@ -337,6 +341,7 @@ impl PhoxEngine {
             &self.discovered_module_items,
             &known_modules,
             &self.declaration_index,
+            &self.import_index,
         )?;
         let result = self.run_items(module, &mut items);
         self.discovered_module_items.clear();
@@ -353,6 +358,35 @@ impl PhoxEngine {
 
     pub fn import_index(&self) -> &ImportIndex {
         &self.import_index
+    }
+
+    /// Return indexed candidates for a global reference in `module`.
+    /// Local bindings remain the responsibility of lexical scope resolution.
+    /// Keeping every candidate lets the resolver retain existing ambiguity
+    /// behavior instead of imposing a selection rule during indexing.
+    pub fn indexed_reference_candidates(&self, module: &Path, path: &Path) -> Vec<&Declaration> {
+        if let Path::Relative(parts) = path {
+            if let [PathComponent::Name(name)] = parts.as_slice() {
+                let imported =
+                    self.import_index
+                        .imported_declarations(module, name, &self.declaration_index);
+                if !imported.is_empty() {
+                    return imported;
+                }
+                return self
+                    .declaration_index
+                    .ids_named(module, name)
+                    .iter()
+                    .filter_map(|id| self.declaration_index.get(id))
+                    .collect();
+            }
+        }
+
+        let canonical = self
+            .import_index
+            .expand_module_alias_prefix(module, path)
+            .unwrap_or_else(|| module.concat_path(path));
+        self.declaration_index.at_path(&canonical)
     }
 
     /// Parse, resolve, infer type scheme, and evaluate a program source code in "::__main__" module.

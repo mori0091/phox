@@ -161,4 +161,47 @@ fn indexes_destructuring_bindings_and_preserves_duplicate_occurrences() {
             .len(),
         2
     );
+    let repeated = index.lookup(&module, DeclarationNamespace::Value, "repeated");
+    let repeated_ids = index
+        .declarations_in(&module)
+        .iter()
+        .enumerate()
+        .filter(|(_, declaration)| {
+            declaration.name == "repeated" && declaration.namespace == DeclarationNamespace::Value
+        })
+        .map(|(occurrence, _)| index.id_at(&module, occurrence).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(repeated.len(), 2);
+    assert_eq!(repeated_ids.len(), 2);
+    assert_ne!(repeated_ids[0], repeated_ids[1]);
+    assert!(repeated_ids.iter().all(|id| index.get(id).is_some()));
+}
+
+#[test]
+fn run_mod_keeps_previous_declarations_and_updates_redefined_bindings() {
+    let mut engine = PhoxEngine::new();
+    engine.run("let previous = 1; previous").unwrap();
+    engine.run("let current = 2; current").unwrap();
+
+    let root = Path::absolute(vec!["__main__"]);
+    let declarations = engine.declaration_index();
+    assert_eq!(
+        declarations
+            .lookup(&root, DeclarationNamespace::Value, "previous")
+            .len(),
+        1
+    );
+    assert_eq!(
+        declarations
+            .lookup(&root, DeclarationNamespace::Value, "current")
+            .len(),
+        1
+    );
+    let previous_id = declarations.ids_named(&root, "previous")[0].clone();
+    engine.run("let previous = 3; previous").unwrap();
+    let declarations = engine.declaration_index();
+    let active = declarations.ids_named(&root, "previous");
+    assert_eq!(active.len(), 1);
+    assert_ne!(active[0], previous_id);
+    assert!(declarations.get(&previous_id).is_some());
 }

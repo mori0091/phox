@@ -5,6 +5,8 @@ use crate::error::Error;
 use crate::module::{Path, PathComponent, Symbol};
 use crate::syntax::ast::{Decl, Item, ItemBody, Pat, RawVariant, Stmt};
 
+mod import_resolution;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DeclarationNamespace {
     TypeConstructor,
@@ -33,9 +35,84 @@ pub struct Declaration {
     pub origin: DeclarationOrigin,
 }
 
+/// Identifies one declaration occurrence in the current declaration-index
+/// snapshot. The occurrence is the position in its module's declaration list.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DeclarationId {
+    pub module: Path,
+    pub occurrence: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DeclarationIndex {
     by_module: HashMap<Path, Vec<Declaration>>,
+    active: HashMap<(Path, DeclarationNamespace, String), Vec<usize>>,
+}
+
+impl DeclarationIndex {
+    /// A newly declared submodule replaces the module and its descendants.
+    /// Keep occurrences addressable for imports resolved in earlier submissions.
+    pub(super) fn retire_module_tree(&mut self, module: &Path) {
+        self.active.retain(|(candidate, _, _), _| {
+            !matches!((candidate, module), (Path::Absolute(path), Path::Absolute(prefix)) if path.starts_with(prefix))
+        });
+    }
+
+    pub fn id_at(&self, module: &Path, occurrence: usize) -> Option<DeclarationId> {
+        (occurrence < self.declarations_in(module).len()).then(|| DeclarationId {
+            module: module.clone(),
+            occurrence,
+        })
+    }
+
+    pub fn get(&self, id: &DeclarationId) -> Option<&Declaration> {
+        self.declarations_in(&id.module).get(id.occurrence)
+    }
+
+    pub fn ids_at_path(&self, path: &Path) -> Vec<DeclarationId> {
+        let Path::Absolute(parts) = path else {
+            return Vec::new();
+        };
+        let Some((name, module_parts)) = parts.split_last() else {
+            return Vec::new();
+        };
+        let module = Path::Absolute(module_parts.to_vec());
+        self.ids_named(&module, &name.to_string())
+    }
+
+    /// Active occurrences for a name. A later submission replaces the binding
+    /// for that name and namespace while old IDs remain valid in the index.
+    pub fn ids_named(&self, module: &Path, name: &str) -> Vec<DeclarationId> {
+        let mut ids: Vec<_> = self
+            .active
+            .iter()
+            .filter(|((m, _, n), _)| m == module && n == name)
+            .flat_map(|(_, occurrences)| {
+                occurrences.iter().map(|occurrence| DeclarationId {
+                    module: module.clone(),
+                    occurrence: *occurrence,
+                })
+            })
+            .collect();
+        ids.sort_by_key(|id| id.occurrence);
+        ids
+    }
+
+    fn active_ids(&self, module: &Path) -> Vec<DeclarationId> {
+        let mut ids: Vec<_> = self
+            .active
+            .iter()
+            .filter(|((m, _, _), _)| m == module)
+            .flat_map(|(_, occurrences)| {
+                occurrences.iter().map(|occurrence| DeclarationId {
+                    module: module.clone(),
+                    occurrence: *occurrence,
+                })
+            })
+            .collect();
+        ids.sort_by_key(|id| id.occurrence);
+        ids
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +136,67 @@ pub struct ImportBinding {
 #[derive(Clone, Debug, Default)]
 pub struct ImportIndex {
     by_module: HashMap<Path, Vec<ImportBinding>>,
+    generations: HashMap<Path, usize>,
+    retired_bindings: HashMap<ImportBindingId, RetiredBinding>,
+    providers_by_binding: HashMap<Path, Vec<Vec<DeclarationId>>>,
+    resolutions_by_binding: HashMap<Path, Vec<HashMap<String, import_resolution::Resolution>>>,
+    module_resolutions: HashMap<Path, Vec<HashMap<String, Vec<ModuleImportRoute>>>>,
+    module_scopes: HashMap<Path, HashMap<String, Vec<ModuleImportRoute>>>,
+    conflicts: Vec<ImportConflict>,
+    issues: Vec<ImportIssue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ImportBindingId {
+    pub module: Path,
+    pub generation: usize,
+    pub occurrence: usize,
+}
+
+/// One route from an import binding to a declaration, in traversal order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRoute {
+    pub declaration: DeclarationId,
+    pub bindings: Vec<ImportBindingId>,
+}
+
+/// A module exposed through an import, with the bindings traversed to reach it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleImportRoute {
+    pub module: Path,
+    pub bindings: Vec<ImportBindingId>,
+}
+
+#[derive(Clone, Debug)]
+struct RetiredBinding {
+    binding: ImportBinding,
+    providers: Vec<DeclarationId>,
+    resolutions: HashMap<String, import_resolution::Resolution>,
+    module_routes: HashMap<String, Vec<ModuleImportRoute>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportConflict {
+    pub module: Path,
+    pub local_name: String,
+    pub namespace: Option<DeclarationNamespace>,
+    pub bindings: Vec<ImportBindingId>,
+    pub providers: Vec<DeclarationId>,
+    /// Conflicting module targets when `namespace` is `None`.
+    pub module_providers: Vec<Path>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportIssue {
+    pub binding: ImportBindingId,
+    pub path: Path,
+    pub kind: ImportIssueKind,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ImportIssueKind {
+    UnresolvedPath,
+    ReexportCycle,
 }
 
 impl ImportIndex {
@@ -80,23 +218,111 @@ impl ImportIndex {
             .collect()
     }
 
-    /// Return an unambiguous module alias target for normal qualified-name
-    /// expansion. Every binding with this name must refer to the same module.
-    /// Repeated bindings to that module remain recorded but do not make
-    /// expansion ambiguous; mixed or distinct targets return `None`.
-    pub fn module_alias_target(&self, module: &Path, local_name: &str) -> Option<&Path> {
-        let mut target = None;
-        for binding in self.lookup(module, local_name) {
-            let ImportTarget::Module(path) = &binding.target else {
-                return None;
-            };
-            match target {
-                None => target = Some(path),
-                Some(previous) if previous == path => {}
-                Some(_) => return None,
+    pub fn binding_id(&self, module: &Path, occurrence: usize) -> Option<ImportBindingId> {
+        (occurrence < self.bindings_in(module).len()).then(|| ImportBindingId {
+            module: module.clone(),
+            generation: self.generations.get(module).copied().unwrap_or(0),
+            occurrence,
+        })
+    }
+
+    /// Retrieve a binding, including one retained for an earlier re-export route.
+    pub fn binding(&self, id: &ImportBindingId) -> Option<&ImportBinding> {
+        if self.current_binding(id) {
+            self.bindings_in(&id.module).get(id.occurrence)
+        } else {
+            self.retired_bindings.get(id).map(|entry| &entry.binding)
+        }
+    }
+
+    fn current_binding(&self, id: &ImportBindingId) -> bool {
+        self.generations.get(&id.module).copied().unwrap_or(0) == id.generation
+    }
+
+    pub fn providers(&self, id: &ImportBindingId) -> &[DeclarationId] {
+        if !self.current_binding(id) {
+            return self
+                .retired_bindings
+                .get(id)
+                .map(|entry| entry.providers.as_slice())
+                .unwrap_or(&[]);
+        }
+        self.providers_by_binding
+            .get(&id.module)
+            .and_then(|providers| providers.get(id.occurrence))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Find providers under the name exposed by this binding. A re-export
+    /// can expose a name different from the declaration's original name.
+    pub fn providers_named(
+        &self,
+        id: &ImportBindingId,
+        name: &str,
+        _declarations: &DeclarationIndex,
+    ) -> Vec<DeclarationId> {
+        let mut ids = Vec::new();
+        for route in self.routes_named(id, name) {
+            if !ids.contains(&route.declaration) {
+                ids.push(route.declaration.clone());
             }
         }
-        target
+        ids
+    }
+
+    pub fn routes_named(&self, id: &ImportBindingId, name: &str) -> &[ImportRoute] {
+        if !self.current_binding(id) {
+            return self
+                .retired_bindings
+                .get(id)
+                .and_then(|entry| entry.resolutions.get(name))
+                .map(import_resolution::Resolution::usable_routes)
+                .unwrap_or(&[]);
+        }
+        self.resolutions_by_binding
+            .get(&id.module)
+            .and_then(|bindings| bindings.get(id.occurrence))
+            .and_then(|names| names.get(name))
+            .map(import_resolution::Resolution::usable_routes)
+            .unwrap_or(&[])
+    }
+
+    pub fn conflicts(&self) -> &[ImportConflict] {
+        &self.conflicts
+    }
+
+    pub fn issues(&self) -> &[ImportIssue] {
+        &self.issues
+    }
+
+    /// Return the unambiguous target in the module namespace. Declaration
+    /// aliases with the same name belong to other namespaces.
+    pub fn module_alias_target(&self, module: &Path, local_name: &str) -> Option<&Path> {
+        let routes = self.module_scopes.get(module)?.get(local_name)?;
+        let first = &routes.first()?.module;
+        routes
+            .iter()
+            .all(|route| &route.module == first)
+            .then_some(first)
+    }
+
+    /// Module targets exposed by this binding under the requested name.
+    pub fn module_routes_named(&self, id: &ImportBindingId, name: &str) -> &[ModuleImportRoute] {
+        if !self.current_binding(id) {
+            return self
+                .retired_bindings
+                .get(id)
+                .and_then(|entry| entry.module_routes.get(name))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+        }
+        self.module_resolutions
+            .get(&id.module)
+            .and_then(|entries| entries.get(id.occurrence))
+            .and_then(|names| names.get(name))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     /// Expand the first component of a relative qualified name when it is an
@@ -112,6 +338,26 @@ impl ImportIndex {
         self.module_alias_target(module, first)
             .map(|target| target.concat(&parts[1..]))
     }
+
+    /// Collect declarations exposed by each matching import binding.
+    /// Binding paths remain separate in the result.
+    pub fn imported_declarations<'a>(
+        &'a self,
+        module: &Path,
+        name: &str,
+        declarations: &'a DeclarationIndex,
+    ) -> Vec<&'a Declaration> {
+        (0..self.bindings_in(module).len())
+            .flat_map(|occurrence| {
+                self.providers_named(
+                    &self.binding_id(module, occurrence).unwrap(),
+                    name,
+                    declarations,
+                )
+            })
+            .filter_map(|id| declarations.get(&id))
+            .collect()
+    }
 }
 
 pub(super) fn build_import_index(
@@ -120,67 +366,16 @@ pub(super) fn build_import_index(
     discovered: &HashMap<Path, Vec<Item>>,
     known_modules: &[Path],
     declarations: &DeclarationIndex,
+    previous: &ImportIndex,
 ) -> Result<ImportIndex, Error> {
-    let mut units = discovered.clone();
-    units.insert(root.clone(), root_items.to_vec());
-    let mut known_modules = known_modules.to_vec();
-    for (module, items) in &units {
-        collect_declared_modules(module, items, &mut known_modules);
-    }
-    known_modules.extend(units.keys().cloned());
-    known_modules.sort();
-    known_modules.dedup();
-    let mut index = ImportIndex::default();
-
-    for (module, items) in &units {
-        for item in items {
-            let ItemBody::Decl(Decl::Use(pathglob)) = &item.body else {
-                continue;
-            };
-            for (local_name, path) in pathglob.flatten() {
-                let absolute = match &path {
-                    Path::Absolute(_) => path.clone(),
-                    Path::Relative(_) => module.concat_path(&path),
-                };
-                let Some((provider, remainder)) = resolve_module_prefix(&absolute, &known_modules)
-                else {
-                    return Err(Error::UnknownPath(path.clone()));
-                };
-                let target = match remainder.as_slice() {
-                    [] => ImportTarget::Module(provider),
-                    [PathComponent::Wildcard] => ImportTarget::Wildcard(provider),
-                    [PathComponent::Name(_)] => {
-                        let providers = declarations
-                            .declarations_in(&provider)
-                            .iter()
-                            .filter(|declaration| declaration.name == remainder[0].to_string())
-                            .cloned()
-                            .collect();
-                        ImportTarget::Declaration {
-                            path: absolute.clone(),
-                            providers,
-                        }
-                    }
-                    _ => return Err(Error::UnknownPath(Path::Relative(remainder))),
-                };
-                let local_name = if local_name == "<wildcard>" {
-                    None
-                } else {
-                    Some(local_name)
-                };
-                index
-                    .by_module
-                    .entry(module.clone())
-                    .or_default()
-                    .push(ImportBinding {
-                        module: module.clone(),
-                        local_name,
-                        target,
-                    });
-            }
-        }
-    }
-    Ok(index)
+    import_resolution::build(
+        root,
+        root_items,
+        discovered,
+        known_modules,
+        declarations,
+        previous,
+    )
 }
 
 fn collect_declared_modules(module: &Path, items: &[Item], modules: &mut Vec<Path>) {
@@ -214,6 +409,24 @@ impl DeclarationIndex {
         self.by_module.get(module).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// Find indexed declarations at a canonical module path. The final path
+    /// component is the declaration name; all preceding components identify
+    /// the provider module.
+    pub fn at_path(&self, path: &Path) -> Vec<&Declaration> {
+        let Path::Absolute(parts) = path else {
+            return Vec::new();
+        };
+        if parts.is_empty() {
+            return Vec::new();
+        }
+        let (name, module_parts) = parts.split_last().expect("checked non-empty");
+        let module = Path::Absolute(module_parts.to_vec());
+        self.ids_named(&module, &name.to_string())
+            .iter()
+            .filter_map(|id| self.get(id))
+            .collect()
+    }
+
     /// Return every matching declaration. Multiple results are intentional:
     /// callers must not infer a duplicate-name rule from index insertion.
     pub fn lookup<'a>(
@@ -222,9 +435,10 @@ impl DeclarationIndex {
         namespace: DeclarationNamespace,
         name: &str,
     ) -> Vec<&'a Declaration> {
-        self.declarations_in(module)
+        self.ids_named(module, name)
             .iter()
-            .filter(|declaration| declaration.namespace == namespace && declaration.name == name)
+            .filter_map(|id| self.get(id))
+            .filter(|declaration| declaration.namespace == namespace)
             .collect()
     }
 
@@ -234,10 +448,22 @@ impl DeclarationIndex {
         name: impl Into<String>,
         namespace: DeclarationNamespace,
     ) {
-        self.insert(module, name.into(), namespace, DeclarationOrigin::Bootstrap);
+        let name = name.into();
+        let occurrence = self.declarations_in(module).len();
+        self.insert(
+            module,
+            name.clone(),
+            namespace,
+            DeclarationOrigin::Bootstrap,
+        );
+        self.active
+            .entry((module.clone(), namespace, name))
+            .or_default()
+            .push(occurrence);
     }
 
     pub fn index_source_items(&mut self, module: &Path, items: &[Item]) {
+        let start = self.declarations_in(module).len();
         for item in items {
             match &item.body {
                 ItemBody::Decl(Decl::RawType(def)) => {
@@ -299,6 +525,28 @@ impl DeclarationIndex {
                     }
                 }
                 _ => {}
+            }
+        }
+        let mut added: HashMap<(DeclarationNamespace, String), Vec<usize>> = HashMap::new();
+        for (occurrence, declaration) in self.declarations_in(module).iter().enumerate().skip(start)
+        {
+            added
+                .entry((declaration.namespace, declaration.name.clone()))
+                .or_default()
+                .push(occurrence);
+        }
+        for ((namespace, name), occurrences) in added {
+            let entry = self
+                .active
+                .entry((module.clone(), namespace, name))
+                .or_default();
+            if matches!(
+                namespace,
+                DeclarationNamespace::TraitMember | DeclarationNamespace::Starlet
+            ) {
+                entry.extend(occurrences);
+            } else {
+                *entry = occurrences;
             }
         }
     }
