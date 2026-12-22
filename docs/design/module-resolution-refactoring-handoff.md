@@ -4,7 +4,7 @@
 
 - Stage 0–3 groundwork and Stage 4 / Step B are committed through `305aa15` (`feat: complete Step B declaration and import indexes`) on `codex/module-refactor`.
 - Stage 4 / Step A established the language rules. Follow those rules when the legacy resolver differs, including where its behavior depends on processing order.
-- Step B and Step C1–C3 are committed through `3f1c731`. Step C4 is in progress. The legacy resolver remains on the compilation path.
+- Step B and Step C1–C5 are complete. The legacy resolver remains on the compilation path. Step D is next.
 
 ## Step B results
 
@@ -64,6 +64,12 @@
 - `ResolvedItem` and `ResolvedItemBody` are a transitional boundary for standalone resolution and shadow comparison. The source `Decl` has no resolved trait variant. The wrapper reuses existing expressions, statements and named declaration types. Revisit the final representation when adapting the type phase; it is not a new permanent source AST.
 - Resolve each REPL submission against the current index and only its newly parsed items. Existing imports retain their provider routes across submissions and module replacement. Ordinary references in the resolved AST carry canonical paths, while occurrence identity remains in the indexes. A later type-phase adapter must account for historical providers sharing a path with a redefinition.
 
+## Step C5 results
+
+- `tests/reference_module_pipeline.rs` checks complete standalone resolution across modules and re-exports. It verifies canonical constructor paths, trait owner IDs, Starlet candidate IDs, resolved annotations and trait records.
+- Diagnostic tests check missing names and import conflicts with their provider IDs. Existing lexical, type, module and REPL tests cover the individual boundaries.
+- These tests exercise the standalone resolver. Legacy comparison and compiler integration remain future steps.
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.
@@ -71,6 +77,7 @@
 - C1: `cargo test -r --test reference_lookup --test module_declaration_index --test module_import_index` — 21 passed. A final focused reference lookup test also passed.
 - C2: `cargo test -r --test reference_lexical --test reference_lookup --test module_declaration_index --test module_import_index` — 27 passed. `cargo check` and `git diff --check` passed. Legacy probes confirmed repeated pattern names select the last binding.
 - C3: reference type tests cover declaration bodies, type variable sharing, qualified imports, trait ownership, annotations, and nested types. Reference lookup and lexical tests passed alongside them. `cargo check` and `git diff --check` passed.
+- C4–C5: `cargo test -r --test reference_module_pipeline --test reference_items --test reference_types --test reference_lexical --test reference_lookup` — 16 passed. `cargo check` and `git diff --check` passed.
 - Tests cover repeated runs, replaced modules, re-export routes, alias and namespace conflicts, trait owners, cyclic paths with reachable providers, and order-dependent precedence cases.
 
 ## Performance baseline
@@ -92,9 +99,8 @@ Startup varied across runs. The total startup difference cannot be attributed en
 
 ## Next steps
 
-1. **Step C4 follow-up** — review module tree resolution and its boundaries with discovery. Preserve the Step A rules and forward-reference decision.
-2. **Step D** — compare the new resolver with the legacy resolver in shadow mode. Use regression and comparison tests, documenting intended differences against Step A.
-3. **Step E** — pass resolved names to type inference and retire the old path gradually after verification.
+1. **Step D** — compare the new resolver with the legacy resolver in shadow mode. Use regression and comparison tests, documenting intended differences against Step A.
+2. **Step E** — pass resolved names to type inference and retire the old path gradually after verification.
 
 ## Open issues and boundaries
 
