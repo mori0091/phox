@@ -23,6 +23,8 @@ mod bootstrap;
 use bootstrap::*;
 
 mod discovery;
+#[cfg(test)]
+mod shadow_tests;
 pub use discovery::{
     Declaration, DeclarationId, DeclarationIndex, DeclarationNamespace, DeclarationOrigin,
     ImportBinding, ImportBindingId, ImportConflict, ImportIndex, ImportIssue, ImportIssueKind,
