@@ -288,6 +288,32 @@ fn explicit_import_precedes_wildcard_even_when_legacy_rejects_alias() {
 }
 
 #[test]
+fn unknown_name_legacy_symbol_does_not_prove_a_declaration_exists() {
+    let mut engine = PhoxEngine::new();
+    let items = parse_items("shadow_missing_d4_probe").unwrap();
+    let root = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]);
+    let (declarations, imports, modules) = index_input(&engine, &root, &items);
+    let mut types = TypeContext::new();
+    let result = TypeResolver::new(&declarations, &imports, &root, &mut types)
+        .resolve_module_tree(&items, &modules);
+    assert_eq!(
+        result,
+        Err(crate::reference_resolution::ResolutionError::Unknown(
+            Path::relative(vec!["shadow_missing_d4_probe"])
+        ))
+    );
+
+    let module = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let mut legacy = items[0].clone();
+    engine.resolve_item(&module, &mut legacy).unwrap();
+    assert_eq!(
+        variable(expression(&legacy.body)),
+        Symbol::Unique(root.concat_str(&["shadow_missing_d4_probe"]))
+    );
+    // The legacy relative lookup has not checked the declaration or inferred it.
+}
+
+#[test]
 fn type_and_trait_names_and_parameter_sharing_agree() {
     use crate::typesys::{Type, TypeExpr};
 
