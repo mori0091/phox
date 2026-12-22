@@ -20,6 +20,8 @@ pub enum ResolutionError {
     InvalidBinding(Symbol),
     UnsupportedBlockDeclaration,
     UnknownTraitMember { trait_name: Symbol, name: String },
+    MissingModule(Path),
+    AlreadyResolvedDeclaration,
 }
 
 struct Resolver<'a> {
@@ -27,6 +29,7 @@ struct Resolver<'a> {
     imports: &'a ImportIndex,
     module: &'a Path,
     scopes: Vec<HashSet<String>>,
+    global_bindings: bool,
 }
 
 /// Resolve a copy of an expression. An error leaves the input unchanged.
@@ -42,10 +45,30 @@ pub fn resolve_expression(
         imports,
         module,
         scopes: vec![HashSet::new()],
+        global_bindings: false,
     };
     let mut expression = expression.clone();
     resolver.expr(&mut expression)?;
     Ok(expression)
+}
+
+/// Resolve a module-level binding pattern, including constructor references.
+pub(super) fn resolve_global_pattern(
+    declarations: &DeclarationIndex,
+    imports: &ImportIndex,
+    module: &Path,
+    pattern: &Pat,
+) -> Result<Pat, ResolutionError> {
+    let mut resolver = Resolver {
+        declarations,
+        imports,
+        module,
+        scopes: vec![HashSet::new()],
+        global_bindings: true,
+    };
+    let mut pattern = pattern.clone();
+    resolver.pattern(&mut pattern)?;
+    Ok(pattern)
 }
 
 fn simple_name(path: &Path) -> Option<&str> {
@@ -66,6 +89,10 @@ impl Resolver<'_> {
             _ => None,
         }
         .ok_or_else(|| ResolutionError::InvalidBinding(symbol.clone()))?;
+        if self.global_bindings {
+            *symbol = Symbol::Unique(self.module.concat_str(&[&name]));
+            return Ok(());
+        }
         // Repeated names use the same Local symbol, as in the legacy AST.
         // Lowering searches the binding stack from the end.
         self.scopes.last_mut().unwrap().insert(name.clone());

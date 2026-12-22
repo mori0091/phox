@@ -29,10 +29,10 @@ pub struct NamedTrait {
 /// context before using the resolved AST. Independently created or cloned
 /// contexts can allocate overlapping IDs.
 pub struct TypeResolver<'a> {
-    declarations: &'a DeclarationIndex,
-    imports: &'a ImportIndex,
-    module: &'a Path,
-    types: &'a mut TypeContext,
+    pub(super) declarations: &'a DeclarationIndex,
+    pub(super) imports: &'a ImportIndex,
+    pub(super) module: &'a Path,
+    pub(super) types: &'a mut TypeContext,
 }
 
 impl<'a> TypeResolver<'a> {

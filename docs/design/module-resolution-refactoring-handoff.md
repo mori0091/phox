@@ -4,7 +4,7 @@
 
 - Stage 0–3 groundwork and Stage 4 / Step B are committed through `305aa15` (`feat: complete Step B declaration and import indexes`) on `codex/module-refactor`.
 - Stage 4 / Step A established the language rules. Follow those rules when the legacy resolver differs, including where its behavior depends on processing order.
-- Step B and Step C1–C2 are committed through `e7688c9`. Step C3 has a standalone implementation in the working tree. The legacy resolver remains on the compilation path.
+- Step B and Step C1–C3 are committed through `3f1c731`. Step C4 is in progress. The legacy resolver remains on the compilation path.
 
 ## Step B results
 
@@ -56,6 +56,14 @@
 - C3 scope review matches the legacy map boundaries. Type definitions copy declared parameters per constructor argument and trait definitions copy them per member. Undeclared variables introduced in those copies remain separate. An impl shares one map across its head and member expressions. Each Starlet starts a fresh map. Expression annotations and trait records share the supplied map across nested expressions.
 - Allocate IDs from the same `UnifiedContext.ty` used by subsequent inference. Independent or cloned contexts can allocate overlapping IDs. Resolved ASTs and `TypeParameters` must stay with their allocating context or have all IDs remapped before handoff. Existing inference still performs generalization, instantiation, and impl-head protection. These steps are not connected to C3 yet.
 
+## Step C4 progress
+
+- `TypeResolver::resolve_module_tree` assembles C2/C3 results into resolved module items. It handles inline modules and accepts discovered source items for file-backed modules. It performs no file loading or execution.
+- Module-level pattern bindings use canonical global symbols. Each top-level item starts a fresh type-parameter scope. Imports remain source declarations with their bindings supplied by the existing index.
+- The separate resolved item representation retains trait definitions and item constraints. Already resolved declarations and missing discovered modules are reported as errors. Compiler integration and type inference remain deferred.
+- `ResolvedItem` and `ResolvedItemBody` are a transitional boundary for standalone resolution and shadow comparison. The source `Decl` has no resolved trait variant. The wrapper reuses existing expressions, statements and named declaration types. Revisit the final representation when adapting the type phase; it is not a new permanent source AST.
+- Resolve each REPL submission against the current index and only its newly parsed items. Existing imports retain their provider routes across submissions and module replacement. Ordinary references in the resolved AST carry canonical paths, while occurrence identity remains in the indexes. A later type-phase adapter must account for historical providers sharing a path with a redefinition.
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.
@@ -84,7 +92,7 @@ Startup varied across runs. The total startup difference cannot be attributed en
 
 ## Next steps
 
-1. **Step C3 follow-up** — review standalone resolution APIs and remaining namespace policy questions. Preserve the Step A rules and forward-reference decision.
+1. **Step C4 follow-up** — review module tree resolution and its boundaries with discovery. Preserve the Step A rules and forward-reference decision.
 2. **Step D** — compare the new resolver with the legacy resolver in shadow mode. Use regression and comparison tests, documenting intended differences against Step A.
 3. **Step E** — pass resolved names to type inference and retire the old path gradually after verification.
 

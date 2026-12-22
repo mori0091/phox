@@ -126,3 +126,6 @@ pub use lexical::{resolve_expression, ResolutionError};
 
 mod types;
 pub use types::{NamedTrait, TypeParameters, TypeResolver};
+
+mod items;
+pub use items::{ResolvedItem, ResolvedItemBody};
