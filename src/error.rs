@@ -12,6 +12,7 @@ pub enum Error {
     ModuleDependencyCycle(Vec<Path>),
     UnknownTrait(Symbol),
     UnknownTraitMember(String),
+    UnusedTraitParameters { trait_name: String, parameters: Vec<String> },
 
     ConflictAlias { name: String, other: Path },
 
@@ -92,6 +93,9 @@ impl fmt::Display for Error {
             }
             Error::UnknownTraitMember(name) => {
                 write!(f, "unknown trait member `{}`", name)
+            }
+            Error::UnusedTraitParameters { trait_name, parameters } => {
+                write!(f, "trait `{}` has parameters absent from member types: {}", trait_name, parameters.join(", "))
             }
             Error::ConflictAlias { name, other } => {
                 write!(f, "name `{}` is already used as `{}`", name, other.pretty())

@@ -10,6 +10,13 @@ pub fn resolve_decl_trait(
     symbol_env: &mut SymbolEnv,
     raw: &RawTrait,
 ) -> Result<(), Error> {
+    let parameters = raw.missing_parameters();
+    if !parameters.is_empty() {
+        return Err(Error::UnusedTraitParameters {
+            trait_name: raw.name.clone(),
+            parameters,
+        });
+    }
     let trait_symbol = make_symbol(phox, module, symbol_env, &raw.name)?;
 
     let mut vars = Vec::new();          // [id]

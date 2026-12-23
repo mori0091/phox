@@ -171,6 +171,13 @@ impl<'a> TypeResolver<'a> {
         &mut self,
         raw: &RawTrait,
     ) -> Result<NamedTrait, ResolutionError> {
+        let parameters = raw.missing_parameters();
+        if !parameters.is_empty() {
+            return Err(ResolutionError::UnusedTraitParameters {
+                trait_name: raw.name.clone(),
+                parameters,
+            });
+        }
         let (ids, params) = self.declared_params(&raw.params);
         let mut members = Vec::new();
         for member in &raw.members {

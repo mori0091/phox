@@ -176,6 +176,22 @@ Test polymorphic imports at multiple types, constructor patterns, type kinds,
 alias/re-export paths, and missing information when E4 connects the path.
 No historical type lookup or failed-input rollback is promised here.
 
+### Step E3a: trait well-formedness
+
+Both the legacy and standalone type resolvers reject trait head parameters
+absent from the union of member types. The shared check operates on
+`RawTrait` before allocating type variables. Parameters may be distributed
+across members; ADT parameters may remain unused.
+
+The E3 record fixture now uses head-dependent function types and distinct
+implementations. E3b remains responsible for impl completeness and overlap
+rules, including constrained impls. E3c–E3e remain open. No compiler-path
+integration of the candidate adapter has been performed.
+
+Verification: the trait, trait well-formedness, reference types, overload
+candidates and candidate application test targets passed (28 tests).
+`cargo check` and `git diff --check` passed.
+
 ### Step E1e: incremental state and history
 
 **Current behavior and dependencies**

@@ -21,6 +21,7 @@ pub enum ResolutionError {
     DuplicateBinding(String),
     UnsupportedBlockDeclaration,
     UnknownTraitMember { trait_name: Symbol, name: String },
+    UnusedTraitParameters { trait_name: String, parameters: Vec<String> },
     MissingModule(Path),
     AlreadyResolvedDeclaration,
 }

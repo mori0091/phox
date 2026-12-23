@@ -1,5 +1,6 @@
 use crate::module::Symbol;
 use crate::syntax::ast::Expr;
+use std::collections::HashSet;
 
 // ----------------------------------------------
 /// パース直後の型定義（まだ型変数は名前のまま）
@@ -52,6 +53,35 @@ pub struct RawTrait {
     pub name: String,
     pub params: Vec<String>,
     pub members: Vec<RawTraitMember>,
+}
+
+impl RawTrait {
+    /// Head parameters must occur somewhere in the collection of member types.
+    pub fn missing_parameters(&self) -> Vec<String> {
+        fn collect(ty: &RawType, names: &mut HashSet<String>) {
+            match ty {
+                RawType::VarName(name) => { names.insert(name.clone()); }
+                RawType::ConName(_) => {}
+                RawType::App(a, b) | RawType::Fun(a, b) => {
+                    collect(a, names);
+                    collect(b, names);
+                }
+                RawType::Array(ty) => collect(ty, names),
+                RawType::Tuple(types) => {
+                    for ty in types { collect(ty, names); }
+                }
+                RawType::Record(fields) => {
+                    for (_, ty) in fields { collect(ty, names); }
+                }
+            }
+        }
+
+        let mut used = HashSet::new();
+        for member in &self.members {
+            collect(&member.ty, &mut used);
+        }
+        self.params.iter().filter(|name| !used.contains(*name)).cloned().collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
