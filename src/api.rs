@@ -23,6 +23,7 @@ mod bootstrap;
 use bootstrap::*;
 
 mod discovery;
+mod provider_types;
 #[cfg(test)]
 mod shadow_tests;
 pub use discovery::{
@@ -31,6 +32,7 @@ pub use discovery::{
     ImportBinding, ImportBindingId, ImportConflict, ImportIndex, ImportIssue, ImportIssueKind,
     ImportRoute, ImportTarget, ModuleImportRoute,
 };
+pub use provider_types::{ProviderTypeError, ProviderTypeInfo};
 
 pub mod loader;
 use loader::*;

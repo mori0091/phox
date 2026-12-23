@@ -105,8 +105,8 @@ allowed. E1c verifies ordinary canonical symbols against existing environments.
   declaration's module, namespace and canonical symbol. Query the provider
   module's `InferCtx` for the scheme or kind using that symbol. The existing
   `module_infer_ctxs` is keyed by module path; the legacy path can also copy
-  information into the importing context. Decide the transfer point in E2
-  using the existing inference lookup requirements. Do not derive the provider
+  information into the importing context. The E4 transfer proposal is below.
+  Do not derive the provider
   from the local alias. `ImportIndex::routes_named` retains binding routes for
   diagnostics; a re-export may rename the provider. Missing or not-yet-registered
   type information must be handled separately from successful name resolution.
@@ -137,7 +137,44 @@ The REPL's historical redefinition semantics remain undecided. Existing index
 history and retired import routes are still used by structural tests; no
 history removal or runtime identity guarantee is implied here. Nonconflicting
 incremental submissions remain supported. Cross-namespace precedence remains
-open where no rule has been agreed. E2/E3 are design handoffs only.
+open where no rule has been agreed. E2 provides a read-only lookup; E3 remains
+deferred.
+
+### Step E2: provider type lookup and inference handoff
+
+`PhoxEngine::provider_type_info` reads the defining module's current
+`InferCtx` using the indexed canonical symbol. It returns a `TypeScheme` for
+values and constructors, or a `Kind` for type constructors. It reports
+unknown, inactive, unsupported and missing information separately. Traits
+and Starlets remain for E3. A unit test indexes declarations without
+registering types and checks `MissingTypeInfo` for both environments.
+
+**E4 connection proposal:** retain the existing symbol-keyed inference
+environment. Register the required imported schemes and kinds in the
+importing module's `InferCtx` under the provider's canonical symbol, as the
+legacy `resolve_symbol_absolute` does. The resolved AST already contains that
+symbol. `infer_expr` and constructor-pattern inference query the current
+context's `get_type_scheme`; direct provider lookup there would require
+changing those paths and their environment assumptions. Keep the provider
+lookup at the resolution-to-inference boundary.
+
+Collect providers actually referenced, with their namespaces, while resolving
+or recover the unique ordinary declaration from its canonical path and
+namespace at the boundary. Avoid copying every wildcard export. Preserve the
+original provider symbol across aliases and re-exports. Skip local declarations
+already registered in the same context. Report missing information separately
+from an unknown name, including forward references whose types are not yet
+registered. Preserve existing inference/evaluation ordering.
+
+Copy the scheme as stored, including quantified variables and constraints.
+Existing inference calls `Scheme::instantiate` with the engine's unified
+context at each use; do not instantiate when importing. Resolved type
+variables must be allocated in that context or explicitly remapped. Kind is
+copied directly and has no type-variable IDs. `generalize` consults the
+current environment's free variables, so keep scheme quantification intact.
+Test polymorphic imports at multiple types, constructor patterns, type kinds,
+alias/re-export paths, and missing information when E4 connects the path.
+No historical type lookup or failed-input rollback is promised here.
 
 ### Step E1e: incremental state and history
 
