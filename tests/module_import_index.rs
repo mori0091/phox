@@ -820,14 +820,14 @@ fn conflicted_exports_do_not_become_resolved_providers() {
 #[test]
 fn trait_member_occurrences_keep_their_owners_without_alias_conflicts() {
     let mut engine = PhoxEngine::new();
-    let _ = engine.run(
+    engine.run(
         r#"
-        mod first { trait First a { shared : a -> a; shared : a -> Bool; }; };
-        mod second { trait Second a { shared : a -> a; }; };
-        mod consumer { use ::__main__::first::*; use ::__main__::second::*; };
+        mod trait_owner_first_fixture { trait First a { shared : a -> a; }; };
+        mod trait_owner_second_fixture { trait Second a { shared : a -> a; }; };
+        mod consumer { use ::__main__::trait_owner_first_fixture::*; use ::__main__::trait_owner_second_fixture::*; };
         0
     "#,
-    );
+    ).unwrap();
     let consumer = Path::absolute(vec!["__main__", "consumer"]);
     let imports = engine.import_index();
     let bindings: Vec<_> = imports.wildcards_in(&consumer);
@@ -841,7 +841,7 @@ fn trait_member_occurrences_keep_their_owners_without_alias_conflicts() {
         let id = imports.binding_id(&consumer, occurrence).unwrap();
         providers.extend(imports.providers_named(&id, "shared", engine.declaration_index()));
     }
-    assert_eq!(providers.len(), 3);
+    assert_eq!(providers.len(), 2);
     let owners: Vec<_> = providers
         .iter()
         .map(|id| {
@@ -854,11 +854,8 @@ fn trait_member_occurrences_keep_their_owners_without_alias_conflicts() {
                 .unwrap()
         })
         .collect();
-    assert_eq!(
-        owners.iter().filter(|owner| **owner == owners[0]).count(),
-        2
-    );
-    assert_ne!(owners[0], owners[2]);
+    assert!(owners.contains(&Symbol::Unique(Path::absolute(vec!["__main__", "trait_owner_first_fixture", "First"]))));
+    assert!(owners.contains(&Symbol::Unique(Path::absolute(vec!["__main__", "trait_owner_second_fixture", "Second"]))));
     assert!(!imports
         .conflicts()
         .iter()

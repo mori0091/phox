@@ -207,6 +207,8 @@ impl PhoxEngine {
 
     /// Infer type scheme for each items.
     pub fn infer_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<Type, Error> {
+        validate_module_declarations(&module.borrow().path(), items)
+            .map_err(|conflict| Error::Message(conflict.to_string()))?;
         let mut last = None;
         for item in items {
             self.resolve_item(module, item)?;

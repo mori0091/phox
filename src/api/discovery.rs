@@ -616,6 +616,9 @@ fn discover_children(
     items: &[Item],
     discovered: &mut HashMap<Path, Vec<Item>>,
 ) -> Result<(), Error> {
+    // Validate each parsed module before inserting any children by path.
+    validate_module_declarations(parent, items)
+        .map_err(|conflict| Error::Message(conflict.to_string()))?;
     for item in items {
         let ItemBody::Decl(Decl::Mod(name, inline_items)) = &item.body else {
             continue;

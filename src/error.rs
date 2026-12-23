@@ -42,6 +42,7 @@ pub enum Error {
     EmptyMatch,
     // --- let rec ---
     UnsupportedLetRecPattern(Pat),
+    DuplicatePatternBinding(String),
 
     // --- arrays ---
     ExpectedArray(Type),
@@ -176,6 +177,9 @@ impl fmt::Display for Error {
             }
             Error::UnsupportedLetRecPattern(pat) => {
                 write!(f, "pattern `{}` not supported for `let rec` statements", pat)
+            }
+            Error::DuplicatePatternBinding(name) => {
+                write!(f, "duplicate binding `{name}` in pattern")
             }
 
             // --- arrays
