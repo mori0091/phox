@@ -65,6 +65,9 @@ pub fn register_decl(
             unreachable!();
         }
         Decl::SchImpl(scheme) => {
+            if let Some(existing) = phox.impl_env.conflicting_head(&scheme.target.head, &phox.ctx) {
+                return Err(Error::OverlappingImpl { it: scheme.target.head.clone(), existing });
+            }
             let sch_tmpl = SchemeTemplate::new(scheme.clone());
             if !phox.impl_env.insert(sch_tmpl.clone()) {
                 let it = sch_tmpl.scheme_ref().target.head.clone();

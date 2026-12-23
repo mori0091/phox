@@ -1,0 +1,103 @@
+use phox::api::{parse_items, PhoxEngine};
+use phox::error::Error;
+use phox::module::Path;
+use phox::reference_resolution::{ResolutionError, TypeResolver};
+use phox::syntax::ast::{Decl, ImplValidationError, ItemBody, RawImpl};
+use phox::typesys::TypeContext;
+
+fn raw_impl(source: &str) -> RawImpl {
+    let items = parse_items(source).unwrap();
+    let ItemBody::Decl(Decl::RawImpl(raw)) = &items[0].body else {
+        panic!("expected impl")
+    };
+    raw.clone()
+}
+
+#[test]
+fn trait_syntax_requires_at_least_one_member() {
+    assert!(parse_items("trait EmptyE3 a { };").is_err());
+    assert!(parse_items("trait NoParamsE3 { value_e3 : Int; };").is_ok());
+    assert!(parse_items("impl NoParamsE3 { value_e3 = 1; };").is_err());
+    assert!(parse_items("impl OneE3 { value_e3 = 1; };").is_err());
+}
+
+#[test]
+fn signatures_and_head_overlap_follow_the_same_rules() {
+    let mut engine = PhoxEngine::new();
+    engine.run(r#"
+        trait CheckE3 a { check_e3 : a -> a; other_e3 : a -> a; };
+        trait ForwardE3 a { forward_e3 : a -> a; };
+        trait ReverseE3 a { reverse_e3 : a -> a; };
+        trait ConstrainedE3 a { compare_e3 : a -> a -> Bool; };
+        type PairE3 a b = PairE3 a b;
+        trait PairCheckE3 a { pair_e3 : a -> a; };
+        mod signatures_e3 {
+            trait ImportedE3 a b { shared_e3 : a -> b; };
+            trait OtherE3 a { shared_e3 : a -> a; };
+        };
+        use signatures_e3::ImportedE3;
+        0
+    "#).unwrap();
+
+    for (source, reason) in [
+        ("impl CheckE3 Int { check_e3 = \\x. x; };",
+         ImplValidationError::MissingMembers(vec!["other_e3".into()])),
+        ("impl CheckE3 Int { check_e3 = \\x. x; check_e3 = \\x. x; };",
+         ImplValidationError::DuplicateMember("check_e3".into())),
+    ] {
+        assert!(matches!(engine.run(source),
+            Err(Error::InvalidImpl { reason: actual, .. }) if actual == reason));
+        let module = Path::absolute(vec!["__main__"]);
+        let mut types = TypeContext::new();
+        let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &module, &mut types);
+        assert!(matches!(resolver.resolve_impl(&raw_impl(source)),
+            Err(ResolutionError::InvalidImpl { reason: actual, .. }) if actual == reason));
+    }
+    let unknown = "impl CheckE3 Int { nonexistent_e3 = \\x. x; };";
+    assert!(matches!(engine.run(unknown), Err(Error::UnknownTraitMember(_))));
+    let arity = "impl CheckE3 Int Bool { check_e3 = \\x. x; other_e3 = \\x. x; };";
+    assert!(matches!(engine.run(arity), Err(Error::TraitArityMismatch { expected: 1, actual: 2, .. })));
+    let module = Path::absolute(vec!["__main__"]);
+    let mut types = TypeContext::new();
+    let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &module, &mut types);
+    assert!(matches!(resolver.resolve_impl(&raw_impl(unknown)), Err(ResolutionError::UnknownTraitMember { .. })));
+    assert!(matches!(resolver.resolve_impl(&raw_impl(arity)),
+        Err(ResolutionError::InvalidImpl { reason: ImplValidationError::Arity { expected: 1, actual: 2 }, .. })));
+    let short = "impl ImportedE3 Int { shared_e3 = \\x. x; };";
+    let long = "impl ImportedE3 Int Bool Int { shared_e3 = \\x. x; };";
+    for (source, actual) in [(short, 1), (long, 3)] {
+        assert!(matches!(engine.run(source),
+            Err(Error::TraitArityMismatch { expected: 2, actual: n, .. }) if n == actual));
+        let mut types = TypeContext::new();
+        let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &module, &mut types);
+        assert!(matches!(resolver.resolve_impl(&raw_impl(source)),
+            Err(ResolutionError::InvalidImpl { reason: ImplValidationError::Arity { expected: 2, actual: n }, .. }) if n == actual));
+    }
+
+    engine.run(r#"impl ForwardE3 (Option a) { forward_e3 = \x. x; }; 0"#).unwrap();
+    assert!(matches!(engine.run(r#"impl ForwardE3 (Option Int) { forward_e3 = \x. x; }; 0"#),
+        Err(Error::OverlappingImpl { .. })));
+    engine.run(r#"impl ReverseE3 (Option Int) { reverse_e3 = \x. x; }; 0"#).unwrap();
+    assert!(matches!(engine.run(r#"impl ReverseE3 (Option a) { reverse_e3 = \x. x; }; 0"#),
+        Err(Error::OverlappingImpl { .. })));
+    engine.run(r#"impl ConstrainedE3 (Option a) {
+        compare_e3 = \x. \y. @{Eq (Option a)}.(==) x y;
+    }; 0"#).unwrap();
+    assert!(matches!(engine.run(r#"impl ConstrainedE3 (Option Int) {
+        compare_e3 = \x. \y. true;
+    }; 0"#), Err(Error::OverlappingImpl { .. })));
+    // Repeated variables must remain shared during unification.
+    engine.run(r#"
+        impl PairCheckE3 (PairE3 a a) { pair_e3 = \x. x; };
+        impl PairCheckE3 (PairE3 Int Bool) { pair_e3 = \x. x; };
+        0
+    "#).unwrap();
+    assert!(matches!(engine.run(r#"impl PairCheckE3 (PairE3 b b) { pair_e3 = \x. x; }; 0"#),
+        Err(Error::OverlappingImpl { .. })));
+
+    // The legacy item API can resolve declarations without indexing a source.
+    let module = engine.roots.get("__main__").unwrap();
+    let mut items = parse_items("trait DirectE3 a { direct_e3 : a -> a; }; impl DirectE3 Int { direct_e3 = \\x. x; };").unwrap();
+    engine.resolve_item(&module, &mut items[0]).unwrap();
+    engine.resolve_item(&module, &mut items[1]).unwrap();
+}

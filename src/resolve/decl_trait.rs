@@ -59,7 +59,11 @@ pub fn resolve_decl_trait(
     // register trait name -> member names
     let trait_name = raw.name.clone();
     let member_names = raw.members.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
-    module.borrow_mut().trait_members.insert(trait_name, member_names);
+    {
+        let mut module = module.borrow_mut();
+        module.trait_arities.insert(trait_name.clone(), raw.params.len());
+        module.trait_members.insert(trait_name, member_names);
+    }
 
     // register trait member's scheme
     for (symbol, sch_tmpl) in member_schemes {

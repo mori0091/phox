@@ -39,6 +39,7 @@ pub struct Declaration {
     /// existing name-based `Symbol` representation, so the owner is separate.
     pub owner: Option<Symbol>,
     pub origin: DeclarationOrigin,
+    pub(crate) trait_signature: Option<(usize, Vec<String>)>,
 }
 
 impl Declaration {
@@ -54,7 +55,7 @@ impl Declaration {
         } else {
             Symbol::Unique(module.concat(&[PathComponent::Name(name.clone())]))
         };
-        Self { module: module.clone(), name, symbol, namespace, owner, origin }
+        Self { module: module.clone(), name, symbol, namespace, owner, origin, trait_signature: None }
     }
 }
 
@@ -65,8 +66,19 @@ fn visit_source_declarations(
     item: &Item,
     mut visit: impl FnMut(Declaration, Option<usize>),
 ) {
+    let trait_signature = match &item.body {
+        ItemBody::Decl(Decl::Trait(def)) => Some((
+            def.params.len(),
+            def.members.iter().map(|member| member.name.clone()).collect::<Vec<_>>(),
+        )),
+        _ => None,
+    };
     let mut emit = |name: String, namespace, owner, part| {
-        visit(Declaration::new(module, name, namespace, owner, DeclarationOrigin::Source), part);
+        let mut declaration = Declaration::new(module, name, namespace, owner, DeclarationOrigin::Source);
+        if namespace == DeclarationNamespace::Trait {
+            declaration.trait_signature = trait_signature.clone();
+        }
+        visit(declaration, part);
     };
     match &item.body {
         ItemBody::Decl(Decl::RawType(def)) => {
@@ -106,6 +118,14 @@ pub struct DeclarationIndex {
 }
 
 impl DeclarationIndex {
+    pub(crate) fn trait_signature(&self, symbol: &Symbol) -> Option<(usize, &[String])> {
+        let Symbol::Unique(path) = symbol else { return None };
+        self.at_path(path).into_iter()
+            .find(|declaration| declaration.namespace == DeclarationNamespace::Trait)
+            .and_then(|declaration| declaration.trait_signature.as_ref())
+            .map(|(arity, members)| (*arity, members.as_slice()))
+    }
+
     /// A newly declared submodule replaces the module and its descendants.
     /// Keep occurrences addressable for imports resolved in earlier submissions.
     pub(super) fn retire_module_tree(&mut self, module: &Path) {

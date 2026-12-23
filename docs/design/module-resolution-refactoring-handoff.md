@@ -192,6 +192,20 @@ Verification: the trait, trait well-formedness, reference types, overload
 candidates and candidate application test targets passed (28 tests).
 `cargo check` and `git diff --check` passed.
 
+### Step E3b: impl validation
+
+Both resolvers validate impl arity and member names using the shared
+signature check. The legacy resolver reads the arity and members recorded
+in the defining module and the standalone resolver reads the index.
+Missing, duplicate and unknown members
+are rejected.
+Impl registration checks whether independently freshened heads unify
+for the same trait. Residual requirements do not disambiguate overlapping
+heads. The legacy resolver also checks before inferring the body.
+
+The existing solver and residual constraint handling are unchanged.
+E3c–E3e remain open.
+
 ### Step E1e: incremental state and history
 
 **Current behavior and dependencies**

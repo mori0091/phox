@@ -13,6 +13,7 @@ pub enum Error {
     UnknownTrait(Symbol),
     UnknownTraitMember(String),
     UnusedTraitParameters { trait_name: String, parameters: Vec<String> },
+    InvalidImpl { trait_name: Symbol, reason: ImplValidationError },
 
     ConflictAlias { name: String, other: Path },
 
@@ -29,6 +30,7 @@ pub enum Error {
 
     // ---- from `register`
     ConflictImpl { it: TraitHead },
+    OverlappingImpl { it: TraitHead, existing: TraitHead },
     ConflictStarlet { it: Scheme<TypedStarlet> },
 
     // ---- from `apply_trait_impls_*`
@@ -97,6 +99,9 @@ impl fmt::Display for Error {
             Error::UnusedTraitParameters { trait_name, parameters } => {
                 write!(f, "trait `{}` has parameters absent from member types: {}", trait_name, parameters.join(", "))
             }
+            Error::InvalidImpl { trait_name, reason } => {
+                write!(f, "invalid impl of `{}`: {}", trait_name.pretty(), reason)
+            }
             Error::ConflictAlias { name, other } => {
                 write!(f, "name `{}` is already used as `{}`", name, other.pretty())
             }
@@ -163,6 +168,9 @@ impl fmt::Display for Error {
             // ---- register errors
             Error::ConflictImpl { it } => {
                 write!(f, "impl `{}` conflicts with previously defined", it.pretty())
+            }
+            Error::OverlappingImpl { it, existing } => {
+                write!(f, "impl `{}` overlaps with `{}`", it.pretty(), existing.pretty())
             }
             Error::ConflictStarlet { it } => {
                 write!(f, "*let `{}` conflicts with previously defined", it.pretty())

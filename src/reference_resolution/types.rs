@@ -5,7 +5,7 @@ use super::{lookup_path, resolve_expression, ReferenceLookup, ResolutionError};
 use crate::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
 use crate::module::{Path, Symbol};
 use crate::syntax::ast::{
-    Expr, ExprBody, ItemBody, NamedImpl, NamedStarlet, RawImpl, RawStarlet, RawTrait, RawTraitHead,
+    Expr, ExprBody, ImplValidationError, ItemBody, NamedImpl, NamedStarlet, RawImpl, RawStarlet, RawTrait, RawTraitHead,
     RawType, RawTypeDef, RawVariant, Stmt, TypeAnnotation, TypeDef, Variant,
 };
 use crate::typesys::{TraitHead, Type, TypeContext, TypeExpr, TypeVarId};
@@ -196,27 +196,16 @@ impl<'a> TypeResolver<'a> {
     pub fn resolve_impl(&mut self, raw: &RawImpl) -> Result<NamedImpl, ResolutionError> {
         let mut params = TypeParameters::new();
         let head = self.resolve_head(&raw.head(), &mut params)?;
+        let (arity, expected) = self.declarations.trait_signature(&head.name)
+            .ok_or_else(|| ResolutionError::InvalidBinding(head.name.clone()))?;
+        raw.validate_signature(arity, expected).map_err(|reason| match reason {
+            ImplValidationError::UnknownMember(name) => ResolutionError::UnknownTraitMember {
+                trait_name: head.name.clone(), name,
+            },
+            reason => ResolutionError::InvalidImpl { trait_name: head.name.clone(), reason },
+        })?;
         let mut members = Vec::new();
         for member in &raw.members {
-            let valid = match &head.name {
-                Symbol::Unique(path) => path.parent().is_some_and(|module| {
-                    self.declarations
-                        .ids_in_namespace(&module, Ns::TraitMember, &member.name)
-                        .iter()
-                        .any(|id| {
-                            self.declarations
-                                .get(id)
-                                .is_some_and(|d| d.owner.as_ref() == Some(&head.name))
-                        })
-                }),
-                _ => false,
-            };
-            if !valid {
-                return Err(ResolutionError::UnknownTraitMember {
-                    trait_name: head.name.clone(),
-                    name: member.name.clone(),
-                });
-            }
             let expr = self.resolve_expression(&member.expr, &mut params)?;
             members.push((Symbol::Method(member.name.clone()), expr));
         }

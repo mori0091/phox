@@ -10,7 +10,18 @@ pub fn resolve_decl_impl(
 ) -> Result<NamedImpl, Error> {
     let mut param_map = TyParMap::new();
     let head = resolve_impl_head(phox, module, symbol_env, &mut param_map, &raw.head())?;
-    check_impl_conflict(phox, &head)?;
+    let (arity, expected) = legacy_trait_signature(phox, module, &head.name)
+        .ok_or_else(|| Error::UnknownTrait(head.name.clone()))?;
+    raw.validate_signature(arity, &expected).map_err(|reason| match reason {
+        ImplValidationError::Arity { expected, actual } => Error::TraitArityMismatch {
+            trait_name: head.name.clone(), expected, actual,
+        },
+        ImplValidationError::UnknownMember(name) => Error::UnknownTraitMember(name),
+        reason => Error::InvalidImpl { trait_name: head.name.clone(), reason },
+    })?;
+    if let Some(existing) = phox.impl_env.conflicting_head(&head, &phox.ctx) {
+        return Err(Error::OverlappingImpl { it: head, existing });
+    }
 
     let mut members = Vec::new();
     for RawImplMember {name, expr} in raw.members.iter() {
@@ -23,26 +34,21 @@ pub fn resolve_decl_impl(
     Ok(NamedImpl { head, members })
 }
 
-fn check_impl_conflict(
+// Legacy resolve_item can also be used independently of source discovery.
+// Read the signature recorded when the trait was declared.
+fn legacy_trait_signature(
     phox: &mut PhoxEngine,
-    impl_head: &TraitHead,
-) -> Result<(), Error> {
-    for tmpl in phox.impl_env.get_by_head(&impl_head) {
-        let mut ctx2 = phox.ctx.clone();
-        let sch = tmpl.fresh_copy(&mut ctx2);
-        let head = &sch.target.head;
-        let mut same = true;
-        for (t1, t2) in head.params.iter().zip(impl_head.params.iter()) {
-            if ctx2.ty.unify(t1, t2).is_err() {
-                same = false;
-                break;
-            }
-        }
-        if same {
-            return Err(Error::ConflictImpl { it: impl_head.clone() });
-        }
-    };
-    Ok(())
+    module: &RefModule,
+    name: &Symbol,
+) -> Option<(usize, Vec<String>)> {
+    let Symbol::Unique(path) = name else { return None };
+    let (provider, Some(member_path)) = path.resolve(module, &phox.roots)? else { return None };
+    if member_path.len() != 1 { return None; }
+    let provider = provider.borrow();
+    let key = member_path.to_string();
+    let members = provider.trait_members.get(&key)?.clone();
+    let arity = *provider.trait_arities.get(&key)?;
+    Some((arity, members))
 }
 
 // -------------------------------------------------------------

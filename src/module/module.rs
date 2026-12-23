@@ -10,6 +10,7 @@ pub type WeakRefModule = Weak<RefCell<Module>>;
 pub struct Module {
     pub name: String,
     pub trait_members: HashMap<String, Vec<String>>, // ex. `{"Eq": ["==", "!="]}`
+    pub(crate) trait_arities: HashMap<String, usize>,
     submods: HashMap<String, RefModule>,
     _exports: HashSet<String>,     // for `pub ...`
     pub using: HashMap<String, Path>, // for `use ... [as ...]`
@@ -27,6 +28,7 @@ impl ModuleExt for RefModule {
         let child = Rc::new(RefCell::new(Module {
             name: name.to_string(),
             trait_members: HashMap::new(),
+            trait_arities: HashMap::new(),
             submods: HashMap::new(),
             _exports: HashSet::new(),
             using: HashMap::new(),
@@ -48,6 +50,7 @@ impl Module {
         Rc::new(RefCell::new(Module {
             name: name.to_string(),
             trait_members: HashMap::new(),
+            trait_arities: HashMap::new(),
             submods: HashMap::new(),
             _exports: HashSet::new(),
             using: HashMap::new(),

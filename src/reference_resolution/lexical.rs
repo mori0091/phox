@@ -7,7 +7,7 @@ use crate::api::{
     DeclarationId, DeclarationIndex, DeclarationNamespace as Ns, ImportConflict, ImportIndex,
 };
 use crate::module::{Path, PathComponent, Symbol};
-use crate::syntax::ast::{Expr, ExprBody, ItemBody, Pat, PatRest, Stmt};
+use crate::syntax::ast::{Expr, ExprBody, ImplValidationError, ItemBody, Pat, PatRest, Stmt};
 
 /// Structural lookup failures. No compiler diagnostics are emitted by this pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub enum ResolutionError {
     DuplicateBinding(String),
     UnsupportedBlockDeclaration,
     UnknownTraitMember { trait_name: Symbol, name: String },
+    InvalidImpl { trait_name: Symbol, reason: ImplValidationError },
     UnusedTraitParameters { trait_name: String, parameters: Vec<String> },
     MissingModule(Path),
     AlreadyResolvedDeclaration,
