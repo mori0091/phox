@@ -26,7 +26,8 @@ mod discovery;
 #[cfg(test)]
 mod shadow_tests;
 pub use discovery::{
-    Declaration, DeclarationId, DeclarationIndex, DeclarationNamespace, DeclarationOrigin,
+    validate_module_declarations, Declaration, DeclarationConflict, DeclarationConflictKind,
+    DeclarationId, DeclarationIndex, DeclarationNamespace, DeclarationOrigin, DeclarationSite,
     ImportBinding, ImportBindingId, ImportConflict, ImportIndex, ImportIssue, ImportIssueKind,
     ImportRoute, ImportTarget, ModuleImportRoute,
 };

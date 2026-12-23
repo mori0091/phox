@@ -18,6 +18,7 @@ pub enum ResolutionError {
     /// Different namespaces overlap without a defined selection rule.
     NamespaceOverlap(Path, Vec<DeclarationId>),
     InvalidBinding(Symbol),
+    DuplicateBinding(String),
     UnsupportedBlockDeclaration,
     UnknownTraitMember { trait_name: Symbol, name: String },
     MissingModule(Path),
@@ -93,39 +94,45 @@ impl Resolver<'_> {
             *symbol = Symbol::Unique(self.module.concat_str(&[&name]));
             return Ok(());
         }
-        // Repeated names use the same Local symbol, as in the legacy AST.
-        // Lowering searches the binding stack from the end.
+        // Separate patterns may shadow names from an enclosing scope.
         self.scopes.last_mut().unwrap().insert(name.clone());
         *symbol = Symbol::Local(name);
         Ok(())
     }
 
     fn pattern(&mut self, pat: &mut Pat) -> Result<(), ResolutionError> {
+        if let Some(name) = pat.repeated_binding() {
+            return Err(ResolutionError::DuplicateBinding(name));
+        }
+        self.pattern_parts(pat)
+    }
+
+    fn pattern_parts(&mut self, pat: &mut Pat) -> Result<(), ResolutionError> {
         match pat {
             Pat::Wildcard | Pat::Lit(_) => Ok(()),
             Pat::Var(symbol) => self.bind(symbol),
             Pat::Con(symbol, args) => {
                 self.reference(symbol, &[Ns::ValueConstructor], false)?;
                 for arg in args {
-                    self.pattern(arg)?;
+                    self.pattern_parts(arg)?;
                 }
                 Ok(())
             }
             Pat::Tuple(args) => {
                 for arg in args {
-                    self.pattern(arg)?;
+                    self.pattern_parts(arg)?;
                 }
                 Ok(())
             }
             Pat::Record(fields) => {
                 for (_, pat) in fields {
-                    self.pattern(pat)?;
+                    self.pattern_parts(pat)?;
                 }
                 Ok(())
             }
             Pat::Array(args, rest) => {
                 for arg in args {
-                    self.pattern(arg)?;
+                    self.pattern_parts(arg)?;
                 }
                 if let Some(PatRest::Named(symbol)) = rest {
                     self.bind(symbol)?;

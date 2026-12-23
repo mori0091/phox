@@ -165,11 +165,11 @@ fn match_arms_and_nested_blocks_do_not_leak_bindings() {
 }
 
 #[test]
-fn destructuring_and_repeated_pattern_names_keep_legacy_symbols() {
+fn destructuring_and_repeated_pattern_names() {
     let pat = Pat::Tuple(vec![
         Pat::Record(vec![("field".into(), Pat::unresolved_var("a"))]),
         Pat::Array(
-            vec![Pat::unresolved_var("a")],
+            vec![Pat::unresolved_var("b")],
             Some(PatRest::Named(Symbol::unresolved("tail"))),
         ),
     ]);
@@ -184,11 +184,31 @@ fn destructuring_and_repeated_pattern_names_keep_legacy_symbols() {
     assert_eq!(
         parts[1],
         Pat::Array(
-            vec![Pat::local_var("a")],
+            vec![Pat::local_var("b")],
             Some(PatRest::Named(Symbol::local("tail")))
         )
     );
     assert_eq!(symbols(&result), ["a", "tail"].map(Symbol::local));
+}
+
+#[test]
+fn rejects_repeated_bindings_per_pattern_but_allows_shadowing() {
+    for source in [
+        r"(\(x, x). x) (1, 2)",
+        r"{ let (x, x) = (1, 2); x }",
+        r"match ((1, 2)) { (x, x) => x }",
+        r"\(x, (y, x)). x",
+        r"{ let @[x, x..] = @[1, 2]; x }",
+    ] {
+        let expr = phox::api::parse_expr(source).unwrap();
+        assert_eq!(
+            resolve_expression(&DeclarationIndex::default(), &ImportIndex::default(), &root(), &expr),
+            Err(ResolutionError::DuplicateBinding("x".into())),
+            "{source}"
+        );
+    }
+    let expr = phox::api::parse_expr(r"\x. { let (x, y) = (x, x); x }").unwrap();
+    resolve_local(&expr);
 }
 
 #[test]
@@ -281,14 +301,6 @@ fn globals_constructors_methods_and_shadowing() {
         ),
         Err(ResolutionError::NamespaceOverlap(_, ids)) if ids.len() == 2
     ));
-    for source in [
-        r"(\(x, x). x) (1, 2)",
-        r"{ let (x, x) = (1, 2); x }",
-        r"match ((1, 2)) { (x, x) => x }",
-    ] {
-        let (value, _) = engine.run(source).unwrap();
-        assert_eq!(format!("{value}"), "2");
-    }
 
     // A global value and a Starlet with the same canonical symbol use the
     // Starlet in the legacy inference path.

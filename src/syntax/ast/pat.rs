@@ -1,6 +1,22 @@
 use std::fmt;
+use std::collections::HashSet;
 use super::Lit;
 use crate::module::*;
+
+pub(crate) fn binding_name(symbol: &Symbol) -> Option<&str> {
+    match symbol {
+        Symbol::Local(name) => Some(name),
+        Symbol::Unresolved(Path::Relative(parts)) => match parts.as_slice() {
+            [PathComponent::Name(name)] => Some(name),
+            _ => None,
+        },
+        Symbol::Unique(path) => match path.last() {
+            Some(PathComponent::Name(name)) => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Pat {
@@ -20,6 +36,38 @@ pub enum PatRest {
 }
 
 impl Pat {
+    /// Visit variable bindings in source order, including named array rests.
+    pub(crate) fn visit_bindings(&self, visit: &mut impl FnMut(&Symbol)) {
+        match self {
+            Pat::Var(symbol) => visit(symbol),
+            Pat::Con(_, parts) | Pat::Tuple(parts) => {
+                for part in parts { part.visit_bindings(visit); }
+            }
+            Pat::Record(fields) => {
+                for (_, part) in fields { part.visit_bindings(visit); }
+            }
+            Pat::Array(parts, rest) => {
+                for part in parts { part.visit_bindings(visit); }
+                if let Some(PatRest::Named(symbol)) = rest { visit(symbol); }
+            }
+            Pat::Wildcard | Pat::Lit(_) => {}
+        }
+    }
+
+    /// Return the first repeated binding in this pattern, including nested parts.
+    pub(crate) fn repeated_binding(&self) -> Option<String> {
+        let mut seen = HashSet::new();
+        let mut repeated = None;
+        self.visit_bindings(&mut |symbol| {
+            if let Some(name) = binding_name(symbol) {
+                if !seen.insert(name.to_owned()) && repeated.is_none() {
+                    repeated = Some(name.to_owned());
+                }
+            }
+        });
+        repeated
+    }
+
     pub fn local_var<S: Into<String>>(s: S) -> Self {
         Pat::Var(Symbol::local(s))
     }

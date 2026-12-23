@@ -7,6 +7,11 @@ use crate::module::{Path, PathComponent, Symbol};
 use crate::syntax::ast::{Decl, Item, ItemBody, Pat, RawVariant, Stmt};
 
 mod import_resolution;
+mod declaration_validation;
+
+pub use declaration_validation::{
+    validate_module_declarations, DeclarationConflict, DeclarationConflictKind, DeclarationSite,
+};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DeclarationNamespace {
@@ -34,6 +39,64 @@ pub struct Declaration {
     /// existing name-based `Symbol` representation, so the owner is separate.
     pub owner: Option<Symbol>,
     pub origin: DeclarationOrigin,
+}
+
+impl Declaration {
+    fn new(
+        module: &Path,
+        name: String,
+        namespace: DeclarationNamespace,
+        owner: Option<Symbol>,
+        origin: DeclarationOrigin,
+    ) -> Self {
+        let symbol = if namespace == DeclarationNamespace::TraitMember {
+            Symbol::Method(name.clone())
+        } else {
+            Symbol::Unique(module.concat(&[PathComponent::Name(name.clone())]))
+        };
+        Self { module: module.clone(), name, symbol, namespace, owner, origin }
+    }
+}
+
+/// Enumerate the declarations indexed from one source item. The optional
+/// position identifies a constructor or trait member within its declaration.
+fn visit_source_declarations(
+    module: &Path,
+    item: &Item,
+    mut visit: impl FnMut(Declaration, Option<usize>),
+) {
+    let mut emit = |name: String, namespace, owner, part| {
+        visit(Declaration::new(module, name, namespace, owner, DeclarationOrigin::Source), part);
+    };
+    match &item.body {
+        ItemBody::Decl(Decl::RawType(def)) => {
+            emit(def.name.clone(), DeclarationNamespace::TypeConstructor, None, None);
+            for (index, variant) in def.variants.iter().enumerate() {
+                let name = match variant {
+                    RawVariant::Unit(name) | RawVariant::Tuple(name, _) => name,
+                };
+                emit(name.clone(), DeclarationNamespace::ValueConstructor, None, Some(index));
+            }
+        }
+        ItemBody::Decl(Decl::Trait(def)) => {
+            emit(def.name.clone(), DeclarationNamespace::Trait, None, None);
+            let owner = Symbol::Unique(module.concat(&[PathComponent::Name(def.name.clone())]));
+            for (index, member) in def.members.iter().enumerate() {
+                emit(member.name.clone(), DeclarationNamespace::TraitMember, Some(owner.clone()), Some(index));
+            }
+        }
+        ItemBody::Decl(Decl::RawStarlet(def)) => {
+            emit(def.name.clone(), DeclarationNamespace::Starlet, None, None);
+        }
+        ItemBody::Stmt(Stmt::Let(pattern, _) | Stmt::LetRec(pattern, _)) => {
+            let mut names = Vec::new();
+            collect_pattern_names(pattern, &mut names);
+            for name in names {
+                emit(name, DeclarationNamespace::Value, None, None);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -475,67 +538,9 @@ impl DeclarationIndex {
     pub fn index_source_items(&mut self, module: &Path, items: &[Item]) {
         let start = self.declarations_in(module).len();
         for item in items {
-            match &item.body {
-                ItemBody::Decl(Decl::RawType(def)) => {
-                    self.insert(
-                        module,
-                        def.name.clone(),
-                        DeclarationNamespace::TypeConstructor,
-                        DeclarationOrigin::Source,
-                    );
-                    for variant in &def.variants {
-                        let name = match variant {
-                            RawVariant::Unit(name) | RawVariant::Tuple(name, _) => name,
-                        };
-                        self.insert(
-                            module,
-                            name.clone(),
-                            DeclarationNamespace::ValueConstructor,
-                            DeclarationOrigin::Source,
-                        );
-                    }
-                }
-                ItemBody::Decl(Decl::Trait(def)) => {
-                    self.insert(
-                        module,
-                        def.name.clone(),
-                        DeclarationNamespace::Trait,
-                        DeclarationOrigin::Source,
-                    );
-                    for member in &def.members {
-                        self.insert_with_owner(
-                            module,
-                            member.name.clone(),
-                            DeclarationNamespace::TraitMember,
-                            Some(Symbol::Unique(
-                                module.concat(&[PathComponent::Name(def.name.clone())]),
-                            )),
-                            DeclarationOrigin::Source,
-                        );
-                    }
-                }
-                ItemBody::Decl(Decl::RawStarlet(def)) => {
-                    self.insert(
-                        module,
-                        def.name.clone(),
-                        DeclarationNamespace::Starlet,
-                        DeclarationOrigin::Source,
-                    );
-                }
-                ItemBody::Stmt(Stmt::Let(pattern, _) | Stmt::LetRec(pattern, _)) => {
-                    let mut names = Vec::new();
-                    collect_pattern_names(pattern, &mut names);
-                    for name in names {
-                        self.insert(
-                            module,
-                            name,
-                            DeclarationNamespace::Value,
-                            DeclarationOrigin::Source,
-                        );
-                    }
-                }
-                _ => {}
-            }
+            visit_source_declarations(module, item, |declaration, _| {
+                self.by_module.entry(module.clone()).or_default().push(declaration);
+            });
         }
         let mut added: HashMap<(DeclarationNamespace, String), Vec<usize>> = HashMap::new();
         for (occurrence, declaration) in self.declarations_in(module).iter().enumerate().skip(start)
@@ -579,59 +584,21 @@ impl DeclarationIndex {
         owner: Option<Symbol>,
         origin: DeclarationOrigin,
     ) {
-        let symbol = if namespace == DeclarationNamespace::TraitMember {
-            Symbol::Method(name.clone())
-        } else {
-            Symbol::Unique(module.concat(&[PathComponent::Name(name.clone())]))
-        };
         self.by_module
             .entry(module.clone())
             .or_default()
-            .push(Declaration {
-                module: module.clone(),
-                name,
-                symbol,
-                namespace,
-                owner,
-                origin,
-            });
+            .push(Declaration::new(module, name, namespace, owner, origin));
     }
 }
 
 fn collect_pattern_names(pattern: &Pat, names: &mut Vec<String>) {
-    match pattern {
-        Pat::Var(Symbol::Unresolved(Path::Relative(parts))) if parts.len() == 1 => {
-            if let Some(PathComponent::Name(name)) = parts.first() {
+    pattern.visit_bindings(&mut |symbol| {
+        if let Symbol::Unresolved(Path::Relative(parts)) = symbol {
+            if let [PathComponent::Name(name)] = parts.as_slice() {
                 names.push(name.clone());
             }
         }
-        Pat::Tuple(patterns) | Pat::Con(_, patterns) => {
-            for pattern in patterns {
-                collect_pattern_names(pattern, names);
-            }
-        }
-        Pat::Array(patterns, rest) => {
-            for pattern in patterns {
-                collect_pattern_names(pattern, names);
-            }
-            if let Some(crate::syntax::ast::PatRest::Named(Symbol::Unresolved(Path::Relative(
-                parts,
-            )))) = rest
-            {
-                if parts.len() == 1 {
-                    if let Some(PathComponent::Name(name)) = parts.first() {
-                        names.push(name.clone());
-                    }
-                }
-            }
-        }
-        Pat::Record(fields) => {
-            for (_, pattern) in fields {
-                collect_pattern_names(pattern, names);
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 /// Discover and parse all child modules without compiling or evaluating them.
