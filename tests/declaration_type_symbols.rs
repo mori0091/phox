@@ -107,4 +107,44 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
             .as_ref()
             .is_some_and(|head| head.name == trait_head.name)
     }));
+
+    // A type and its constructor may share a name. Their canonical symbol
+    // is shared, while kind and value schemes live in separate environments.
+    engine.run("type SameBox a = SameBox a;").unwrap();
+    engine.run("let another = SameBox true;").unwrap();
+    let context = engine.get_infer_ctx(&module);
+    let declarations = engine.declaration_index();
+    let type_decl = declarations.lookup(&path, Ns::TypeConstructor, "SameBox");
+    let value_decl = declarations.lookup(&path, Ns::ValueConstructor, "SameBox");
+    assert_eq!(type_decl.len(), 1);
+    assert_eq!(value_decl.len(), 1);
+    assert_eq!(type_decl[0].symbol, value_decl[0].symbol);
+    assert_eq!(
+        context.get_kind(&type_decl[0].symbol),
+        Some(Kind::Fun(Box::new(Kind::Type), Box::new(Kind::Type)))
+    );
+    assert!(context.get_type_scheme(&value_decl[0].symbol).is_some());
+    assert!(context.get_type_scheme(&symbol).is_some());
+    let constructor = resolve_expression(
+        declarations,
+        engine.import_index(),
+        &path,
+        &parse_expr("SameBox").unwrap(),
+    )
+    .unwrap();
+    let (ExprBody::Con(constructor_symbol, _) | ExprBody::Var(constructor_symbol)) =
+        constructor.body
+    else {
+        panic!("expected a constructor")
+    };
+    let mut resolver = TypeResolver::new(declarations, engine.import_index(), &path, &mut types);
+    let ty = resolver
+        .resolve_type(&parse_type("SameBox").unwrap(), &mut TypeParameters::new())
+        .unwrap();
+    let Type::Con(type_symbol) = ty else {
+        panic!("expected a type constructor")
+    };
+    assert_eq!(type_symbol, constructor_symbol);
+    assert!(context.get_kind(&type_symbol).is_some());
+    assert!(context.get_type_scheme(&constructor_symbol).is_some());
 }

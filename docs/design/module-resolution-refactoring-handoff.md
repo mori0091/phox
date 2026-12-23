@@ -4,7 +4,7 @@
 
 - Stage 0–3 groundwork and Stage 4 / Step B are committed through `305aa15` (`feat: complete Step B declaration and import indexes`) on `codex/module-refactor`.
 - Stage 4 / Step A established the language rules. Follow those rules when the legacy resolver differs, including where its behavior depends on processing order.
-- Step B, Step C1–C5 and Step D1–D5 are complete. The legacy resolver remains on the compilation path. Step E is next.
+- Step B, Step C1–C5, Step D1–D5 and Step E1a–E1c are complete. E1d handoff design is recorded below. The legacy resolver remains on the compilation path.
 
 ## Step B results
 
@@ -88,19 +88,56 @@
 - D5 verifies the focused comparison and structural tests and records the
   remaining integration work. No new resolution path is connected to compilation.
 
-### Step E handoff
+### Step E1d: handoff design
 
-- Preserve the intended provider when transferring imported type information.
-  Ordinary resolved symbols carry paths, while the index retains historical
-  occurrences after REPL redefinition.
-- Adapt `WithCandidates` to the existing trait and Starlet type environments,
-  preserving owner identity and deferring selection to inference. Type variable
-  IDs must come from the inference context or be remapped explicitly.
-- Keep forward-reference inference and evaluation behavior unchanged. Distinct
-  cross-namespace providers without an agreed precedence remain an open language
-  question. Do not use legacy processing order to settle it.
-- Start with targeted integration tests for imported schemes, kinds, trait
-  owners, overloads and REPL history. Retain the legacy path during migration.
+E1a/E1b validate uniqueness within each input before discovery/compilation.
+Duplicate trait members within one owner and repeated pattern bindings are
+errors. Starlet overloads and same-named members of different traits remain
+allowed. E1c verifies ordinary canonical symbols against existing environments.
+
+- **Ordinary declarations:** the resolved `Symbol::Unique` is already the
+  key for `InferCtx::get_type_scheme` or `get_kind`. A type and its constructor
+  can share that symbol because the environments are separate. The resolved
+  AST context determines which environment to query. No declaration ID is needed
+  for ordinary inference or lowering under the module uniqueness rule.
+- **E2, imported providers:** lookup and re-export resolution already return
+  final `DeclarationId` values. Use `DeclarationIndex::get` to obtain the
+  declaration's module, namespace and canonical symbol. Query the provider
+  module's `InferCtx` for the scheme or kind using that symbol. The existing
+  `module_infer_ctxs` is keyed by module path; the legacy path can also copy
+  information into the importing context. Decide the transfer point in E2
+  using the existing inference lookup requirements. Do not derive the provider
+  from the local alias. `ImportIndex::routes_named` retains binding routes for
+  diagnostics; a re-export may rename the provider. Missing or not-yet-registered
+  type information must be handled separately from successful name resolution.
+- **E3, trait members:** `Symbol::WithCandidates` carries declaration IDs.
+  Retrieve each declaration's `owner`, `module` and `name` through the
+  declaration index. The legacy trait registry uses
+  `Symbol::trait_member(name)` (a `Local` symbol), and each member scheme's
+  primary constraint contains the canonical trait head. Query the provider
+  module's `get_trait_member_schemes` and match the primary head to the owner.
+  This maps identities to existing schemes; inference still selects by type and
+  constraints. Do not pass `Symbol::Method` directly to the legacy environment.
+- **E3, Starlets:** candidate IDs identify source occurrences and their canonical
+  symbols. `StarletEnv::get_by_name` returns typed templates by symbol, but
+  contains no declaration IDs. Multiple occurrences can share a symbol, so
+  that lookup alone cannot identify one occurrence. E3 must establish the
+  occurrence-to-template association at registration or otherwise preserve the
+  candidate set when adapting to existing inference. Keep the typed body with
+  its scheme for later specialization. No overload selection is done by name
+  resolution.
+- **Lifetime:** declaration IDs are needed for lookup, candidate sets, owner
+  checks, import routes and diagnostics. Ordinary references can discard them
+  after resolution to canonical symbols. Overloaded references retain IDs
+  through the E3 adapter until candidates are mapped to schemes and bodies.
+  IDs refer to the associated index snapshot, not VM globals. Use the inference
+  context that allocated type variables or explicitly remap them.
+
+The REPL's historical redefinition semantics remain undecided. Existing index
+history and retired import routes are still used by structural tests; no
+history removal or runtime identity guarantee is implied here. Nonconflicting
+incremental submissions remain supported. Cross-namespace precedence remains
+open where no rule has been agreed. E2/E3 are design handoffs only.
 
 ## Verification
 
