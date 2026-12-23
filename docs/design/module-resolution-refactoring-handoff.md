@@ -139,6 +139,52 @@ history removal or runtime identity guarantee is implied here. Nonconflicting
 incremental submissions remain supported. Cross-namespace precedence remains
 open where no rule has been agreed. E2/E3 are design handoffs only.
 
+### Step E1e: incremental state and history
+
+**Current behavior and dependencies**
+
+- `run_mod` discovers the new input, appends source declarations and imports,
+  then runs the existing compiler. Earlier nonconflicting declarations remain
+  available. The declaration index's `by_module` stores occurrences and
+  `active` maps module/namespace/name to the occurrences used by lookup.
+  Ordinary names replace the active list on redefinition; trait members and
+  Starlets extend it. Redeclared submodule trees are removed from `active`.
+- `DeclarationId` indexes the occurrence list. Keeping old entries preserves
+  old IDs after replacement. This is history support, beyond what disjoint
+  additions alone require. `get` and import routes depend on it. The active
+  lookup map also separates current bindings from retained occurrences.
+- `ImportIndex::by_module` retains earlier bindings and appends new ones in
+  the same module. Resolved providers and routes for existing bindings are
+  reused during rebuild. This preserves earlier import decisions, including
+  wildcard expansion at import time. Freezing an import is useful even for
+  nonconflicting additions to its provider.
+- `generations` distinguishes binding occurrences after a module tree is
+  replaced. `retired_bindings` retains old bindings, providers, declaration
+  routes and module routes for old IDs. The builder's `previous` index and
+  `binding`, `providers`, `routes_named`, and `module_routes_named` depend
+  on this history. `tests/module_import_index.rs` exercises old routes across
+  module replacement; `tests/module_declaration_index.rs` checks old IDs
+  remain addressable.
+
+**Simplification options and timing**
+
+For disjoint additions, current declarations, current import bindings and
+their resolved routes suffice for name lookup. Append new entries and preserve
+existing import results. Historical occurrences and retired generations serve
+replacement and references to replaced modules. Their removal would change
+the current public index API and structural tests. Defer removal until
+incremental redefinition and the lifetime of old compiled code are specified.
+At that point, consider keeping only current bindings for ordinary compilation
+and retaining snapshots only where the incremental contract requires them.
+Do not assume that an old ID can retrieve a historical type scheme from the
+current symbol-keyed type environment. E2/E3 should use current provider
+information under the module uniqueness rule and leave historical transfer
+semantics open.
+
+Current state is updated before compilation succeeds. Failed-input rollback
+and synchronization with the legacy environments remain deferred. No changes
+to REPL redefinition, index storage, or runtime globals are made in E1e.
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.
