@@ -1,12 +1,15 @@
 //! Type expressions and declaration bodies for the standalone resolution pass.
 use indexmap::IndexMap;
 
+use super::lexical::{resolve_expression_with_providers, resolve_global_pattern};
 use super::{lookup_path, resolve_expression, ReferenceLookup, ResolutionError};
+use crate::api::DeclarationId;
 use crate::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
 use crate::module::{Path, Symbol};
 use crate::syntax::ast::{
-    Expr, ExprBody, ImplValidationError, ItemBody, NamedImpl, NamedStarlet, RawImpl, RawStarlet, RawTrait, RawTraitHead,
-    RawType, RawTypeDef, RawVariant, Stmt, TypeAnnotation, TypeDef, Variant,
+    Expr, ExprBody, ImplValidationError, Item, ItemBody, NamedImpl, NamedStarlet, RawImpl,
+    RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeDef, RawVariant, Stmt, TypeAnnotation,
+    TypeDef, Variant,
 };
 use crate::typesys::{TraitHead, Type, TypeContext, TypeExpr, TypeVarId};
 
@@ -217,6 +220,50 @@ impl<'a> TypeResolver<'a> {
             name: self.declared_symbol(&raw.name),
             expr: self.resolve_expression(&raw.expr, &mut TypeParameters::new())?,
         })
+    }
+
+    fn resolve_expression_with_providers(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<(Expr, Vec<DeclarationId>), ResolutionError> {
+        let (mut expr, providers) =
+            resolve_expression_with_providers(self.declarations, self.imports, self.module, expr)?;
+        self.expression_types(&mut expr, &mut TypeParameters::new())?;
+        Ok((expr, providers))
+    }
+
+    /// Resolve an ordinary item while retaining the providers selected by
+    /// lexical lookup. Intended for the opt-in compiler bridge.
+    pub(crate) fn resolve_ordinary_item_with_providers(
+        &mut self,
+        item: &Item,
+    ) -> Result<(Item, Vec<DeclarationId>), ResolutionError> {
+        let (body, providers) = match &item.body {
+            ItemBody::Stmt(Stmt::Let(pat, expr)) => {
+                let (expr, providers) = self.resolve_expression_with_providers(expr)?;
+                let pat =
+                    resolve_global_pattern(self.declarations, self.imports, self.module, pat)?;
+                (ItemBody::Stmt(Stmt::Let(pat, Box::new(expr))), providers)
+            }
+            ItemBody::Stmt(Stmt::LetRec(pat, expr)) => {
+                let pat =
+                    resolve_global_pattern(self.declarations, self.imports, self.module, pat)?;
+                let (expr, providers) = self.resolve_expression_with_providers(expr)?;
+                (ItemBody::Stmt(Stmt::LetRec(pat, Box::new(expr))), providers)
+            }
+            ItemBody::Expr(expr) => {
+                let (expr, providers) = self.resolve_expression_with_providers(expr)?;
+                (ItemBody::Expr(expr), providers)
+            }
+            _ => return Err(ResolutionError::UnsupportedBlockDeclaration),
+        };
+        Ok((
+            Item {
+                body,
+                constraints: item.constraints.clone(),
+            },
+            providers,
+        ))
     }
 
     /// Resolve lexical references, annotations and trait records in a copy.

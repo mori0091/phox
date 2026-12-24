@@ -26,6 +26,7 @@ mod discovery;
 mod candidate_application;
 mod overload_candidates;
 mod provider_types;
+mod indexed_compilation;
 #[cfg(test)]
 mod shadow_tests;
 pub use discovery::{
@@ -80,6 +81,7 @@ pub struct PhoxEngine {
     pub(crate) discovered_module_items: HashMap<Path, Vec<Item>>,
     declaration_index: DeclarationIndex,
     import_index: ImportIndex,
+    indexed_resolution: bool,
 }
 
 impl PhoxEngine {
@@ -97,6 +99,7 @@ impl PhoxEngine {
             discovered_module_items: HashMap::new(),
             declaration_index: DeclarationIndex::default(),
             import_index: ImportIndex::default(),
+            indexed_resolution: false,
         };
 
         match phox.boot() {
@@ -217,6 +220,9 @@ impl PhoxEngine {
     pub fn infer_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<Type, Error> {
         validate_module_declarations(&module.borrow().path(), items)
             .map_err(|conflict| Error::Message(conflict.to_string()))?;
+        if self.indexed_resolution {
+            return self.infer_indexed_items(module, items);
+        }
         let mut last = None;
         for item in items {
             self.resolve_item(module, item)?;
@@ -400,6 +406,17 @@ impl PhoxEngine {
             .expand_module_alias_prefix(module, path)
             .unwrap_or_else(|| module.concat_path(path));
         self.declaration_index.at_path(&canonical)
+    }
+
+    /// Run the currently supported ordinary-value subset through indexed
+    /// resolution. Unsupported constructs return an error; the default
+    /// compiler path remains unchanged.
+    pub fn run_with_indexed_resolution(&mut self, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
+        let previous = self.indexed_resolution;
+        self.indexed_resolution = true;
+        let result = self.run(src);
+        self.indexed_resolution = previous;
+        result
     }
 
     /// Parse, resolve, infer type scheme, and evaluate a program source code in "::__main__" module.

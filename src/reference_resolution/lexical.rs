@@ -33,6 +33,7 @@ struct Resolver<'a> {
     module: &'a Path,
     scopes: Vec<HashSet<String>>,
     global_bindings: bool,
+    providers: Option<Vec<DeclarationId>>,
 }
 
 /// Resolve a copy of an expression. An error leaves the input unchanged.
@@ -49,10 +50,32 @@ pub fn resolve_expression(
         module,
         scopes: vec![HashSet::new()],
         global_bindings: false,
+        providers: None,
     };
     let mut expression = expression.clone();
     resolver.expr(&mut expression)?;
     Ok(expression)
+}
+
+/// Resolve an expression and retain the exact ordinary providers selected
+/// during lookup, including providers reached through import routes.
+pub(super) fn resolve_expression_with_providers(
+    declarations: &DeclarationIndex,
+    imports: &ImportIndex,
+    module: &Path,
+    expression: &Expr,
+) -> Result<(Expr, Vec<DeclarationId>), ResolutionError> {
+    let mut resolver = Resolver {
+        declarations,
+        imports,
+        module,
+        scopes: vec![HashSet::new()],
+        global_bindings: false,
+        providers: Some(Vec::new()),
+    };
+    let mut expression = expression.clone();
+    resolver.expr(&mut expression)?;
+    Ok((expression, resolver.providers.unwrap()))
 }
 
 /// Resolve a module-level binding pattern, including constructor references.
@@ -68,6 +91,7 @@ pub(super) fn resolve_global_pattern(
         module,
         scopes: vec![HashSet::new()],
         global_bindings: true,
+        providers: None,
     };
     let mut pattern = pattern.clone();
     resolver.pattern(&mut pattern)?;
@@ -151,8 +175,10 @@ impl Resolver<'_> {
         lexical: bool,
     ) -> Result<(), ResolutionError> {
         let local_only = matches!(symbol, Symbol::Local(_));
+        let canonical = matches!(symbol, Symbol::Unique(_)) && self.providers.is_some();
         let path = match symbol {
             Symbol::Unresolved(path) => path.clone(),
+            Symbol::Unique(path) if self.providers.is_some() => path.clone(),
             Symbol::Local(name) if lexical => Path::relative(vec![name.clone()]),
             // Already canonical symbols can be supplied by desugaring.
             _ => return Ok(()),
@@ -169,7 +195,21 @@ impl Resolver<'_> {
             return Err(ResolutionError::Unknown(path));
         }
         let mut candidates = Vec::new();
+        if canonical {
+            // A synthesized canonical symbol already names its provider.
+            // Consult active declarations directly without following imports
+            // or aliases a second time.
+            candidates.extend(self.declarations.ids_at_path(&path).into_iter().filter(|id| {
+                self.declarations.get(id).is_some_and(|declaration| {
+                    namespaces.contains(&declaration.namespace)
+                        && declaration.symbol == *symbol
+                })
+            }));
+        }
         for &namespace in namespaces {
+            if canonical {
+                break;
+            }
             match lookup_path(
                 self.declarations,
                 self.imports,
@@ -233,6 +273,11 @@ impl Resolver<'_> {
             && candidates.iter().all(|id| namespace(id) == first.namespace);
         if candidates.len() > 1 && !overloaded {
             return Err(ResolutionError::Ambiguous(path, candidates));
+        }
+        if !overloaded {
+            if let Some(providers) = &mut self.providers {
+                providers.push(candidates[0].clone());
+            }
         }
         *symbol = if overloaded {
             Symbol::WithCandidates {

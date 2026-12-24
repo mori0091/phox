@@ -327,6 +327,56 @@ These checks exercise the standalone adapter. They do not establish
 compiler-path integration or selection-aware recursive caching. The E4
 handoff above remains open.
 
+### Step E4: initial opt-in ordinary-value bridge
+
+`PhoxEngine::run_with_indexed_resolution` enables the indexed resolver for
+ordinary expressions and top-level single-variable bindings. It resolves
+with the engine's type-variable context, copies referenced external provider
+schemes into the importing inference context, and uses the existing inference,
+registration, lowering and VM stages. Top-level symbol bindings are registered
+for subsequent legacy submissions. The default `run` path is unchanged.
+
+This is an intentionally limited first connection. Source declarations,
+top-level destructuring, type annotations, trait records and overload
+references are rejected. Existing modules and constructors can be referenced.
+The existing failed-compilation state/rollback limitation still applies.
+Tests cover closures, local blocks, qualified imports, constructor patterns,
+legacy follow-up input and unsupported cases.
+
+Next connect declarations and module trees, then add selection-aware inference
+and application for trait members and Starlets. The E3d review records the
+required site/instance and cache identity work. Keep this path opt-in until
+compatibility and regression checks support broader activation.
+
+### E4 review: provider identity and binding order
+
+`ids_at_path` reads the active index, but returns all namespaces and cannot
+recover an earlier import route's identity from a canonical symbol. A
+Value/ValueConstructor collision must not be resolved with `find`. The
+opt-in resolver now records the IDs selected during lookup. The bridge
+checks their active status before reading the provider's scheme. An import
+retaining a retired ID is rejected because the symbol-keyed type environment
+cannot supply its historical type safely.
+
+Legacy `Let` resolves the RHS before registering the pattern in SymbolEnv.
+Legacy `LetRec` registers the pattern first. The indexed path resolves the
+RHS and pattern in those respective orders using the index, then installs
+the top-level symbol before inference. The existing inference code handles
+the recursive type binding. Failed-compilation rollback remains out of scope.
+
+Canonical symbols synthesized by the parser are checked directly against
+active declarations. They are not resolved through imports again. Source
+references retain the IDs selected by lexical lookup. Ordinary initializers
+cannot use a declaration from the current input until its type has been
+inferred, even if an older REPL scheme shares its symbol. A `LetRec` may use
+its own binding. This check applies to the opt-in path only.
+
+For the latter part of E4, consolidate the bridge's AST validation traversal
+with resolver traversal as syntax support grows. Consider collecting provider
+information directly during resolution for both validation and type transfer.
+Avoid maintaining independent expression visitors as the supported subset
+expands.
+
 ### Step E1e: incremental state and history
 
 **Current behavior and dependencies**
