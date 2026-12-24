@@ -6,7 +6,7 @@ use crate::reference_resolution::TypeResolver;
 #[derive(Default)]
 pub(super) struct IndexedOverloads {
     next_site: u64,
-    selections: HashMap<OverloadSiteId, DeclarationId>,
+    selections: HashMap<OverloadSiteId, OverloadSelection>,
     #[cfg(test)]
     inspection: Option<Vec<(OverloadSiteId, Vec<DeclarationId>)>>,
 }
@@ -229,7 +229,7 @@ impl PhoxEngine {
             let Constraint::Ty(TypeConstraint::ResolvedOverloaded(_, _, _, schemes, _)) = &constraint else {
                 unreachable!()
             };
-            inspection.push((site, schemes.iter().map(|(id, _)| id.clone()).collect()));
+            inspection.push((site, schemes.iter().map(|candidate| candidate.declaration.clone()).collect()));
         }
         Ok(constraint)
     }
@@ -239,11 +239,24 @@ impl PhoxEngine {
             .ok_or_else(|| Error::Message("indexed overload outside indexed compilation".into()))?;
         for selection in selections {
             if let Some(previous) = state.selections.get(&selection.site) {
-                if previous != &selection.declaration {
+                if previous.declaration != selection.declaration
+                    || previous.implementation != selection.implementation
+                    || previous.substitution.len() != selection.substitution.len()
+                    || previous.substitution.keys().any(|key| !selection.substitution.contains_key(key))
+                {
                     return Err(Error::Message(format!("inconsistent overload selection at {:?}", selection.site)));
                 }
+                // Repeated observations may contain different fresh variables.
+                // Reconcile them in the real context after checking compatibility.
+                let mut trial = self.ctx.clone();
+                for (key, ty) in &previous.substitution {
+                    trial.ty.unify(ty, &selection.substitution[key])?;
+                }
+                for (key, ty) in &previous.substitution {
+                    self.ctx.ty.unify(ty, &selection.substitution[key])?;
+                }
             } else {
-                state.selections.insert(selection.site, selection.declaration);
+                state.selections.insert(selection.site, selection);
             }
         }
         Ok(())
@@ -551,13 +564,14 @@ mod tests {
         let observed = state.inspection.as_ref().unwrap();
         assert_eq!(observed.len(), 6);
         assert_eq!(state.selections.len(), 6);
-        assert!(observed.iter().any(|(site, ids)| ids == &choices && state.selections.get(site) == Some(&choices[0])));
-        assert!(observed.iter().any(|(site, ids)| ids == &choices && state.selections.get(site) == Some(&choices[1])));
-        assert!(observed.iter().any(|(site, ids)| ids == &members && state.selections.get(site) == Some(&members[0])));
-        assert!(observed.iter().any(|(site, ids)| ids == &members && state.selections.get(site) == Some(&members[1])));
+        let selected = |site: &OverloadSiteId| state.selections.get(site).map(|s| &s.declaration);
+        assert!(observed.iter().any(|(site, ids)| ids == &choices && selected(site) == Some(&choices[0])));
+        assert!(observed.iter().any(|(site, ids)| ids == &choices && selected(site) == Some(&choices[1])));
+        assert!(observed.iter().any(|(site, ids)| ids == &members && selected(site) == Some(&members[0])));
+        assert!(observed.iter().any(|(site, ids)| ids == &members && selected(site) == Some(&members[1])));
         for expected in [&limited_member, &limited_choice] {
             assert_eq!(expected.len(), 1);
-            assert!(observed.iter().any(|(site, ids)| ids == expected && state.selections.get(site) == expected.first()));
+            assert!(observed.iter().any(|(site, ids)| ids == expected && selected(site) == expected.first()));
         }
         let sites: std::collections::HashSet<_> = observed.iter().map(|(site, _)| *site).collect();
         assert_eq!(sites.len(), observed.len());
@@ -609,6 +623,41 @@ mod tests {
         assert!(!engine.indexed_resolution);
         assert!(engine.indexed_overloads.is_none());
         assert_eq!(engine.run("e4c_only 8").unwrap().0.to_string(), "8");
+
+        // Re-observing one site may use fresh variables that have since
+        // been unified. Preserve the selected identity and reconcile them.
+        let root = Path::absolute(vec!["__main__"]);
+        let declaration = engine.declaration_index.ids_in_namespace(
+            &root, DeclarationNamespace::Starlet, "e4c_only"
+        ).pop().unwrap();
+        let original = engine.ctx.ty.fresh_var_id();
+        let first = engine.ctx.ty.fresh_var_id();
+        let second = engine.ctx.ty.fresh_var_id();
+        let selection = |variable| OverloadSelection {
+            site: OverloadSiteId(900),
+            declaration: declaration.clone(),
+            implementation: None,
+            substitution: [(Var::Ty(original), Type::Var(variable))].into_iter().collect(),
+        };
+        engine.indexed_overloads = Some(Default::default());
+        engine.record_overload_selections(vec![selection(first)]).unwrap();
+        engine.ctx.ty.unify(&Type::Var(first), &Type::int()).unwrap();
+        engine.record_overload_selections(vec![selection(second)]).unwrap();
+        assert_eq!(Type::Var(second).repr(&mut engine.ctx), Type::int());
+
+        let template = engine.impl_env.iter().next().unwrap().clone();
+        let owner = template.scheme_ref().target.head.name.clone();
+        let handle = engine.impl_env.handles_by_name(&owner).remove(0);
+        let mut other = ImplEnv::new();
+        assert!(other.insert(template));
+        let other_handle = other.handles_by_name(&owner).remove(0);
+        let mut selected = selection(first);
+        selected.implementation = Some(handle);
+        selected.site = OverloadSiteId(901);
+        engine.record_overload_selections(vec![selected.clone()]).unwrap();
+        selected.implementation = Some(other_handle);
+        assert!(engine.record_overload_selections(vec![selected]).is_err());
+        engine.indexed_overloads = None;
     }
 
     #[test]

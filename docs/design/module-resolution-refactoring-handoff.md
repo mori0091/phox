@@ -467,9 +467,32 @@ generalization and restoration of the opt-in state after failure.
 - Avoid searching or selecting candidates again by name or type.
 - Preserve site IDs through type normalization and substitution. Give
   independent polymorphic instantiations distinct selection identities.
-- Carry deferred overload constraints through generalization and instantiation
-  before removing the current explicit rejection.
+- Preserve the existing residual constraint rules. Ordinary `let` and
+  `let rec` propagate residuals to their caller and fail if they cannot be
+  resolved. Only `*let` and `impl` retain requires in schemes under the
+  existing `filter_residual()` rules.
+- E4d-2 must manage the lifetime of selection information and its mapping
+  across instantiation without introducing overload generalization.
 - Include selected declaration and impl identity in SpecializedCache keys.
+
+### E4d-1 — selection information
+
+Registered impls now have an immutable shared handle. Handle equality and
+hashing use allocation identity, which remains valid while a handle is held.
+The member scheme retains the quantified variables of the full impl scheme.
+The solver instantiates the winning scheme in the real context and returns
+the substitution for those original variables alongside the declaration and
+impl handle. Trial contexts only return matching indices.
+
+Resolve the substitution's values through the real context after subsequent
+unification. A selection may still have residual constraints. Repeated
+observations of a site check the declaration and handle and reconcile the
+substitutions by unification.
+
+E4d-2 still needs to preserve selections with stored templates and distinguish
+independent instantiations. The application guard and ordinary let
+generalization restriction remain in place. The existing application and cache
+paths have not been connected to these selections.
 Constructor schemes remain registered in source order. Existing inference does
 not perform kind checking, and this does not add it. The temporary kind map
 is restored after the opt-in run, including on error.

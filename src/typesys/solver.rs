@@ -9,6 +9,16 @@ use super::*;
 pub struct OverloadSelection {
     pub site: OverloadSiteId,
     pub declaration: DeclarationId,
+    pub implementation: Option<ImplHandle>,
+    /// Maps the original template's quantified variables to variables in
+    /// the real inference context. Resolve after subsequent unification.
+    pub substitution: Subst,
+}
+
+impl OverloadSelection {
+    pub fn resolved_substitution(&self, ctx: &mut UnifiedContext) -> Subst {
+        self.substitution.iter().map(|(var, ty)| (*var, ty.repr(ctx))).collect()
+    }
 }
 
 pub fn solve(
@@ -60,8 +70,8 @@ fn solve_constraints(
                         return Err(Error::UntrackedOverloadSelection(site));
                     }
                     let (response, selected) = solve_resolved_overloaded(phox, site, sym, ty, candidates, single)?;
-                    if let Some(declaration) = selected {
-                        selections.push(OverloadSelection { site, declaration });
+                    if let Some(selection) = selected {
+                        selections.push(selection);
                     }
                     response
                 }
@@ -211,7 +221,7 @@ impl Solver for TypeConstraint {
                 }
             },
             TypeConstraint::ResolvedOverloaded(_, sym, ty, candidates, _) => {
-                TypeConstraint::Overloaded(sym, ty, candidates.into_iter().map(|(_, scheme)| scheme).collect()).error(phox)
+                TypeConstraint::Overloaded(sym, ty, candidates.into_iter().map(|candidate| candidate.scheme).collect()).error(phox)
             }
         }
     }
@@ -340,11 +350,11 @@ fn solve_resolved_overloaded(
     site: OverloadSiteId,
     sym: Symbol,
     ty: Type,
-    candidates: Vec<(DeclarationId, SchemeTemplate<Type>)>,
+    candidates: Vec<ResolvedOverloadCandidate>,
     single: bool,
-) -> Result<(Response<Vec<Constraint>>, Option<DeclarationId>), Error> {
+) -> Result<(Response<Vec<Constraint>>, Option<OverloadSelection>), Error> {
     let repr_ty = ty.repr(&mut phox.ctx);
-    let matches = matching_overloads(phox, &repr_ty, candidates.iter().map(|(_, scheme)| scheme));
+    let matches = matching_overloads(phox, &repr_ty, candidates.iter().map(|candidate| &candidate.scheme));
     if matches.is_empty() {
         return Err(Error::NoMatchingOverload(Expr {
             span: (0,0), // \TODO unused yet
@@ -360,8 +370,19 @@ fn solve_resolved_overloaded(
         let cs = vec![constraint];
         return Ok((if repr_ty != ty { Response::Progressed(cs) } else { Response::Defered(cs) }, None));
     }
-    let (id, template) = &candidates[matches[0]];
+    let candidate = &candidates[matches[0]];
     // Preserve infer_expr's singleton vs overloaded constraint handling.
-    let constraints = apply_overload_scheme(phox, &repr_ty, template, single)?;
-    Ok((Response::Progressed(constraints), Some(id.clone())))
+    // Instantiate the original scheme in the real context. Its quantified
+    // variables are also those of the full impl or Starlet template.
+    let (substitution, constraints, ty_inst) =
+        candidate.scheme.scheme_ref().instantiate_with_subst(&mut phox.ctx);
+    phox.ctx.ty.unify(&repr_ty, &ty_inst)?;
+    let constraints = if single { constraints.into_vec() } else { constraints.into_vec_for_trait_record() };
+    let selection = OverloadSelection {
+        site,
+        declaration: candidate.declaration.clone(),
+        implementation: candidate.implementation.clone(),
+        substitution,
+    };
+    Ok((Response::Progressed(constraints), Some(selection)))
 }

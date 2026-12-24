@@ -1,13 +1,51 @@
 use indexmap::IndexMap;
+use std::{cmp::Ordering, fmt, hash::{Hash, Hasher}, sync::Arc};
 
 use crate::syntax::ast::*;
 use crate::module::*;
 use super::*;
 
+/// Identity of one registered impl. Clones retain the same immutable template.
+#[derive(Clone)]
+pub struct ImplHandle(Arc<ImplTemplate>);
+
+impl ImplHandle {
+    fn new(template: ImplTemplate) -> Self {
+        Self(Arc::new(template))
+    }
+
+    pub fn template(&self) -> &ImplTemplate {
+        &self.0
+    }
+
+    fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+}
+
+impl fmt::Debug for ImplHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ImplHandle").field(&self.identity()).finish()
+    }
+}
+impl PartialEq for ImplHandle {
+    fn eq(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
+}
+impl Eq for ImplHandle {}
+impl PartialOrd for ImplHandle {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
+}
+impl Ord for ImplHandle {
+    fn cmp(&self, other: &Self) -> Ordering { self.identity().cmp(&other.identity()) }
+}
+impl Hash for ImplHandle {
+    fn hash<H: Hasher>(&self, state: &mut H) { self.identity().hash(state); }
+}
+
 // ===== Impl Environment =====
 // set of typed impls.
 pub struct ImplEnv {
-    map: IndexMap<String, SchemeTemplate<TypedImpl>>,
+    map: IndexMap<String, ImplHandle>,
     method_map: IndexMap<Symbol, Vec<SchemeTemplate<Type>>>,
 }
 
@@ -29,11 +67,16 @@ impl ImplEnv {
             self.method_map.entry(sym.clone()).or_insert(vec![]);
             self.method_map.entry(sym.clone()).and_modify(|xs| xs.push(member_sch_tmpl));
         }
-        self.map.insert(key, tmpl);
+        self.map.insert(key, ImplHandle::new(tmpl));
         true
     }
     pub fn iter(&self) -> impl Iterator<Item = &SchemeTemplate<TypedImpl>> {
-        self.map.values()
+        self.map.values().map(ImplHandle::template)
+    }
+    pub fn handles_by_name(&self, trait_name: &Symbol) -> Vec<ImplHandle> {
+        self.map.values().filter(|handle|
+            handle.template().scheme_ref().target.head.name == *trait_name
+        ).cloned().collect()
     }
     pub fn get_by_name(&self, trait_name: &Symbol) -> Vec<SchemeTemplate<TypedImpl>> {
         let mut tmpls = Vec::new();
@@ -57,7 +100,7 @@ impl ImplEnv {
     /// Check head overlap independently of residual requirements. Each
     /// candidate gets fresh variables and a private unification context.
     pub fn conflicting_head(&self, head: &TraitHead, ctx: &UnifiedContext) -> Option<TraitHead> {
-        for template in self.map.values() {
+        for template in self.iter() {
             let scheme = template.scheme_ref();
             if scheme.target.head.name != head.name {
                 continue;

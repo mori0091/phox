@@ -186,7 +186,7 @@ impl PhoxEngine {
             })?;
         if let Some(ids) = pending.iter().find_map(|constraint| match constraint {
             Constraint::Ty(TypeConstraint::ResolvedOverloaded(_, _, _, choices, _)) =>
-                Some(choices.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>()),
+                Some(choices.iter().map(|candidate| candidate.declaration.clone()).collect::<Vec<_>>()),
             _ => None,
         }) {
             return Err(CandidateApplicationError::AmbiguousCandidates(ids));

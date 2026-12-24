@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use super::{Declaration, DeclarationId, DeclarationNamespace, PhoxEngine};
 use crate::module::Symbol;
 use crate::syntax::ast::TypedStarlet;
-use crate::typesys::{Constraint, OverloadSiteId, Scheme, SchemeTemplate, Type};
+use crate::typesys::{Constraint, OverloadSiteId, ResolvedOverloadCandidate, Scheme, SchemeTemplate, Type};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OverloadCandidateError {
@@ -104,22 +104,28 @@ impl OverloadCandidate {
                     // Legacy inference obtains member schemes from impls.
                     // Restrict that lookup to the resolved owner.
                     let member = Symbol::trait_member(&declaration.name);
-                    for implementation in engine.impl_env.get_by_name(owner) {
-                        let scheme = implementation.scheme_ref().get_member_scheme(&member)
+                    for implementation in engine.impl_env.handles_by_name(owner) {
+                        let scheme = implementation.template().scheme_ref().get_member_scheme(&member)
                             .ok_or_else(|| OverloadCandidateError::MissingTraitScheme(id.clone()))?;
-                        schemes.push((id.clone(), SchemeTemplate::new(scheme)));
+                        schemes.push(ResolvedOverloadCandidate {
+                            declaration: id.clone(),
+                            scheme: SchemeTemplate::new(scheme),
+                            implementation: Some(implementation),
+                        });
                     }
                 }
                 Self::Starlet { template, .. }
                     if declaration.namespace == DeclarationNamespace::Starlet
                         && template.scheme_ref().target.name == declaration.symbol =>
                 {
-                    schemes.push((id.clone(), candidate.inference_scheme()));
+                    schemes.push(ResolvedOverloadCandidate {
+                        declaration: id.clone(), scheme: candidate.inference_scheme(), implementation: None,
+                    });
                 }
                 _ => return Err(OverloadCandidateError::InvalidCandidate(id.clone())),
             }
         }
-        Ok(Constraint::resolved_overloaded(site, symbol, ty, schemes))
+        Ok(Constraint::resolved_overload_candidates(site, symbol, ty, schemes))
     }
 
     /// Project the type and constraints for the existing overload solver.

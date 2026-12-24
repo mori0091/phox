@@ -27,6 +27,14 @@ impl Constraint {
         ty: &Type,
         candidates: Vec<(DeclarationId, SchemeTemplate<Type>)>,
     ) -> Self {
+        Self::resolved_overload_candidates(site, name, ty, candidates.into_iter().map(Into::into).collect())
+    }
+    pub fn resolved_overload_candidates(
+        site: OverloadSiteId,
+        name: &Symbol,
+        ty: &Type,
+        candidates: Vec<ResolvedOverloadCandidate>,
+    ) -> Self {
         let single = candidates.len() == 1;
         Self::Ty(TypeConstraint::ResolvedOverloaded(site, name.clone(), ty.clone(), candidates, single))
     }
