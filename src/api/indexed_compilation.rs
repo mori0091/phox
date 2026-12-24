@@ -132,6 +132,66 @@ fn expression(expr: &Expr) -> Result<(), Error> {
     }
 }
 
+fn freeze_expression_selections(
+    expr: &mut Expr,
+    selections: &HashMap<OverloadSiteId, OverloadSelection>,
+    ctx: &mut UnifiedContext,
+) -> Result<(), Error> {
+    if let Some(OverloadState::Pending(site)) = &expr.overload {
+        let site = *site;
+        if let Some(selection) = selections.get(&site) {
+            expr.overload = Some(OverloadState::Selected(selection.store(ctx)));
+        } else {
+            return Err(Error::Message(format!("missing overload selection at {site:?}")));
+        }
+    }
+    match &mut expr.body {
+        ExprBody::Abs(_, body) | ExprBody::TupleAccess(body, _) | ExprBody::FieldAccess(body, _) =>
+            freeze_expression_selections(body, selections, ctx)?,
+        ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
+            freeze_expression_selections(a, selections, ctx)?;
+            freeze_expression_selections(b, selections, ctx)?;
+        }
+        ExprBody::If(a, b, c) => {
+            freeze_expression_selections(a, selections, ctx)?;
+            freeze_expression_selections(b, selections, ctx)?;
+            freeze_expression_selections(c, selections, ctx)?;
+        }
+        ExprBody::Match(value, arms) => {
+            freeze_expression_selections(value, selections, ctx)?;
+            for (_, body) in arms { freeze_expression_selections(body, selections, ctx)?; }
+        }
+        ExprBody::Con(_, args) | ExprBody::Array(args) | ExprBody::Tuple(args) => {
+            for arg in args { freeze_expression_selections(arg, selections, ctx)?; }
+        }
+        ExprBody::Record(fields) => {
+            for (_, value) in fields { freeze_expression_selections(value, selections, ctx)?; }
+        }
+        ExprBody::Block(items) => {
+            for item in items { freeze_item_selections(item, selections, ctx)?; }
+        }
+        ExprBody::Lit(_) | ExprBody::Builtin(_) | ExprBody::Var(_)
+        | ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => {}
+    }
+    Ok(())
+}
+
+fn freeze_item_selections(
+    item: &mut Item,
+    selections: &HashMap<OverloadSiteId, OverloadSelection>,
+    ctx: &mut UnifiedContext,
+) -> Result<(), Error> {
+    match &mut item.body {
+        ItemBody::Stmt(Stmt::Let(_, expr) | Stmt::LetRec(_, expr)) =>
+            freeze_expression_selections(expr, selections, ctx)?,
+        ItemBody::Expr(expr) =>
+            freeze_expression_selections(expr, selections, ctx)?,
+        // Declarations are finalized when their own schemes are inferred.
+        ItemBody::Decl(_) => {}
+    }
+    Ok(())
+}
+
 // The inference environment is keyed by Symbol, so two active ordinary
 // declarations sharing that symbol cannot safely be distinguished here.
 fn checked_provider<'a>(
@@ -198,6 +258,32 @@ fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol)
 }
 
 impl PhoxEngine {
+    pub(crate) fn freeze_overload_expression(&mut self, expr: &mut Expr) -> Result<(), Error> {
+        if let Some(state) = &self.indexed_overloads {
+            freeze_expression_selections(expr, &state.selections, &mut self.ctx)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn freeze_overload_items(&mut self, items: &mut [Item]) -> Result<(), Error> {
+        if let Some(state) = &self.indexed_overloads {
+            for item in items { freeze_item_selections(item, &state.selections, &mut self.ctx)?; }
+        }
+        Ok(())
+    }
+
+    /// Trial inference may solve nested expressions. Its site IDs and
+    /// selections must never enter the main inference run.
+    pub(crate) fn with_isolated_overload_selections<T>(
+        &mut self, f: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if self.indexed_overloads.is_none() { return f(self); }
+        let previous = self.indexed_overloads.replace(Default::default());
+        let result = f(self);
+        self.indexed_overloads = previous;
+        result
+    }
+
     /// Metadata errors recorded while compiling Starlets through the legacy
     /// path. They do not interrupt legacy compilation.
     pub fn indexed_starlet_registration_errors(&self) -> &[String] {
@@ -530,6 +616,140 @@ mod tests {
         (result, state)
     }
 
+    fn saved_selections<'a>(expr: &'a Expr, out: &mut Vec<&'a StoredOverloadSelection>) {
+        assert!(!matches!(expr.overload, Some(OverloadState::Pending(_))), "stored template retained a site");
+        if let Some(OverloadState::Selected(selection)) = &expr.overload { out.push(selection); }
+        match &expr.body {
+            ExprBody::Abs(_, body) | ExprBody::TupleAccess(body, _) | ExprBody::FieldAccess(body, _) =>
+                saved_selections(body, out),
+            ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
+                saved_selections(a, out);
+                saved_selections(b, out);
+            }
+            ExprBody::If(a, b, c) => {
+                saved_selections(a, out);
+                saved_selections(b, out);
+                saved_selections(c, out);
+            }
+            ExprBody::Match(value, arms) => {
+                saved_selections(value, out);
+                for (_, body) in arms { saved_selections(body, out); }
+            }
+            ExprBody::Con(_, args) | ExprBody::Array(args) | ExprBody::Tuple(args) => {
+                for arg in args { saved_selections(arg, out); }
+            }
+            ExprBody::Record(fields) => {
+                for (_, value) in fields { saved_selections(value, out); }
+            }
+            ExprBody::Block(items) => {
+                for item in items {
+                    match &item.body {
+                        ItemBody::Stmt(Stmt::Let(_, value) | Stmt::LetRec(_, value)) =>
+                            saved_selections(value, out),
+                        ItemBody::Expr(value) => saved_selections(value, out),
+                        ItemBody::Decl(_) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn indexed_templates_keep_independent_selections_across_submissions() {
+        let mut engine = PhoxEngine::new();
+        engine.run(r#"
+            *let base_e4d2 = \x. x;
+            trait BaseE4d2 a { base_member_e4d2 : a -> Int; };
+            impl BaseE4d2 a { base_member_e4d2 = \x. 10; };
+            trait UseE4d2 a { use_member_e4d2 : a -> Int; };
+            0
+        "#).unwrap();
+        let (result, state) = inspect_indexed(&mut engine, r#"
+            *let outer_e4d2 = \x. base_e4d2 x;
+            *let via_trait_e4d2 = \x. base_member_e4d2 x;
+            impl UseE4d2 Int {
+                use_member_e4d2 = {
+                    let ignored = base_e4d2 true;
+                    \x. base_member_e4d2 (base_e4d2 x)
+                };
+            };
+            0
+        "#);
+        result.unwrap();
+        // The impl's trial inference also solves the inner let. Its sites
+        // must not appear in the main inference table.
+        assert_eq!(state.next_site, 5);
+        assert_eq!(state.selections.len(), 5);
+        let root = Path::absolute(vec!["__main__"]);
+        let id = |engine: &PhoxEngine, ns, name| {
+            engine.declaration_index.ids_in_namespace(&root, ns, name).pop().unwrap()
+        };
+        let base = id(&engine, DeclarationNamespace::Starlet, "base_e4d2");
+        let member = id(&engine, DeclarationNamespace::TraitMember, "base_member_e4d2");
+        let outer = id(&engine, DeclarationNamespace::Starlet, "outer_e4d2");
+        let via = id(&engine, DeclarationNamespace::Starlet, "via_trait_e4d2");
+        let outer_scheme = engine.indexed_starlet_candidates.template(&outer).unwrap().scheme_ref().clone();
+        let mut selections = Vec::new();
+        saved_selections(&outer_scheme.target.expr, &mut selections);
+        assert_eq!(selections.len(), 1);
+        assert_eq!(selections[0].declaration, base);
+        assert!(selections[0].implementation.is_none());
+        let via_scheme = engine.indexed_starlet_candidates.template(&via).unwrap().scheme_ref();
+        selections.clear();
+        saved_selections(&via_scheme.target.expr, &mut selections);
+        assert_eq!(selections.len(), 1);
+        assert_eq!(selections[0].declaration, member);
+        assert!(selections[0].implementation.is_some());
+
+        let owner = Symbol::Unique(root.concat_str(&["UseE4d2"]));
+        let implementation = engine.impl_env.handles_by_name(&owner).pop().unwrap();
+        let mut selections = Vec::new();
+        for (_, expr, _) in &implementation.template().scheme_ref().target.members {
+            saved_selections(expr, &mut selections);
+        }
+        assert!(selections.iter().any(|s| s.declaration == base));
+        assert!(selections.iter().any(|s| s.declaration == member && s.implementation.is_some()));
+
+        // Instantiate the complete stored scheme twice. The substitution's
+        // domain stays in the selected template's scope, while its range is fresh.
+        let (_, _, first) = outer_scheme.instantiate_with_subst(&mut engine.ctx);
+        let (_, _, second) = outer_scheme.instantiate_with_subst(&mut engine.ctx);
+        engine.ctx.ty.unify(&first.ty, &Type::fun(Type::int(), Type::int())).unwrap();
+        engine.ctx.ty.unify(&second.ty, &Type::fun(Type::bool_(), Type::bool_())).unwrap();
+        let first = first.repr(&mut engine.ctx);
+        let second = second.repr(&mut engine.ctx);
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        saved_selections(&first.expr, &mut a);
+        saved_selections(&second.expr, &mut b);
+        assert_eq!(a[0].substitution.len(), b[0].substitution.len());
+        assert!(a[0].substitution.iter().zip(&b[0].substitution)
+            .any(|((ka, va), (kb, vb))| ka == kb && va != vb));
+        assert_eq!(outer_scheme.target.ty.repr(&mut engine.ctx),
+            outer_scheme.target.ty, "stored scheme was contaminated");
+
+        let (result, state) = inspect_indexed(&mut engine, r#"
+            *let later_e4d2 = \x. outer_e4d2 x;
+            (outer_e4d2 1, outer_e4d2 true)
+        "#);
+        result.unwrap();
+        let mut instances: Vec<_> = state.selections.values()
+            .filter(|s| s.declaration == outer)
+            .map(|s| s.resolved_substitution(&mut engine.ctx))
+            .collect();
+        assert_eq!(instances.len(), 3);
+        instances.retain(|s| !s.is_empty());
+        assert!(instances.len() >= 2);
+        assert!(instances.iter().any(|s| s.values().any(|t| *t == Type::int())));
+        assert!(instances.iter().any(|s| s.values().any(|t| *t == Type::bool_())));
+        let later = id(&engine, DeclarationNamespace::Starlet, "later_e4d2");
+        let later_scheme = engine.indexed_starlet_candidates.template(&later).unwrap().scheme_ref();
+        let mut selections = Vec::new();
+        saved_selections(&later_scheme.target.expr, &mut selections);
+        assert_eq!(selections[0].declaration, outer);
+    }
+
     #[test]
     fn indexed_solver_tracks_restricted_candidates_across_modules() {
         let mut engine = PhoxEngine::new();
@@ -588,8 +808,46 @@ mod tests {
         assert!(missing.is_err());
         assert!(state.selections.is_empty());
         let (generalized, state) = inspect_indexed(&mut engine, r"let e4c_f = \x. e4c_amb x; 0");
-        assert!(generalized.unwrap_err().to_string().contains("cannot generalize a deferred indexed overload"));
+        assert!(generalized.is_err());
         assert!(state.selections.is_empty());
+        let (recursive, _) = inspect_indexed(&mut engine, r"let rec e4c_f = \x. e4c_amb x; 0");
+        assert!(recursive.is_err());
+        let (starlet, _) = inspect_indexed(&mut engine, r"*let e4c_f = \x. e4c_amb x; 0");
+        assert!(starlet.is_err());
+    }
+
+    #[test]
+    fn ordinary_let_and_let_rec_propagate_overload_residuals() {
+        let mut engine = PhoxEngine::new();
+        engine.run(r#"
+            *let pick_e4d2 = \x. (x) : Int;
+            *let pick_e4d2 = \x. (x) : Bool;
+            0
+        "#).unwrap();
+        let root = Path::absolute(vec!["__main__"]);
+        let ids = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, "pick_e4d2");
+        assert_eq!(ids.len(), 2);
+        for binding in ["let", "let rec"] {
+            // The inner binding cannot select an overload. The annotation
+            // outside that binding constrains its result to Int.
+            let source = format!(r"(\x. {{ {binding} y = pick_e4d2 x; (y) : Int }}) 1");
+            let legacy = engine.run(&source).unwrap();
+            assert_eq!(legacy.0.to_string(), "1");
+            let (result, state) = inspect_indexed(&mut engine, &source);
+            result.unwrap();
+            assert_eq!(state.selections.len(), 1);
+            assert_eq!(state.selections.values().next().unwrap().declaration, ids[0]);
+
+            let unresolved = format!(r"\x. {{ {binding} y = pick_e4d2 x; y }}");
+            let legacy = engine.run(&unresolved).unwrap_err().to_string();
+            let (indexed, state) = inspect_indexed(&mut engine, &unresolved);
+            let indexed = indexed.unwrap_err().to_string();
+            for error in [&legacy, &indexed] {
+                assert!(error.contains("ambiguous variable") && error.contains("pick_e4d2"),
+                    "{binding}: {error}");
+            }
+            assert!(state.selections.is_empty());
+        }
     }
 
     #[test]

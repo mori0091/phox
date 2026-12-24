@@ -9,7 +9,7 @@ use crate::module::*;
 use super::*;
 
 fn filter_residual(
-    phox: &mut PhoxEngine,
+    ctx: &mut UnifiedContext,
     residual: Vec<Constraint>,
     scheme_vars: IndexSet<Var>,
 ) -> (Vec<Constraint>, Vec<Constraint>) {
@@ -19,11 +19,11 @@ fn filter_residual(
     for constraint in residual {
         match &constraint {
             Constraint::Ty(c) => {
-                let c = c.repr(&mut phox.ctx);
+                let c = c.repr(ctx);
                 match c {
                     TypeConstraint::TraitBound(ref head) => {
                         let fv = &mut IndexSet::new();
-                        head.free_vars(&mut phox.ctx, fv);
+                        head.free_vars(ctx, fv);
                         if fv.iter().all(|v| scheme_vars.contains(v)) {
                             requires.push(Constraint::Ty(c));
                         } else {
@@ -37,6 +37,18 @@ fn filter_residual(
     }
 
     (requires, errors)
+}
+
+// Call before attaching selections. Selection-only variables are quantified
+// later, but must not expand the set of admissible residual constraints.
+fn filter_template_residual<T: FreeVars>(
+    ctx: &mut UnifiedContext,
+    residual: Vec<Constraint>,
+    target: &T,
+) -> (Vec<Constraint>, Vec<Constraint>) {
+    let mut vars = IndexSet::new();
+    target.free_vars(ctx, &mut vars);
+    filter_residual(ctx, residual, vars)
 }
 
 // ===== Inference (Algorithm J core) =====
@@ -135,12 +147,15 @@ fn infer_decl_named_impl(
         let sch_tmpl = trait_sch_tmpls
             .get(&sym.to_string())
             .ok_or(Error::UnknownTraitMember(sym.pretty()))?;
-        let icx2 = &mut icx.duplicate();
-        let (ty, _cs) = infer_expr(phox, module, icx2, &mut expr.clone())?;
-        let mut dummy_ctx = phox.ctx.clone();
-        let sch = sch_tmpl.fresh_copy(&mut dummy_ctx);
-        let (_, ty_inst) = &sch.instantiate(&mut dummy_ctx);
-        dummy_ctx.ty.unify(&ty, ty_inst)?;
+        phox.with_isolated_overload_selections(|phox| {
+            let icx2 = &mut icx.duplicate();
+            let (ty, _cs) = infer_expr(phox, module, icx2, &mut expr.clone())?;
+            let mut dummy_ctx = phox.ctx.clone();
+            let sch = sch_tmpl.fresh_copy(&mut dummy_ctx);
+            let (_, ty_inst) = &sch.instantiate(&mut dummy_ctx);
+            dummy_ctx.ty.unify(&ty, ty_inst)?;
+            Ok(())
+        })?;
     }
 
     // infer type
@@ -169,14 +184,19 @@ fn infer_decl_named_impl(
 
     let residual = solve_with_residual(phox, css)?;
 
-    let typed = TypedImpl { head: named.head.clone(), members }.repr(&mut phox.ctx);
+    let mut typed = TypedImpl { head: named.head.clone(), members }.repr(&mut phox.ctx);
 
-    let mut scheme_vars = IndexSet::new();
-    typed.free_vars(&mut phox.ctx, &mut scheme_vars);
-
-    let (requires, errors) = filter_residual(phox, residual, scheme_vars.clone());
+    // Preserve the residual admissibility rule from before selections were
+    // stored. Selection-only variables need quantification, but cannot make
+    // an otherwise invalid residual bound admissible.
+    let (requires, errors) = filter_template_residual(&mut phox.ctx, residual, &typed);
 
     solve_error(phox, errors)?;
+    for (_, expr, _) in &mut typed.members {
+        phox.freeze_overload_expression(expr)?;
+    }
+    let mut scheme_vars = IndexSet::new();
+    typed.free_vars(&mut phox.ctx, &mut scheme_vars);
 
     let scheme = Scheme::new(
         scheme_vars.into_iter().collect(),
@@ -208,14 +228,14 @@ fn infer_decl_named_starlet(
     // ★ need to solve here. (since `generalize` requires)
     let residual = solve_with_residual(phox, css)?;
 
-    let typed = TypedStarlet { name, expr, ty }.repr(&mut phox.ctx);
+    let mut typed = TypedStarlet { name, expr, ty }.repr(&mut phox.ctx);
 
-    let mut scheme_vars = IndexSet::new();
-    typed.free_vars(&mut phox.ctx, &mut scheme_vars);
-
-    let (requires, errors) = filter_residual(phox, residual, scheme_vars.clone());
+    let (requires, errors) = filter_template_residual(&mut phox.ctx, residual, &typed);
 
     solve_error(phox, errors)?;
+    phox.freeze_overload_expression(&mut typed.expr)?;
+    let mut scheme_vars = IndexSet::new();
+    typed.free_vars(&mut phox.ctx, &mut scheme_vars);
 
     let scheme = Scheme::new(
         scheme_vars.into_iter().collect(),
@@ -255,17 +275,6 @@ pub fn infer_stmt(
 
             // ★ need to solve here. (since `generalize` requires)
             let pending = solve_with_residual(phox, css)?;
-
-            // Ordinary schemes currently generalize types only. A deferred
-            // indexed overload cannot be copied into each instantiation until
-            // application sites have an instantiation-aware identity (E4d).
-            if !bindings.is_empty() && pending.iter().any(|c| matches!(
-                c, Constraint::Ty(TypeConstraint::ResolvedOverloaded(..))
-            )) {
-                return Err(Error::Message(
-                    "cannot generalize a deferred indexed overload before E4d".into()
-                ));
-            }
 
             for (sym, t) in bindings {
                 let t = t.repr(&mut phox.ctx);
@@ -316,7 +325,7 @@ pub fn infer_expr(
             let site = phox.allocate_overload_site()?;
             let ty = Type::Var(phox.ctx.ty.fresh_var_id());
             let constraint = phox.indexed_overload_constraint(site, symbol, &ty, declarations)?;
-            expr.overload_site = Some(site);
+            expr.overload = Some(OverloadState::Pending(site));
             (ty, vec![constraint])
         }
         ExprBody::Var(symbol) => {
@@ -718,5 +727,43 @@ fn is_tycon(mut t: &Type) -> Option<Symbol> {
     match t {
         Type::Con(con) => Some(con.clone()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod residual_tests {
+    use super::*;
+    use crate::module::Path;
+
+    #[test]
+    fn selection_only_variables_do_not_make_residuals_admissible() {
+        let mut ctx = UnifiedContext::new();
+        let hidden = ctx.ty.fresh_var_id();
+        let key = Var::Ty(ctx.ty.fresh_var_id());
+        let mut target = TypedStarlet {
+            name: Symbol::local("test"),
+            expr: Expr::int(1),
+            ty: Type::int(),
+        };
+        let bound = Constraint::trait_bound(&TraitHead {
+            name: Symbol::local("Bound"),
+            params: vec![Type::Var(hidden)],
+        });
+        let (requires, errors) = filter_template_residual(&mut ctx, vec![bound.clone()], &target);
+        assert!(requires.is_empty());
+        assert_eq!(errors, vec![bound.clone()]);
+
+        target.expr.overload = Some(OverloadState::Selected(StoredOverloadSelection {
+            declaration: DeclarationId { module: Path::absolute(vec!["test"]), occurrence: 0 },
+            implementation: None,
+            substitution: vec![(key, Type::Var(hidden))],
+        }));
+        let mut quantified = IndexSet::new();
+        target.free_vars(&mut ctx, &mut quantified);
+        assert!(quantified.contains(&Var::Ty(hidden)));
+        // This is why residual filtering must precede selection attachment.
+        let (requires, errors) = filter_residual(&mut ctx, vec![bound.clone()], quantified);
+        assert_eq!(requires, vec![bound]);
+        assert!(errors.is_empty());
     }
 }

@@ -301,6 +301,7 @@ impl PhoxEngine {
         // -------------------------------------------------------------------
         // === solve ===
         self.solve_items(module, items)?;
+        self.freeze_overload_items(items)?;
 
         #[cfg(test)]
         if self.indexed_overloads.as_ref().is_some_and(|state| state.inspect_only()) {

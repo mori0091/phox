@@ -15,9 +15,101 @@ pub struct OverloadSelection {
     pub substitution: Subst,
 }
 
+/// Selection saved in a typed expression. Keys belong to the selected
+/// template; only the values participate in outer type substitutions.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StoredOverloadSelection {
+    pub declaration: DeclarationId,
+    pub implementation: Option<ImplHandle>,
+    pub substitution: Vec<(Var, Type)>,
+}
+
+impl StoredOverloadSelection {
+    pub fn substitution(&self) -> Subst {
+        self.substitution.iter().cloned().collect()
+    }
+}
+
+impl FreeVars for StoredOverloadSelection {
+    fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
+        for (_, ty) in &self.substitution { ty.free_vars(ctx, acc); }
+    }
+}
+
+impl Repr for StoredOverloadSelection {
+    fn repr(&self, ctx: &mut UnifiedContext) -> Self {
+        let mut result = self.clone();
+        for (_, ty) in &mut result.substitution { *ty = ty.repr(ctx); }
+        result
+    }
+}
+
+impl ApplySubst for StoredOverloadSelection {
+    fn apply_subst(&self, subst: &Subst) -> Self {
+        let mut result = self.clone();
+        for (_, ty) in &mut result.substitution { *ty = ty.apply_subst(subst); }
+        result
+    }
+}
+
+impl RenameForPretty for StoredOverloadSelection {
+    fn rename_var(&self, map: &mut VarNameMap) -> Self {
+        let mut result = self.clone();
+        for (_, ty) in &mut result.substitution { *ty = ty.rename_var(map); }
+        result
+    }
+}
+
 impl OverloadSelection {
     pub fn resolved_substitution(&self, ctx: &mut UnifiedContext) -> Subst {
         self.substitution.iter().map(|(var, ty)| (*var, ty.repr(ctx))).collect()
+    }
+
+    pub fn store(&self, ctx: &mut UnifiedContext) -> StoredOverloadSelection {
+        let mut substitution: Vec<_> = self.resolved_substitution(ctx).into_iter().collect();
+        substitution.sort_by_key(|(var, _)| *var);
+        StoredOverloadSelection {
+            declaration: self.declaration.clone(),
+            implementation: self.implementation.clone(),
+            substitution,
+        }
+    }
+}
+
+#[cfg(test)]
+mod stored_selection_tests {
+    use super::*;
+    use crate::module::Path;
+
+    #[test]
+    fn selection_substitution_keeps_template_keys_and_freshens_only_outer_variables() {
+        let mut ctx = UnifiedContext::new();
+        let key = Var::Ty(ctx.ty.fresh_var_id());
+        let quantified = ctx.ty.fresh_var_id();
+        let shared = ctx.ty.fresh_var_id();
+        let selection = StoredOverloadSelection {
+            declaration: DeclarationId { module: Path::absolute(vec!["test"]), occurrence: 0 },
+            implementation: None,
+            substitution: vec![(key, Type::Tuple(vec![Type::Var(quantified), Type::Var(shared)]))],
+        };
+        let scheme = Scheme::poly(vec![Var::Ty(quantified)], selection.clone());
+        let mut free = IndexSet::new();
+        scheme.target.free_vars(&mut ctx, &mut free);
+        assert!(free.contains(&Var::Ty(quantified)));
+        assert!(free.contains(&Var::Ty(shared)));
+        assert!(!free.contains(&key));
+
+        let (_, first) = scheme.instantiate(&mut ctx);
+        let (_, second) = scheme.instantiate(&mut ctx);
+        assert_eq!(first.substitution[0].0, key);
+        assert_eq!(second.substitution[0].0, key);
+        let Type::Tuple(second_types) = &second.substitution[0].1 else { unreachable!() };
+        let second_var = second_types[0].clone();
+        ctx.ty.unify(&first.substitution[0].1, &Type::Tuple(vec![Type::int(), Type::bool_()])).unwrap();
+        assert_eq!(first.repr(&mut ctx).substitution[0].1, Type::Tuple(vec![Type::int(), Type::bool_()]));
+        assert_eq!(second.repr(&mut ctx).substitution[0].1, Type::Tuple(vec![second_var, Type::bool_()]));
+        assert_eq!(Type::Var(quantified).repr(&mut ctx), Type::Var(quantified));
+        assert_eq!(scheme.target, selection);
     }
 }
 
@@ -216,7 +308,7 @@ impl Solver for TypeConstraint {
                         body: ExprBody::Var(sym),
                         ty: Some(ty),
                         ty_annotated: None,
-                        overload_site: None,
+                        overload: None,
                     })
                 }
             },
@@ -306,7 +398,7 @@ fn solve_overloaded(
             body: ExprBody::Var(sym.clone()),
             ty: Some(ty.clone()),
             ty_annotated: None,
-            overload_site: None,
+            overload: None,
         }));
     }
     if matches.len() > 1 {
@@ -361,7 +453,7 @@ fn solve_resolved_overloaded(
             body: ExprBody::Var(sym),
             ty: Some(repr_ty),
             ty_annotated: None,
-            overload_site: Some(site),
+            overload: Some(OverloadState::Pending(site)),
         }));
     }
     if matches.len() > 1 {

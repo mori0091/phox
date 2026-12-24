@@ -489,9 +489,7 @@ unification. A selection may still have residual constraints. Repeated
 observations of a site check the declaration and handle and reconcile the
 substitutions by unification.
 
-E4d-2 still needs to preserve selections with stored templates and distinguish
-independent instantiations. The application guard and ordinary let
-generalization restriction remain in place. The existing application and cache
+The application guard remains in place. The existing application and cache
 paths have not been connected to these selections.
 Constructor schemes remain registered in source order. Existing inference does
 not perform kind checking, and this does not add it. The temporary kind map
@@ -553,6 +551,30 @@ semantics open.
 Current state is updated before compilation succeeds. Failed-input rollback
 and synchronization with the legacy environments remain deferred. No changes
 to REPL redefinition, index storage, or runtime globals are made in E1e.
+
+### E4d-2 — selection lifetime
+
+Indexed inference consumes each resolved SiteId when freezing selections into
+typed expressions. Pending and selected states are mutually exclusive. The stored selection holds the declaration, optional impl
+handle and template-variable substitution. Only substitution values are
+visited by type substitution, representation and free-variable collection.
+For `*let` and `impl`, residual admissibility is checked on the typed target
+before selections are attached, preserving the previous variable set for
+`filter_residual()`. Selections are then attached once, before final
+quantification. Selection-only variables are quantified without making new
+residual bounds admissible. Trial impl inference uses an isolated selection table.
+
+Ordinary `let` and `let rec` retain the existing residual propagation rules.
+Only `*let` and `impl` retain requires under `filter_residual()`. No overload
+generalization is introduced. The E4d application guard remains in place.
+
+E4d-3 must apply stored selections recursively using their substituted types
+and impl handles. Trait records and cache identity remain for E4d-4 and
+E4d-5 respectively.
+
+E4e should review the repeated AST walks in the indexed bridge and consider
+sharing existing traversal code as the supported syntax grows. No general
+visitor is introduced in E4d-2.
 
 ## Verification
 
