@@ -88,6 +88,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
         body: ExprBody::Var(member.clone()),
         ty: Some(bool_type.clone()),
         ty_annotated: None,
+        overload_site: None,
     };
     apply_trait_impls_expr(&mut engine, &module, &mut legacy).unwrap();
     assert_eq!(integer_body(&legacy), integer_body(&applied.expression));
@@ -198,6 +199,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
         body: ExprBody::Var(symbol),
         ty: Some(types[1].clone()),
         ty_annotated: None,
+        overload_site: None,
     };
     apply_trait_impls_expr(&mut engine, &module, &mut legacy_starlet).unwrap();
     assert_eq!(integer_body(&legacy_starlet), 61);

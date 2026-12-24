@@ -430,6 +430,46 @@ The E4b follow-up checks local forward type references and previous REPL kinds.
 For types declared in the current input, the bridge records the kind derived
 from the parameter count by declaration ID before executing modules. This
 prevents a forward reference from transferring an older symbol-keyed kind.
+
+### E4c (in progress)
+
+Indexed overload references now create resolved constraints from the exact
+candidate IDs. The existing residual solver reports selections to a per-run
+collector; expression sites retain their IDs through representation and
+substitution. Legacy submissions also associate Starlet templates with source
+occurrences at registration, so indexed submissions can use previously loaded
+Starlets without matching names or types afterward.
+
+Application is still gated when indexed overload sites occur: E4d must consume
+the selected results, preserve the implementation context and handle site
+identity across polymorphic instantiation and AST copies. Deferred overloads
+cannot yet cross ordinary let generalization; this is reported explicitly.
+Trait records remain gated. The normal compilation path remains available.
+
+Legacy Starlet metadata failures are recorded without affecting legacy
+compilation. A boot audit checks every active indexed Starlet against the
+legacy template environment, including occurrence associations on later
+submissions. Indexed compilation still reports missing templates on use.
+The application guard checks sites allocated within each compilation call.
+A child with no overloads can finish even when its parent has an earlier site.
+
+The E4c inspection tests run the actual indexed resolution, inference and
+solver without lowering or evaluation. They inspect the schemes passed to the
+solver and the selected declaration IDs, including qualified references and
+child modules. They also cover ambiguity, no match, deferred let
+generalization and restoration of the opt-in state after failure.
+
+### E4d handoff
+
+- A trait member declaration ID and the selected impl are separate identities.
+  Retain the solver's selected impl and the types needed for specialization
+  and use them during application.
+- Avoid searching or selecting candidates again by name or type.
+- Preserve site IDs through type normalization and substitution. Give
+  independent polymorphic instantiations distinct selection identities.
+- Carry deferred overload constraints through generalization and instantiation
+  before removing the current explicit rejection.
+- Include selected declaration and impl identity in SpecializedCache keys.
 Constructor schemes remain registered in source order. Existing inference does
 not perform kind checking, and this does not add it. The temporary kind map
 is restored after the opt-in run, including on error.

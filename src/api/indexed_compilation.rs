@@ -2,6 +2,30 @@
 use super::*;
 use crate::reference_resolution::TypeResolver;
 
+/// Selections belong to one opt-in compilation, including its child modules.
+#[derive(Default)]
+pub(super) struct IndexedOverloads {
+    next_site: u64,
+    selections: HashMap<OverloadSiteId, DeclarationId>,
+    #[cfg(test)]
+    inspection: Option<Vec<(OverloadSiteId, Vec<DeclarationId>)>>,
+}
+
+impl IndexedOverloads {
+    pub(super) fn next_site(&self) -> u64 {
+        self.next_site
+    }
+
+    pub(super) fn has_sites_since(&self, first: u64) -> bool {
+        self.next_site != first
+    }
+
+    #[cfg(test)]
+    pub(super) fn inspect_only(&self) -> bool {
+        self.inspection.is_some()
+    }
+}
+
 fn unsupported(detail: &str) -> Error {
     Error::Message(format!("indexed resolution does not yet support {detail}"))
 }
@@ -48,6 +72,7 @@ fn expression(expr: &Expr) -> Result<(), Error> {
     }
     match &expr.body {
         ExprBody::Lit(_) | ExprBody::Builtin(_) => Ok(()),
+        ExprBody::Var(Symbol::WithCandidates { .. }) => Ok(()),
         ExprBody::Var(symbol) => reference(symbol),
         ExprBody::Con(symbol, args) => {
             reference(symbol)?;
@@ -173,6 +198,85 @@ fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol)
 }
 
 impl PhoxEngine {
+    /// Metadata errors recorded while compiling Starlets through the legacy
+    /// path. They do not interrupt legacy compilation.
+    pub fn indexed_starlet_registration_errors(&self) -> &[String] {
+        self.indexed_starlet_candidates.registration_errors()
+    }
+
+    pub(crate) fn indexed_overloads_active(&self) -> bool {
+        self.indexed_overloads.is_some()
+    }
+
+    pub(crate) fn allocate_overload_site(&mut self) -> Result<OverloadSiteId, Error> {
+        let state = self.indexed_overloads.as_mut()
+            .ok_or_else(|| Error::Message("indexed overload outside indexed compilation".into()))?;
+        let site = OverloadSiteId(state.next_site);
+        state.next_site = state.next_site.checked_add(1)
+            .ok_or_else(|| Error::Message("overload site limit reached".into()))?;
+        Ok(site)
+    }
+
+    pub(crate) fn indexed_overload_constraint(
+        &mut self, site: OverloadSiteId, symbol: &Symbol, ty: &Type, ids: &[DeclarationId],
+    ) -> Result<Constraint, Error> {
+        let candidates = self.overload_candidates(ids, &self.indexed_starlet_candidates)
+            .map_err(|e| Error::Message(format!("indexed overload: {e:?}")))?;
+        let constraint = OverloadCandidate::resolved_constraint(self, site, symbol, ty, &candidates)
+            .map_err(|e| Error::Message(format!("indexed overload: {e:?}")))?;
+        #[cfg(test)]
+        if let Some(inspection) = self.indexed_overloads.as_mut().and_then(|s| s.inspection.as_mut()) {
+            let Constraint::Ty(TypeConstraint::ResolvedOverloaded(_, _, _, schemes, _)) = &constraint else {
+                unreachable!()
+            };
+            inspection.push((site, schemes.iter().map(|(id, _)| id.clone()).collect()));
+        }
+        Ok(constraint)
+    }
+
+    pub(crate) fn record_overload_selections(&mut self, selections: Vec<OverloadSelection>) -> Result<(), Error> {
+        let state = self.indexed_overloads.as_mut()
+            .ok_or_else(|| Error::Message("indexed overload outside indexed compilation".into()))?;
+        for selection in selections {
+            if let Some(previous) = state.selections.get(&selection.site) {
+                if previous != &selection.declaration {
+                    return Err(Error::Message(format!("inconsistent overload selection at {:?}", selection.site)));
+                }
+            } else {
+                state.selections.insert(selection.site, selection.declaration);
+            }
+        }
+        Ok(())
+    }
+
+    // Indexing appends occurrences in source order. Match them before either
+    // resolver rewrites the source, including multiple same-name Starlets.
+    pub(super) fn source_starlet_ids(&self, module: &RefModule, items: &[Item]) -> Result<Vec<Option<DeclarationId>>, Error> {
+        let path = module.borrow().path();
+        let mut result = vec![None; items.len()];
+        let mut counts = HashMap::<String, usize>::new();
+        for (position, item) in items.iter().enumerate().rev() {
+            if let ItemBody::Decl(Decl::RawStarlet(raw)) = &item.body {
+                let offset = counts.entry(raw.name.clone()).or_default();
+                let ids = self.declaration_index.ids_in_namespace(&path, DeclarationNamespace::Starlet, &raw.name);
+                result[position] = Some(ids.iter().rev().nth(*offset).cloned()
+                    .ok_or_else(|| Error::Message(format!("missing indexed Starlet: {}", raw.name)))?);
+                *offset += 1;
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) fn record_starlet_template(&mut self, id: &DeclarationId, item: &Item) -> Result<(), Error> {
+        let ItemBody::Decl(Decl::SchStarlet(scheme)) = &item.body else {
+            return Err(Error::Message("missing inferred Starlet".into()));
+        };
+        let mut candidates = std::mem::take(&mut self.indexed_starlet_candidates);
+        let result = candidates.register(self, id, SchemeTemplate::new(scheme.clone()));
+        self.indexed_starlet_candidates = candidates;
+        result.map_err(|e| Error::Message(format!("indexed Starlet: {e:?}")))
+    }
+
     pub(super) fn infer_indexed_items(
         &mut self,
         module: &RefModule,
@@ -197,18 +301,7 @@ impl PhoxEngine {
         }
         // Starlet names may be overloaded. Match each source occurrence to
         // the corresponding newly indexed occurrence before inference.
-        let mut starlet_ids = vec![None; items.len()];
-        let mut starlet_counts = std::collections::HashMap::<String, usize>::new();
-        for (position, item) in items.iter().enumerate().rev() {
-            if let ItemBody::Decl(Decl::RawStarlet(raw)) = &item.body {
-                let offset = starlet_counts.entry(raw.name.clone()).or_default();
-                let ids = self.declaration_index.ids_in_namespace(
-                    &path, DeclarationNamespace::Starlet, &raw.name);
-                starlet_ids[position] = Some(ids.iter().rev().nth(*offset).cloned()
-                    .ok_or_else(|| Error::Message(format!("missing indexed Starlet: {}", raw.name)))?);
-                *offset += 1;
-            }
-        }
+        let starlet_ids = self.source_starlet_ids(module, items)?;
         let mut last = None;
         for ((item, binding_ids), starlet_id) in items.iter_mut().zip(bindings).zip(starlet_ids) {
             // Module and import setup must retain the existing execution order.
@@ -345,13 +438,7 @@ impl PhoxEngine {
             let ty = self.infer_item(module, &mut resolved)
                 .map_err(|e| Error::Message(format!("infer error: {e}")))?;
             if let Some(id) = starlet_id {
-                let ItemBody::Decl(Decl::SchStarlet(scheme)) = &resolved.body else {
-                    return Err(Error::Message("missing inferred Starlet".into()));
-                };
-                let mut candidates = std::mem::take(&mut self.indexed_starlet_candidates);
-                let result = candidates.register(self, &id, SchemeTemplate::new(scheme.clone()));
-                self.indexed_starlet_candidates = candidates;
-                result.map_err(|e| Error::Message(format!("indexed Starlet: {e:?}")))?;
+                self.record_starlet_template(&id, &resolved)?;
             }
             register_item(self, module, &mut resolved)?;
             for id in binding_ids { pending.remove(&id); }
@@ -366,6 +453,163 @@ impl PhoxEngine {
 mod tests {
     use super::*;
     use crate::reference_resolution::ResolutionError;
+
+    fn assert_starlet_registry(engine: &PhoxEngine) {
+        assert!(engine.indexed_starlet_candidates.registration_errors().is_empty(),
+            "{:?}", engine.indexed_starlet_candidates.registration_errors());
+        let mut registered = Vec::new();
+        for path in engine.roots.module_paths() {
+            for (occurrence, declaration) in engine.declaration_index.declarations_in(&path).iter().enumerate() {
+                if declaration.namespace != DeclarationNamespace::Starlet {
+                    continue;
+                }
+                let id = DeclarationId { module: path.clone(), occurrence };
+                if !engine.declaration_index.ids_in_namespace(&path, declaration.namespace, &declaration.name).contains(&id) {
+                    continue;
+                }
+                let template = engine.indexed_starlet_candidates.template(&id)
+                    .unwrap_or_else(|| panic!("missing template for {id:?}"));
+                assert_eq!(template.scheme_ref().target.name, declaration.symbol);
+                assert!(engine.starlet_env.get_by_name(&declaration.symbol).contains(template),
+                    "template not in legacy environment: {id:?}");
+                assert!(!registered.contains(template), "reused template for {id:?}");
+                registered.push(template.clone());
+            }
+        }
+        for template in engine.starlet_env.iter() {
+            assert!(registered.contains(template), "unindexed legacy template: {:?}", template.scheme_ref().target.name);
+        }
+    }
+
+    #[test]
+    fn legacy_starlets_are_indexed_at_boot_and_on_later_submissions() {
+        let mut engine = PhoxEngine::new();
+        assert_starlet_registry(&engine);
+        engine.run(r"*let legacy_choice_e4c = \x. (x) : Int; *let legacy_choice_e4c = \x. (x) : Bool; 0").unwrap();
+        let root = Path::absolute(vec!["__main__"]);
+        let first = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, "legacy_choice_e4c");
+        assert_eq!(first.len(), 2);
+        let template = |engine: &PhoxEngine, id: &DeclarationId| {
+            engine.indexed_starlet_candidates.template(id).unwrap().scheme_ref().target.ty.clone()
+        };
+        assert_eq!(template(&engine, &first[0]), Type::fun(Type::int(), Type::int()));
+        assert_eq!(template(&engine, &first[1]), Type::fun(Type::bool_(), Type::bool_()));
+        engine.run(r"*let legacy_choice_e4c = \x. (x) : (); 0").unwrap();
+        let all = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, "legacy_choice_e4c");
+        assert_eq!(&all[..2], first.as_slice());
+        assert_eq!(template(&engine, &all[2]), Type::fun(Type::unit(), Type::unit()));
+        assert_starlet_registry(&engine);
+    }
+
+    // Run the real indexed resolver, inference and solver. Skip application
+    // and VM execution while inspecting the solver's inputs and selections.
+    fn inspect_indexed(engine: &mut PhoxEngine, src: &str) -> (Result<(), Error>, IndexedOverloads) {
+        let previous = engine.indexed_resolution;
+        let old = engine.indexed_overloads.replace(IndexedOverloads {
+            inspection: Some(Vec::new()),
+            ..Default::default()
+        });
+        engine.indexed_resolution = true;
+        let result = engine.run(src).map(|_| ());
+        let state = engine.indexed_overloads.take().unwrap();
+        engine.indexed_overloads = old;
+        engine.indexed_resolution = previous;
+        (result, state)
+    }
+
+    #[test]
+    fn indexed_solver_tracks_restricted_candidates_across_modules() {
+        let mut engine = PhoxEngine::new();
+        engine.run(r#"
+            trait E4cInt a { e4c_member : a -> Int; };
+            trait E4cBool a { e4c_member : a -> Int; };
+            impl E4cInt Int { e4c_member = \x. 11; };
+            impl E4cBool Bool { e4c_member = \x. 22; };
+            *let e4c_choice = \x. (x) : Int;
+            *let e4c_choice = \x. (x) : Bool;
+            mod limited_e4c {
+                trait E4cOther a { e4c_member : a -> Int; };
+                impl E4cOther Bool { e4c_member = \x. 33; };
+                *let e4c_choice = \x. (x) : ();
+            };
+            0
+        "#).unwrap();
+        let root = Path::absolute(vec!["__main__"]);
+        let members = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::TraitMember, "e4c_member");
+        let choices = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, "e4c_choice");
+        let limited = root.concat_str(&["limited_e4c"]);
+        let limited_member = engine.declaration_index.ids_in_namespace(&limited, DeclarationNamespace::TraitMember, "e4c_member");
+        let limited_choice = engine.declaration_index.ids_in_namespace(&limited, DeclarationNamespace::Starlet, "e4c_choice");
+        let (result, state) = inspect_indexed(&mut engine, r#"
+            let a_e4c = e4c_choice 1;
+            mod child_e4c { let b = ::__main__::e4c_choice true; };
+            (e4c_member 1, e4c_member true, a_e4c,
+             ::__main__::limited_e4c::e4c_member true,
+             ::__main__::limited_e4c::e4c_choice ())
+        "#);
+        result.unwrap();
+        let observed = state.inspection.as_ref().unwrap();
+        assert_eq!(observed.len(), 6);
+        assert_eq!(state.selections.len(), 6);
+        assert!(observed.iter().any(|(site, ids)| ids == &choices && state.selections.get(site) == Some(&choices[0])));
+        assert!(observed.iter().any(|(site, ids)| ids == &choices && state.selections.get(site) == Some(&choices[1])));
+        assert!(observed.iter().any(|(site, ids)| ids == &members && state.selections.get(site) == Some(&members[0])));
+        assert!(observed.iter().any(|(site, ids)| ids == &members && state.selections.get(site) == Some(&members[1])));
+        for expected in [&limited_member, &limited_choice] {
+            assert_eq!(expected.len(), 1);
+            assert!(observed.iter().any(|(site, ids)| ids == expected && state.selections.get(site) == expected.first()));
+        }
+        let sites: std::collections::HashSet<_> = observed.iter().map(|(site, _)| *site).collect();
+        assert_eq!(sites.len(), observed.len());
+    }
+
+    #[test]
+    fn indexed_solver_reports_ambiguity_mismatch_and_generalization() {
+        let mut engine = PhoxEngine::new();
+        engine.run(r"*let e4c_amb = \x. x; *let e4c_amb = \x. (x) : Int; *let e4c_only_int = \x. (x) : Int; 0").unwrap();
+        let (ambiguous, state) = inspect_indexed(&mut engine, "e4c_amb 1");
+        assert!(ambiguous.is_err());
+        assert!(state.selections.is_empty());
+        let (missing, state) = inspect_indexed(&mut engine, "e4c_only_int true");
+        assert!(missing.is_err());
+        assert!(state.selections.is_empty());
+        let (generalized, state) = inspect_indexed(&mut engine, r"let e4c_f = \x. e4c_amb x; 0");
+        assert!(generalized.unwrap_err().to_string().contains("cannot generalize a deferred indexed overload"));
+        assert!(state.selections.is_empty());
+    }
+
+    #[test]
+    fn indexed_failure_restores_mode_and_legacy_compilation() {
+        let mut engine = PhoxEngine::new();
+        engine.run(r"*let e4c_only = \x. (x) : Int; 0").unwrap();
+        assert!(engine.run_with_indexed_resolution("type E4cTemporary = E4cTemporary; e4c_only true").is_err());
+        assert!(!engine.indexed_resolution);
+        assert!(engine.indexed_overloads.is_none());
+        assert!(engine.indexed_type_kinds.is_empty());
+        assert_eq!(engine.run("e4c_only 7").unwrap().0.to_string(), "7");
+
+        // A parent site must not stop a child with no overloads.
+        let error = engine.run_with_indexed_resolution(
+            "e4c_only 7; mod plain_e4c { let x = 1; }; 0"
+        ).unwrap_err();
+        assert!(error.to_string().contains("requires E4d"), "{error}");
+        let child = Path::absolute(vec!["__main__", "plain_e4c"]);
+        let ids = engine.declaration_index.ids_in_namespace(&child, DeclarationNamespace::Value, "x");
+        assert_eq!(ids.len(), 1);
+        assert!(engine.provider_type_info(&ids[0]).is_ok());
+        // The child must have passed application and lowering and installed
+        // its global before the parent's E4d guard stopped compilation.
+        assert_eq!(engine.run("plain_e4c::x").unwrap().0.to_string(), "1");
+
+        // A child with its own site must stop before legacy application.
+        let error = engine.run_with_indexed_resolution(
+            "mod overloaded_e4c { let x = ::__main__::e4c_only 7; }; 0"
+        ).unwrap_err();
+        assert!(error.to_string().contains("requires E4d"), "{error}");
+        assert!(!engine.indexed_resolution);
+        assert!(engine.indexed_overloads.is_none());
+        assert_eq!(engine.run("e4c_only 8").unwrap().0.to_string(), "8");
+    }
 
     #[test]
     fn starlet_templates_follow_declaration_occurrences_across_submissions() {

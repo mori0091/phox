@@ -23,7 +23,13 @@ pub fn solve_with_residual(
     phox: &mut PhoxEngine,
     constraints: Vec<Constraint>,
 ) -> Result<Vec<Constraint>, Error> {
-    Ok(solve_constraints(phox, constraints, false)?.0)
+    if phox.indexed_overloads_active() {
+        let (pending, selections) = solve_constraints(phox, constraints, true)?;
+        phox.record_overload_selections(selections)?;
+        Ok(pending)
+    } else {
+        Ok(solve_constraints(phox, constraints, false)?.0)
+    }
 }
 
 /// Solve as usual while reporting the identities selected for resolved
@@ -200,6 +206,7 @@ impl Solver for TypeConstraint {
                         body: ExprBody::Var(sym),
                         ty: Some(ty),
                         ty_annotated: None,
+                        overload_site: None,
                     })
                 }
             },
@@ -289,6 +296,7 @@ fn solve_overloaded(
             body: ExprBody::Var(sym.clone()),
             ty: Some(ty.clone()),
             ty_annotated: None,
+            overload_site: None,
         }));
     }
     if matches.len() > 1 {
@@ -343,6 +351,7 @@ fn solve_resolved_overloaded(
             body: ExprBody::Var(sym),
             ty: Some(repr_ty),
             ty_annotated: None,
+            overload_site: Some(site),
         }));
     }
     if matches.len() > 1 {

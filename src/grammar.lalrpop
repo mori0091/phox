@@ -536,7 +536,7 @@ ExprApp: Expr = {
 
 // 原子的な式
 Atom: Expr = {
-    <l:@L> <e:Atom0> <annot:(":" <TypeAnnotation>)?> <r:@R> => Expr { span: (l, r), body: e.body, ty: None, ty_annotated: annot, },
+    <l:@L> <e:Atom0> <annot:(":" <TypeAnnotation>)?> <r:@R> => Expr { span: (l, r), body: e.body, ty: None, ty_annotated: annot, overload_site: None },
 };
 
 TypeAnnotation: TypeAnnotation = {

@@ -83,6 +83,7 @@ pub struct PhoxEngine {
     import_index: ImportIndex,
     indexed_resolution: bool,
     indexed_starlet_candidates: StarletCandidates,
+    indexed_overloads: Option<indexed_compilation::IndexedOverloads>,
     indexed_type_kinds: HashMap<DeclarationId, Kind>,
 }
 
@@ -103,6 +104,7 @@ impl PhoxEngine {
             import_index: ImportIndex::default(),
             indexed_resolution: false,
             indexed_starlet_candidates: StarletCandidates::default(),
+            indexed_overloads: None,
             indexed_type_kinds: HashMap::new(),
         };
 
@@ -227,13 +229,28 @@ impl PhoxEngine {
         if self.indexed_resolution {
             return self.infer_indexed_items(module, items);
         }
+        // Capture occurrence identity before the legacy resolver changes the AST.
+        // This metadata is only used by subsequent indexed submissions.
+        let starlet_ids = match self.source_starlet_ids(module, items) {
+            Ok(ids) => Some(ids),
+            Err(error) => {
+                self.indexed_starlet_candidates.note_registration_error(error.to_string());
+                None
+            }
+        };
         let mut last = None;
-        for item in items {
+        for (position, item) in items.iter_mut().enumerate() {
             self.resolve_item(module, item)?;
 
             let ty = self
                 .infer_item(module, item)
                 .map_err(|e| Error::Message(format!("infer error: {e}")))?;
+            if let Some(id) = starlet_ids.as_ref().and_then(|ids| ids[position].as_ref()) {
+                // Legacy compilation does not depend on indexed metadata.
+                if let Err(error) = self.record_starlet_template(id, item) {
+                    self.indexed_starlet_candidates.note_registration_error(error.to_string());
+                }
+            }
             last = Some(ty);
 
             register_item(self, module, item)?;
@@ -257,6 +274,7 @@ impl PhoxEngine {
 
     /// Resolve and infer type scheme for each items.
     pub fn compile_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<TypeScheme, Error> {
+        let first_site = self.indexed_overloads.as_ref().map(|state| state.next_site());
         #[cfg(feature = "debug-log")]
         {
             let mod_path = module.borrow().path();
@@ -283,6 +301,15 @@ impl PhoxEngine {
         // -------------------------------------------------------------------
         // === solve ===
         self.solve_items(module, items)?;
+
+        #[cfg(test)]
+        if self.indexed_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
+            let icx = &mut self.get_infer_ctx(module);
+            return Ok(generalize(&mut self.ctx, icx, &ty));
+        }
+        if first_site.is_some_and(|first| self.indexed_overloads.as_ref().is_some_and(|state| state.has_sites_since(first))) {
+            return Err(Error::Message("indexed overload implementation application requires E4d".into()));
+        }
 
         // -------------------------------------------------------------------
         #[cfg(feature = "debug-log")]
@@ -334,6 +361,10 @@ impl PhoxEngine {
     /// Resolve and infer type scheme for each items, then evaluate them.
     pub fn run_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<(vm::Term, TypeScheme), Error> {
         let sch = self.compile_items(module, items)?;
+        #[cfg(test)]
+        if self.indexed_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
+            return Ok((vm::Term::Val(vm::Value::Unit), sch));
+        }
         let code = self.lower_items(items)?;
         let val = self.eval_code(&code)
                       .map_err(|e| Error::Message(format!("runtime error: {e}")))?;
@@ -436,10 +467,12 @@ impl PhoxEngine {
     /// compiler path remains unchanged.
     pub fn run_with_indexed_resolution(&mut self, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
         let previous = self.indexed_resolution;
+        let previous_overloads = self.indexed_overloads.replace(Default::default());
         let previous_kinds = std::mem::take(&mut self.indexed_type_kinds);
         self.indexed_resolution = true;
         let result = self.run(src);
         self.indexed_type_kinds = previous_kinds;
+        self.indexed_overloads = previous_overloads;
         self.indexed_resolution = previous;
         result
     }

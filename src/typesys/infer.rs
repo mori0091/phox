@@ -256,6 +256,17 @@ pub fn infer_stmt(
             // ★ need to solve here. (since `generalize` requires)
             let pending = solve_with_residual(phox, css)?;
 
+            // Ordinary schemes currently generalize types only. A deferred
+            // indexed overload cannot be copied into each instantiation until
+            // application sites have an instantiation-aware identity (E4d).
+            if !bindings.is_empty() && pending.iter().any(|c| matches!(
+                c, Constraint::Ty(TypeConstraint::ResolvedOverloaded(..))
+            )) {
+                return Err(Error::Message(
+                    "cannot generalize a deferred indexed overload before E4d".into()
+                ));
+            }
+
             for (sym, t) in bindings {
                 let t = t.repr(&mut phox.ctx);
                 let sch = generalize(&mut phox.ctx, icx, &t);
@@ -301,6 +312,13 @@ pub fn infer_expr(
         return Ok((ty, vec![]))
     }
     let (ty, mut cs) = match &mut expr.body {
+        ExprBody::Var(Symbol::WithCandidates { symbol, declarations }) => {
+            let site = phox.allocate_overload_site()?;
+            let ty = Type::Var(phox.ctx.ty.fresh_var_id());
+            let constraint = phox.indexed_overload_constraint(site, symbol, &ty, declarations)?;
+            expr.overload_site = Some(site);
+            (ty, vec![constraint])
+        }
         ExprBody::Var(symbol) => {
             if phox.starlet_env.is_starlet(&symbol) {
                 let matches = phox.starlet_env.get_by_name(&symbol);

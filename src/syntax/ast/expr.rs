@@ -18,6 +18,8 @@ pub struct Expr {
     pub body: ExprBody,
     pub ty: Option<Type>,
     pub ty_annotated: Option<TypeAnnotation>,
+    /// Indexed inference site; retained through type substitutions for application.
+    pub overload_site: Option<OverloadSiteId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -100,7 +102,7 @@ impl Expr {
     }
 
     pub fn expr(e: ExprBody) -> Self {
-        Expr { span:(0,0), body: e, ty: None, ty_annotated: None, }
+        Expr { span:(0,0), body: e, ty: None, ty_annotated: None, overload_site: None }
     }
     pub fn local_var<S: Into<String>>(s: S) -> Self {
         Expr::expr(ExprBody::Var(Symbol::local(s)))
@@ -323,7 +325,7 @@ impl Repr for Expr {
                 Expr::field_access(base, field_label)
             }
         };
-        Expr { span, body, ty, ty_annotated  }
+        Expr { span, body, ty, ty_annotated, overload_site: self.overload_site }
     }
 }
 
@@ -406,7 +408,7 @@ impl ApplySubst for Expr {
                 Expr::field_access(base, field_label)
             }
         };
-        Expr { span, body, ty, ty_annotated }
+        Expr { span, body, ty, ty_annotated, overload_site: self.overload_site }
     }
 }
 
@@ -603,6 +605,6 @@ impl RenameForPretty for Expr {
                 Expr::field_access(base, field_label)
             }
         };
-        Expr { span, body, ty, ty_annotated }
+        Expr { span, body, ty, ty_annotated, overload_site: self.overload_site }
     }
 }

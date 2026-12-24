@@ -25,9 +25,23 @@ pub enum OverloadCandidateError {
 #[derive(Default)]
 pub struct StarletCandidates {
     templates: HashMap<DeclarationId, SchemeTemplate<TypedStarlet>>,
+    registration_errors: Vec<String>,
 }
 
 impl StarletCandidates {
+    pub(super) fn note_registration_error(&mut self, error: String) {
+        self.registration_errors.push(error);
+    }
+
+    #[cfg(test)]
+    pub(super) fn template(&self, id: &DeclarationId) -> Option<&SchemeTemplate<TypedStarlet>> {
+        self.templates.get(id)
+    }
+
+    pub(super) fn registration_errors(&self) -> &[String] {
+        &self.registration_errors
+    }
+
     pub fn register(
         &mut self,
         engine: &PhoxEngine,
