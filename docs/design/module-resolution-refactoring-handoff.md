@@ -313,6 +313,20 @@ and specialization type, or bypass the cache when that identity is unavailable.
 Validate these properties when E4 connects the compiler path. The standalone
 adapter still reselects today.
 
+### Step E3e: compatibility and candidate restriction checks
+
+The standalone tests compare selected trait members, Starlets and complete
+trait records against the legacy application path. Distinct bodies identify
+the chosen owner, overload and impl. Restricted candidate lists are checked
+in constraint solving and application, including a deliberately conflicting
+legacy cache entry. The record tests include multiple impls and another
+trait with the same member names. Multi-parameter ambiguity and solver
+residual/site tests remain in their dedicated tests.
+
+These checks exercise the standalone adapter. They do not establish
+compiler-path integration or selection-aware recursive caching. The E4
+handoff above remains open.
+
 ### Step E1e: incremental state and history
 
 **Current behavior and dependencies**
