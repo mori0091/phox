@@ -274,6 +274,45 @@ run. When integrating polymorphic instantiation or copied ASTs, the caller
 must maintain the mapping to the corresponding expression instance.
 E3d–E3e and compiler-path integration remain open.
 
+### Step E3d: shared implementation application
+
+The legacy application path and the standalone candidate adapter now share
+impl matching, specialization and record-type construction in
+`typesys/apply_trait_impls.rs`. Legacy lookup remains unrestricted as before.
+The adapter restricts matching to the resolved owner and checks the head.
+The standalone overload adapter delegates type selection to the existing
+selection-aware solver, then applies only the selected occurrence. Trait
+records still select one whole impl. Compiler-path integration remains E4,
+and the full compatibility and candidate-restriction checks remain E3e.
+
+### E3d review: multi-parameter trait application
+
+The selection-aware solver compares impl-derived member types, but reports
+only the member DeclarationId and site. Different impls of one trait member
+share that ID. The standalone application adapter instantiates the trait
+declaration again, solves its primary bound, and looks up an impl by the
+reconstructed head. It does not carry the selected impl's instantiated head
+or substitution across the boundary.
+
+The split-parameter test covers a trait with `foo : a -> Int` and
+`bar : b -> Int`. With distinct first and second arguments, the tested
+unique matches agree with the applied bodies. When two impls have the same
+first argument, the first member remains ambiguous and application rejects
+it. These tests establish those cases, not an identity guarantee across
+arbitrary inference contexts. No mismatched body was observed in them.
+
+**E4 proposal, pending design review.** Return the selected member ID
+together with the instantiated impl head and the type information needed
+to identify its impl. Carry this information through residual solving and
+polymorphic instantiation, and expose an application entry point consuming
+the selection directly. Reuse the existing impl specialization code without
+rerunning overload selection or already discharged constraints. Preserve
+site/instance mappings when ASTs are copied, including recursive
+application. Cache entries must distinguish the selected candidate/impl
+and specialization type, or bypass the cache when that identity is unavailable.
+Validate these properties when E4 connects the compiler path. The standalone
+adapter still reselects today.
+
 ### Step E1e: incremental state and history
 
 **Current behavior and dependencies**

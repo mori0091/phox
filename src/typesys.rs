@@ -103,3 +103,4 @@ pub use register::*;
 
 mod apply_trait_impls;
 pub use apply_trait_impls::*;
+pub(crate) use apply_trait_impls::{impl_record_type, matching_impls, specialize_impl};

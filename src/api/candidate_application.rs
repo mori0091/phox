@@ -1,9 +1,10 @@
 //! Standalone application of the candidates retained by name resolution.
-use super::{DeclarationId, DeclarationNamespace, OverloadCandidate, PhoxEngine};
+use super::{DeclarationId, DeclarationNamespace, OverloadCandidate, OverloadCandidateError, PhoxEngine};
 use crate::error::Error;
 use crate::module::Symbol;
 use crate::syntax::ast::{Expr, ExprBody, ImplTemplate, TypedImpl};
-use crate::typesys::{solve, Repr, TraitHead, Type};
+use crate::typesys::{solve, solve_error, solve_with_residual_and_selections, OverloadSiteId, Repr, TraitHead, Type, TypeConstraint, Constraint};
+use crate::typesys::{impl_record_type, matching_impls, specialize_impl};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CandidateApplicationError {
@@ -22,48 +23,21 @@ pub struct AppliedOverload {
     pub expression: Expr,
 }
 
-// Trial unification and solving must not affect the caller's type variables.
-fn trial<T>(engine: &mut PhoxEngine, f: impl FnOnce(&mut PhoxEngine) -> T) -> T {
-    let saved = engine.ctx.clone();
-    let result = f(engine);
-    engine.ctx = saved;
-    result
-}
-
 fn instantiate_impl(
     engine: &mut PhoxEngine,
     template: &ImplTemplate,
     head: &TraitHead,
     record_type: Option<&Type>,
 ) -> Result<TypedImpl, CandidateApplicationError> {
-    let scheme = template.fresh_copy(&mut engine.ctx);
-    let (constraints, implementation) = scheme.instantiate(&mut engine.ctx);
-    let actual = &implementation.head;
-    if actual.name != head.name || actual.params.len() != head.params.len() {
-        return Err(CandidateApplicationError::MissingImplementation(
-            head.clone(),
-        ));
-    }
-    for (a, b) in actual.params.iter().zip(&head.params) {
-        engine
-            .ctx
-            .ty
-            .unify(a, b)
-            .map_err(CandidateApplicationError::Type)?;
-    }
-    if let Some(record_type) = record_type {
-        let fields = implementation
-            .members
-            .iter()
-            .map(|(name, _, ty)| (name.to_string(), ty.clone()))
-            .collect();
-        engine
-            .ctx
-            .ty
-            .unify(&Type::Record(fields), record_type)
-            .map_err(CandidateApplicationError::Type)?;
-    }
-    solve(engine, constraints.into_vec()).map_err(CandidateApplicationError::Type)?;
+    let implementation = specialize_impl(engine, template, |implementation| {
+        let mut constraints = implementation.head.params.iter().zip(&head.params)
+            .map(|(actual, expected)| crate::typesys::Constraint::type_eq(actual, expected))
+            .collect::<Vec<_>>();
+        if let Some(ty) = record_type {
+            constraints.push(crate::typesys::Constraint::type_eq(&impl_record_type(implementation), ty));
+        }
+        constraints
+    }).map_err(CandidateApplicationError::Type)?;
     Ok(implementation.repr(&mut engine.ctx))
 }
 
@@ -72,16 +46,13 @@ fn select_impl(
     head: &TraitHead,
     record_type: Option<&Type>,
 ) -> Result<TypedImpl, CandidateApplicationError> {
-    let matches: Vec<_> = engine
-        .impl_env
-        .get_by_name(&head.name)
-        .into_iter()
-        .filter(|template| {
-            trial(engine, |engine| {
-                instantiate_impl(engine, template, head, record_type).is_ok()
-            })
-        })
-        .collect();
+    let candidates = engine.impl_env.get_by_name(&head.name);
+    let matches = matching_impls(engine, candidates, |ctx, implementation| {
+        let actual = &implementation.head;
+        actual.params.len() == head.params.len()
+            && actual.params.iter().zip(&head.params).all(|(a, b)| ctx.ty.unify(a, b).is_ok())
+            && record_type.is_none_or(|ty| ctx.ty.unify(&impl_record_type(implementation), ty).is_ok())
+    });
     match matches.as_slice() {
         [] => Err(CandidateApplicationError::MissingImplementation(
             head.clone(),
@@ -179,60 +150,6 @@ fn apply_one(
     }
 }
 
-fn constrain_candidate(
-    engine: &mut PhoxEngine,
-    candidate: &OverloadCandidate,
-    expected: &Type,
-) -> Result<DeclarationId, CandidateApplicationError> {
-    let id = match candidate {
-        OverloadCandidate::TraitMember { id, .. } | OverloadCandidate::Starlet { id, .. } => id,
-    };
-    let declaration = engine
-        .declaration_index()
-        .get(id)
-        .ok_or_else(|| CandidateApplicationError::InvalidCandidate(id.clone()))?;
-    let valid = engine
-        .declaration_index()
-        .ids_in_namespace(
-            &declaration.module,
-            declaration.namespace,
-            &declaration.name,
-        )
-        .contains(id)
-        && match candidate {
-            OverloadCandidate::TraitMember {
-                owner, template, ..
-            } => {
-                declaration.namespace == DeclarationNamespace::TraitMember
-                    && declaration.owner.as_ref() == Some(owner)
-                    && template
-                        .scheme_ref()
-                        .constraints
-                        .primary
-                        .as_ref()
-                        .is_some_and(|head| &head.name == owner)
-            }
-            OverloadCandidate::Starlet { template, .. } => {
-                declaration.namespace == DeclarationNamespace::Starlet
-                    && template.scheme_ref().target.name == declaration.symbol
-            }
-        };
-    if !valid {
-        return Err(CandidateApplicationError::InvalidCandidate(id.clone()));
-    }
-    let scheme = candidate.inference_scheme().fresh_copy(&mut engine.ctx);
-    let (constraints, ty) = scheme.instantiate(&mut engine.ctx);
-    engine
-        .ctx
-        .ty
-        .unify(&ty, expected)
-        .map_err(CandidateApplicationError::Type)?;
-    // Include the primary trait bound. The legacy overloaded constraint
-    // alone only compares target types and can discard that bound.
-    solve(engine, constraints.into_vec()).map_err(CandidateApplicationError::Type)?;
-    Ok(id.clone())
-}
-
 impl PhoxEngine {
     /// Constrain a sufficiently typed reference using only its resolved
     /// candidates. Return the selected ID for subsequent application.
@@ -241,23 +158,42 @@ impl PhoxEngine {
         candidates: &[OverloadCandidate],
         expected: &Type,
     ) -> Result<DeclarationId, CandidateApplicationError> {
-        let matches: Vec<_> = candidates
-            .iter()
-            .filter_map(|candidate| {
-                trial(self, |engine| {
-                    constrain_candidate(engine, candidate, expected)
-                })
-                .ok()
-                .map(|id| (candidate, id))
-            })
-            .collect();
-        match matches.as_slice() {
-            [] => Err(CandidateApplicationError::NoMatchingCandidate),
-            [(candidate, _)] => constrain_candidate(self, candidate, expected),
-            _ => Err(CandidateApplicationError::AmbiguousCandidates(
-                matches.into_iter().map(|(_, id)| id).collect(),
-            )),
+        let first = candidates.first().ok_or(CandidateApplicationError::NoMatchingCandidate)?;
+        let symbol = self.declaration_index().get(first.id())
+            .ok_or_else(|| CandidateApplicationError::InvalidCandidate(first.id().clone()))?
+            .symbol.clone();
+        let constraint = OverloadCandidate::resolved_constraint(
+            self, OverloadSiteId(0), &symbol, expected, candidates,
+        ).map_err(|error| {
+            let id = match error {
+                OverloadCandidateError::UnknownDeclaration(id)
+                | OverloadCandidateError::InactiveDeclaration(id)
+                | OverloadCandidateError::WrongNamespace(id)
+                | OverloadCandidateError::MissingOwner(id)
+                | OverloadCandidateError::MissingTraitScheme(id)
+                | OverloadCandidateError::AmbiguousTraitScheme(id)
+                | OverloadCandidateError::MissingStarlet(id)
+                | OverloadCandidateError::MismatchedStarlet(id)
+                | OverloadCandidateError::DuplicateStarlet(id)
+                | OverloadCandidateError::InvalidCandidate(id) => id,
+            };
+            CandidateApplicationError::InvalidCandidate(id)
+        })?;
+        let (pending, selections) = solve_with_residual_and_selections(self, vec![constraint])
+            .map_err(|error| match error {
+                Error::NoMatchingOverload(_) => CandidateApplicationError::NoMatchingCandidate,
+                other => CandidateApplicationError::Type(other),
+            })?;
+        if let Some(ids) = pending.iter().find_map(|constraint| match constraint {
+            Constraint::Ty(TypeConstraint::ResolvedOverloaded(_, _, _, choices, _)) =>
+                Some(choices.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>()),
+            _ => None,
+        }) {
+            return Err(CandidateApplicationError::AmbiguousCandidates(ids));
         }
+        solve_error(self, pending).map_err(CandidateApplicationError::Type)?;
+        selections.first().map(|s| s.declaration.clone())
+            .ok_or(CandidateApplicationError::NoMatchingCandidate)
     }
 
     /// Apply only the candidates attached to this reference. The expected
@@ -267,27 +203,10 @@ impl PhoxEngine {
         candidates: &[OverloadCandidate],
         expected: &Type,
     ) -> Result<AppliedOverload, CandidateApplicationError> {
-        let matches: Vec<_> = candidates
-            .iter()
-            .filter(|candidate| {
-                trial(self, |engine| {
-                    apply_one(engine, candidate, expected).is_ok()
-                })
-            })
-            .collect();
-        match matches.as_slice() {
-            [] => Err(CandidateApplicationError::NoMatchingCandidate),
-            [candidate] => apply_one(self, candidate, expected),
-            _ => Err(CandidateApplicationError::AmbiguousCandidates(
-                matches
-                    .iter()
-                    .map(|c| match c {
-                        OverloadCandidate::TraitMember { id, .. }
-                        | OverloadCandidate::Starlet { id, .. } => id.clone(),
-                    })
-                    .collect(),
-            )),
-        }
+        let selected = self.constrain_overload_candidates(candidates, expected)?;
+        let candidate = candidates.iter().find(|candidate| candidate.id() == &selected)
+            .ok_or_else(|| CandidateApplicationError::InvalidCandidate(selected.clone()))?;
+        apply_one(self, candidate, expected)
     }
 
     /// Select one complete implementation for a trait record. All fields

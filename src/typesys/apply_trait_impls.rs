@@ -5,6 +5,41 @@ use crate::syntax::ast::*;
 use crate::typesys::*;
 use crate::module::*;
 
+/// Match impls in isolated contexts. Requirements are solved only after
+/// selecting an impl, as in the existing application path.
+pub(crate) fn matching_impls(
+    phox: &mut PhoxEngine,
+    candidates: impl IntoIterator<Item = ImplTemplate>,
+    matches: impl Fn(&mut UnifiedContext, &TypedImpl) -> bool,
+) -> Vec<ImplTemplate> {
+    candidates.into_iter().filter(|template| {
+        let mut trial = phox.ctx.clone();
+        let scheme = template.fresh_copy(&mut trial);
+        let (_, implementation) = scheme.instantiate(&mut trial);
+        matches(&mut trial, &implementation)
+    }).collect()
+}
+
+pub(crate) fn impl_record_type(implementation: &TypedImpl) -> Type {
+    Type::Record(implementation.members.iter()
+        .map(|(name, _, ty)| (name.to_string(), ty.clone())).collect())
+}
+
+/// Instantiate the chosen impl once and solve its requirements together
+/// with the equalities supplied by the application site.
+pub(crate) fn specialize_impl(
+    phox: &mut PhoxEngine,
+    template: &ImplTemplate,
+    equalities: impl FnOnce(&TypedImpl) -> Vec<Constraint>,
+) -> Result<TypedImpl, Error> {
+    let scheme = template.fresh_copy(&mut phox.ctx);
+    let (constraints, implementation) = scheme.instantiate(&mut phox.ctx);
+    let mut constraints = constraints.into_vec();
+    constraints.extend(equalities(&implementation));
+    solve(phox, constraints)?;
+    Ok(implementation)
+}
+
 pub fn apply_trait_impls_item(
     phox: &mut PhoxEngine,
     module: &RefModule,
@@ -112,19 +147,13 @@ pub fn apply_trait_impls_expr(
                     eprintln!("{indent} <method> {} : {}", name.pretty(), ty.pretty());
                 }
 
-                let mut matches = Vec::new();
-                for tmpl in phox.impl_env.iter() {
-                    if !tmpl.scheme_ref().target.members.iter().any(|(sym, _e, _ty)| sym == name) {
-                        continue;
-                    }
-                    let mut try_ctx = phox.ctx.clone();
-                    let sch = tmpl.fresh_copy(&mut try_ctx);
-                    let (_constraints, typed_impl) = sch.instantiate(&mut try_ctx);
-                    let (_sym, _e, ty_inst) = typed_impl.members.iter().find(|(sym, _e, _ty)| sym == name).unwrap();
-                    if try_ctx.ty.unify(ty_inst, ty).is_ok() {
-                        matches.push(tmpl.clone());
-                    }
-                }
+                let candidates = phox.impl_env.iter().filter(|template| {
+                    template.scheme_ref().target.members.iter().any(|(sym, _, _)| sym == name)
+                }).cloned().collect::<Vec<_>>();
+                let matches = matching_impls(phox, candidates, |ctx, implementation| {
+                    implementation.members.iter().find(|(sym, _, _)| sym == name)
+                        .is_some_and(|(_, _, member_type)| ctx.ty.unify(member_type, ty).is_ok())
+                });
                 match matches.len() {
                     0 => {
                         // 実装が見つからない → 何もしない
@@ -132,12 +161,13 @@ pub fn apply_trait_impls_expr(
                     }
                     1 => {
                         let tmpl = matches.iter().next().unwrap();
-                        let sch = tmpl.fresh_copy(&mut phox.ctx);
-                        let (constraints, typed_impl) = sch.instantiate(&mut phox.ctx);
-                        let (_sym, expr_inst, ty_inst) = typed_impl.members.iter().find(|(sym, _e, _ty)| sym == name).unwrap();
-                        let mut cs = constraints.into_vec();
-                        cs.push(Constraint::type_eq(ty_inst, ty));
-                        solve(phox, cs)?;
+                        let typed_impl = specialize_impl(phox, tmpl, |implementation| {
+                            let (_, _, member_type) = implementation.members.iter()
+                                .find(|(sym, _, _)| sym == name).unwrap();
+                            vec![Constraint::type_eq(member_type, ty)]
+                        })?;
+                        let (_, expr_inst, _) = typed_impl.members.iter()
+                            .find(|(sym, _, _)| sym == name).unwrap();
                         // This `expr_inst` would be a type-solved expression!
                         let mut expr_inst = expr_inst.clone();
                         {
@@ -289,40 +319,19 @@ pub fn make_record_from_trait(
     head: &TraitHead,
     ty: &Type,
 ) -> Result<ExprBody, Error> {
-    let mut matches = Vec::new();
-    for tmpl in &phox.impl_env.get_by_name(&head.name) {
-        let mut dummy_ctx = phox.ctx.clone();
-        let sch = tmpl.fresh_copy(&mut dummy_ctx);
-        let (_constraints, imp) = sch.instantiate(&mut dummy_ctx);
-        let fields: Vec<(String, Type)> = imp
-            .members
-            .iter()
-            .map(|(sym, _e, t)| (sym.to_string(), t.clone()))
-            .collect();
-        let ty_inst = Type::Record(fields);
-        if dummy_ctx.ty.unify(&ty_inst, ty).is_ok() {
-            matches.push(tmpl.clone());
-        }
-    }
+    let candidates = phox.impl_env.get_by_name(&head.name);
+    let matches = matching_impls(phox, candidates, |ctx, implementation| {
+        ctx.ty.unify(&impl_record_type(implementation), ty).is_ok()
+    });
     match matches.len() {
         0 => {
             // 実装が見つからない
             Err(Error::MissingImpl(head.clone()))
         }
         1 => {
-            let sch = matches[0].fresh_copy(&mut phox.ctx);
-            let (constraints, imp) = sch.instantiate(&mut phox.ctx);
-
-            let fields_ty: Vec<(String, Type)> = imp
-                .members
-                .iter()
-                .map(|(sym, _e, t)| (sym.to_string(), t.clone()))
-                .collect();
-            let ty_inst = Type::Record(fields_ty);
-
-            let mut cs = constraints.into_vec();
-            cs.push(Constraint::type_eq(&ty_inst, ty));
-            solve(phox, cs)?;
+            let imp = specialize_impl(phox, &matches[0], |implementation| {
+                vec![Constraint::type_eq(&impl_record_type(implementation), ty)]
+            })?;
 
             let fields: Vec<(String, Expr)> = imp
                 .members
