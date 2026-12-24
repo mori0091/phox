@@ -43,8 +43,8 @@ fn pattern(pat: &Pat) -> Result<(), Error> {
 }
 
 fn expression(expr: &Expr) -> Result<(), Error> {
-    if expr.ty_annotated.is_some() {
-        return Err(unsupported("type annotations"));
+    if matches!(expr.ty_annotated, Some(TypeAnnotation::Raw(_))) {
+        return Err(unsupported("unresolved type annotations"));
     }
     match &expr.body {
         ExprBody::Lit(_) | ExprBody::Builtin(_) => Ok(()),
@@ -159,6 +159,19 @@ fn checked_provider<'a>(
     Ok(declaration)
 }
 
+fn binding_symbols(pat: &Pat) -> Vec<Symbol> {
+    let mut symbols = Vec::new();
+    pat.visit_bindings(&mut |symbol| symbols.push(symbol.clone()));
+    symbols
+}
+
+fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol) {
+    if let Symbol::Unique(path) = symbol {
+        let name = path.last().unwrap().to_string();
+        engine.get_symbol_env(module).insert(Path::relative(vec![name]), symbol.clone());
+    }
+}
+
 impl PhoxEngine {
     pub(super) fn infer_indexed_items(
         &mut self,
@@ -166,109 +179,184 @@ impl PhoxEngine {
         items: &mut Vec<Item>,
     ) -> Result<Type, Error> {
         let path = module.borrow().path();
-        if items
-            .iter()
-            .any(|item| matches!(item.body, ItemBody::Decl(_)))
-        {
-            return Err(unsupported("declarations"));
-        }
-        // Resolve and validate the whole input before changing the inference environment.
-        let mut resolver = TypeResolver::new(
-            &self.declaration_index,
-            &self.import_index,
-            &path,
-            &mut self.ctx.ty,
-        );
-        let mut prepared = Vec::new();
-        for item in items.iter() {
-            let (item, providers) = resolver
-                .resolve_ordinary_item_with_providers(item)
-                .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
-            match &item.body {
-                ItemBody::Stmt(Stmt::Let(pat, value) | Stmt::LetRec(pat, value)) => {
-                    if !matches!(pat, Pat::Var(Symbol::Unique(_))) {
-                        return Err(unsupported("top-level destructuring"));
-                    }
-                    expression(value)?;
-                }
-                ItemBody::Expr(expr) => expression(expr)?,
-                ItemBody::Decl(_) => return Err(unsupported("declarations")),
-            }
-            prepared.push((item, providers));
-        }
-
-        // The index includes later declarations. Their type schemes are not
-        // available to ordinary initializers, even if an older REPL binding
-        // happens to have the same canonical symbol.
+        // Track all value declarations in this submission, including destructuring.
         let mut pending = std::collections::HashSet::new();
         let mut bindings = Vec::new();
-        for (item, _) in &prepared {
-            let binding = match &item.body {
-                ItemBody::Stmt(
-                    Stmt::Let(Pat::Var(Symbol::Unique(p)), _)
-                    | Stmt::LetRec(Pat::Var(Symbol::Unique(p)), _),
-                ) => {
-                    let name = p.last().unwrap().to_string();
-                    let ids = self.declaration_index.ids_in_namespace(
-                        &path,
-                        DeclarationNamespace::Value,
-                        &name,
-                    );
-                    if ids.len() != 1 {
-                        return Err(Error::Message(format!("ambiguous indexed binding: {name}")));
+        for item in items.iter() {
+            let mut ids = Vec::new();
+            if let ItemBody::Stmt(Stmt::Let(pat, _) | Stmt::LetRec(pat, _)) = &item.body {
+                pat.visit_bindings(&mut |symbol| {
+                    if let Some(name) = crate::syntax::ast::binding_name(symbol) {
+                        ids.extend(self.declaration_index.ids_in_namespace(
+                            &path, DeclarationNamespace::Value, name));
                     }
-                    pending.insert(ids[0].clone());
-                    Some(ids[0].clone())
-                }
-                _ => None,
-            };
-            bindings.push(binding);
+                });
+                pending.extend(ids.iter().cloned());
+            }
+            bindings.push(ids);
         }
-
+        // Starlet names may be overloaded. Match each source occurrence to
+        // the corresponding newly indexed occurrence before inference.
+        let mut starlet_ids = vec![None; items.len()];
+        let mut starlet_counts = std::collections::HashMap::<String, usize>::new();
+        for (position, item) in items.iter().enumerate().rev() {
+            if let ItemBody::Decl(Decl::RawStarlet(raw)) = &item.body {
+                let offset = starlet_counts.entry(raw.name.clone()).or_default();
+                let ids = self.declaration_index.ids_in_namespace(
+                    &path, DeclarationNamespace::Starlet, &raw.name);
+                starlet_ids[position] = Some(ids.iter().rev().nth(*offset).cloned()
+                    .ok_or_else(|| Error::Message(format!("missing indexed Starlet: {}", raw.name)))?);
+                *offset += 1;
+            }
+        }
         let mut last = None;
-        items.clear();
-        for ((mut item, refs), binding) in prepared.into_iter().zip(bindings) {
-            for provider in refs {
-                let recursive_self = matches!(&item.body, ItemBody::Stmt(Stmt::LetRec(_, _)))
-                    && binding.as_ref() == Some(&provider);
+        for ((item, binding_ids), starlet_id) in items.iter_mut().zip(bindings).zip(starlet_ids) {
+            // Module and import setup must retain the existing execution order.
+            // Their resolver invokes run_items recursively for child modules.
+            if matches!(item.body, ItemBody::Decl(Decl::Mod(..) | Decl::Use(_))) {
+                self.resolve_item(module, item)?;
+                let ty = self.infer_item(module, item)?;
+                register_item(self, module, item)?;
+                last = Some(ty);
+                continue;
+            }
+            let (mut resolved, providers, named_trait) = {
+                let mut resolver = TypeResolver::new(
+                    &self.declaration_index, &self.import_index, &path, &mut self.ctx.ty);
+                let mut named_trait = None;
+                let (resolved, mut providers) = match &item.body {
+                    ItemBody::Decl(Decl::RawType(raw)) => {
+                        let named = resolver.resolve_type_definition(raw)
+                            .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
+                        (Item::decl(Decl::NamedType(named)), Vec::new())
+                    }
+                    ItemBody::Decl(Decl::Trait(raw)) => {
+                        let named = resolver.resolve_trait_definition(raw)
+                            .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
+                        named_trait = Some(named);
+                        (item.clone(), Vec::new())
+                    }
+                    ItemBody::Decl(Decl::RawImpl(raw)) => {
+                        let mut named = resolver.resolve_impl_with_providers(raw)
+                            .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
+                        for (member, expr) in &mut named.members {
+                            expression(expr)?;
+                            let Symbol::Method(name) = member else { unreachable!() };
+                            *member = Symbol::trait_member(name.clone());
+                        }
+                        (Item::decl(Decl::NamedImpl(named)), Vec::new())
+                    }
+                    ItemBody::Decl(Decl::RawStarlet(raw)) => {
+                        let named = resolver.resolve_starlet_with_providers(raw)
+                            .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
+                        expression(&named.expr)?;
+                        (Item::decl(Decl::NamedStarlet(named)), Vec::new())
+                    }
+                    ItemBody::Decl(_) => return Err(unsupported("resolved declarations")),
+                    _ => {
+                        let (resolved, providers) = resolver
+                            .resolve_ordinary_item_with_providers(item)
+                            .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
+                        match &resolved.body {
+                            ItemBody::Stmt(Stmt::Let(pat, value) | Stmt::LetRec(pat, value)) => {
+                                pattern(pat)?;
+                                expression(value)?;
+                            }
+                            ItemBody::Expr(expr) => expression(expr)?,
+                            _ => unreachable!(),
+                        }
+                        (resolved, providers)
+                    }
+                };
+                providers.extend(resolver.take_additional_providers());
+                (resolved, providers, named_trait)
+            };
+            for provider in providers {
+                let recursive_self = matches!(&resolved.body, ItemBody::Stmt(Stmt::LetRec(_, _)))
+                    && binding_ids.contains(&provider);
                 if pending.contains(&provider) && !recursive_self {
                     let declaration = self.declaration_index.get(&provider).unwrap();
                     return Err(Error::UnboundVariable(declaration.symbol.clone()));
                 }
-                let declaration = checked_provider(&self.declaration_index, &provider)?;
+                let declaration = self.declaration_index.get(&provider)
+                    .ok_or_else(|| Error::Message(format!("unknown indexed provider: {provider:?}")))?;
+                if declaration.namespace == DeclarationNamespace::Trait {
+                    if !self.declaration_index.ids_in_namespace(&declaration.module, declaration.namespace, &declaration.name).contains(&provider) {
+                        return Err(Error::Message(format!("inactive indexed provider: {provider:?}")));
+                    }
+                    let Symbol::Unique(trait_path) = &declaration.symbol else {
+                        return Err(unsupported("noncanonical traits"));
+                    };
+                    let registered = trait_path.resolve(module, &self.roots)
+                        .is_some_and(|(owner, _)| owner.borrow().trait_arities.contains_key(&declaration.name));
+                    if !registered {
+                        return Err(Error::UnknownTrait(declaration.symbol.clone()));
+                    }
+                    continue;
+                }
+                if declaration.namespace == DeclarationNamespace::TypeConstructor {
+                    if !self.declaration_index.ids_in_namespace(&declaration.module, declaration.namespace, &declaration.name).contains(&provider) {
+                        return Err(Error::Message(format!("inactive indexed provider: {provider:?}")));
+                    }
+                    if declaration.module == path {
+                        // Local type names, including a type's own name, need no transfer.
+                        continue;
+                    }
+                } else {
+                    checked_provider(&self.declaration_index, &provider)?;
+                }
                 if declaration.module != path {
                     let symbol = declaration.symbol.clone();
+                    if declaration.namespace == DeclarationNamespace::TypeConstructor {
+                        if let Some(kind) = self.indexed_type_kinds.get(&provider).cloned() {
+                            self.get_infer_ctx(module).put_kind(symbol, kind);
+                            continue;
+                        }
+                    }
                     match self.provider_type_info(&provider) {
-                        Ok(ProviderTypeInfo::Scheme(scheme)) => {
-                            self.get_infer_ctx(module).put_type_scheme(symbol, scheme)
-                        }
-                        Ok(ProviderTypeInfo::Kind(_)) => unreachable!(),
-                        Err(error) => {
-                            return Err(Error::Message(format!("indexed provider type: {error:?}")))
-                        }
+                        Ok(ProviderTypeInfo::Scheme(scheme)) => self.get_infer_ctx(module).put_type_scheme(symbol, scheme),
+                        Ok(ProviderTypeInfo::Kind(kind)) => self.get_infer_ctx(module).put_kind(symbol, kind),
+                        Err(error) => return Err(Error::Message(format!("indexed provider type: {error:?}"))),
                     }
                 }
             }
-            if let ItemBody::Stmt(
-                Stmt::Let(Pat::Var(symbol), _) | Stmt::LetRec(Pat::Var(symbol), _),
-            ) = &item.body
-            {
-                let Symbol::Unique(p) = symbol else {
-                    unreachable!()
-                };
-                let name = p.last().unwrap().to_string();
-                self.get_symbol_env(module)
-                    .insert(Path::relative(vec![name]), symbol.clone());
+            if let ItemBody::Decl(Decl::NamedImpl(named)) = &resolved.body {
+                if let Some(existing) = self.impl_env.conflicting_head(&named.head, &self.ctx) {
+                    return Err(Error::OverlappingImpl { it: named.head.clone(), existing });
+                }
             }
-            let ty = self
-                .infer_item(module, &mut item)
+            if let Some(named) = named_trait {
+                register_symbol(self, module, &named.name);
+                crate::resolve::register_named_trait(self, module, &named);
+            }
+            match &resolved.body {
+                ItemBody::Decl(Decl::NamedStarlet(starlet)) => {
+                    register_symbol(self, module, &starlet.name);
+                }
+                ItemBody::Decl(Decl::NamedType(ty)) => {
+                    register_symbol(self, module, &ty.name);
+                    for variant in &ty.variants { register_symbol(self, module, &variant.name()); }
+                }
+                ItemBody::Stmt(Stmt::Let(pat, _) | Stmt::LetRec(pat, _)) => {
+                    for symbol in binding_symbols(pat) { register_symbol(self, module, &symbol); }
+                }
+                _ => {}
+            }
+            let ty = self.infer_item(module, &mut resolved)
                 .map_err(|e| Error::Message(format!("infer error: {e}")))?;
-            register_item(self, module, &mut item)?;
-            if let Some(binding) = binding {
-                pending.remove(&binding);
+            if let Some(id) = starlet_id {
+                let ItemBody::Decl(Decl::SchStarlet(scheme)) = &resolved.body else {
+                    return Err(Error::Message("missing inferred Starlet".into()));
+                };
+                let mut candidates = std::mem::take(&mut self.indexed_starlet_candidates);
+                let result = candidates.register(self, &id, SchemeTemplate::new(scheme.clone()));
+                self.indexed_starlet_candidates = candidates;
+                result.map_err(|e| Error::Message(format!("indexed Starlet: {e:?}")))?;
             }
+            register_item(self, module, &mut resolved)?;
+            for id in binding_ids { pending.remove(&id); }
+            *item = resolved;
             last = Some(ty);
-            items.push(item);
         }
         last.ok_or_else(|| Error::Message("program contained no item".into()))
     }
@@ -278,6 +366,47 @@ impl PhoxEngine {
 mod tests {
     use super::*;
     use crate::reference_resolution::ResolutionError;
+
+    #[test]
+    fn starlet_templates_follow_declaration_occurrences_across_submissions() {
+        let mut engine = PhoxEngine::new();
+        let module = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let path = module.borrow().path();
+        engine.run_with_indexed_resolution(
+            "*let occurrence_e4b = 11; *let occurrence_e4b = true; 0"
+        ).unwrap();
+        let first = engine.declaration_index.ids_in_namespace(
+            &path, DeclarationNamespace::Starlet, "occurrence_e4b");
+        assert_eq!(first.len(), 2);
+        assert_ne!(first[0], first[1]);
+
+        fn templates(engine: &PhoxEngine, ids: &[DeclarationId]) -> Vec<Scheme<TypedStarlet>> {
+            engine.overload_candidates(ids, &engine.indexed_starlet_candidates).unwrap()
+                .into_iter().zip(ids).map(|(candidate, expected)| {
+                    let OverloadCandidate::Starlet { id, template } = candidate else {
+                        panic!("expected Starlet");
+                    };
+                    assert_eq!(&id, expected);
+                    template.scheme_ref().clone()
+                }).collect()
+        }
+
+        let original = templates(&engine, &first);
+        assert_eq!(original[0].target.ty, Type::int());
+        assert_eq!(original[1].target.ty, Type::bool_());
+        assert!(matches!(original[0].target.expr.body, ExprBody::Lit(Lit::Int(11))));
+        assert!(matches!(original[1].target.expr.body, ExprBody::Lit(Lit::Bool(true))));
+
+        engine.run_with_indexed_resolution(r"*let occurrence_e4b = \x. x; 0").unwrap();
+        let all = engine.declaration_index.ids_in_namespace(
+            &path, DeclarationNamespace::Starlet, "occurrence_e4b");
+        assert_eq!(&all[..2], first.as_slice());
+        assert_eq!(all.len(), 3);
+        let updated = templates(&engine, &all);
+        assert_eq!(&updated[..2], original.as_slice());
+        assert!(matches!(updated[2].target.expr.body, ExprBody::Abs(..)));
+        assert!(matches!(updated[2].target.ty, Type::Fun(..)));
+    }
 
     #[test]
     fn ordinary_lookup_rejects_namespace_collisions_and_patterns_keep_constructor() {

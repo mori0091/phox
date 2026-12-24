@@ -1,7 +1,8 @@
 //! Type expressions and declaration bodies for the standalone resolution pass.
 use indexmap::IndexMap;
+use std::cell::RefCell;
 
-use super::lexical::{resolve_expression_with_providers, resolve_global_pattern};
+use super::lexical::{resolve_expression_with_providers, resolve_global_pattern_with_providers};
 use super::{lookup_path, resolve_expression, ReferenceLookup, ResolutionError};
 use crate::api::DeclarationId;
 use crate::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
@@ -36,6 +37,7 @@ pub struct TypeResolver<'a> {
     pub(super) imports: &'a ImportIndex,
     pub(super) module: &'a Path,
     pub(super) types: &'a mut TypeContext,
+    pub(super) additional_providers: RefCell<Vec<DeclarationId>>,
 }
 
 impl<'a> TypeResolver<'a> {
@@ -50,7 +52,12 @@ impl<'a> TypeResolver<'a> {
             imports,
             module,
             types,
+            additional_providers: RefCell::default(),
         }
+    }
+
+    pub(crate) fn take_additional_providers(&self) -> Vec<DeclarationId> {
+        self.additional_providers.take()
     }
 
     fn declared_symbol(&self, name: &str) -> Symbol {
@@ -75,6 +82,9 @@ impl<'a> TypeResolver<'a> {
                 Err(ResolutionError::Conflict(path.clone(), conflict))
             }
             ReferenceLookup::Declaration(id) => {
+                if matches!(namespace, Ns::TypeConstructor | Ns::Trait) {
+                    self.additional_providers.borrow_mut().push(id.clone());
+                }
                 Ok(self.declarations.get(&id).unwrap().symbol.clone())
             }
             ReferenceLookup::Overloads(ids) | ReferenceLookup::Candidates(ids) => {
@@ -197,6 +207,14 @@ impl<'a> TypeResolver<'a> {
     }
 
     pub fn resolve_impl(&mut self, raw: &RawImpl) -> Result<NamedImpl, ResolutionError> {
+        self.resolve_impl_inner(raw, false)
+    }
+
+    pub(crate) fn resolve_impl_with_providers(&mut self, raw: &RawImpl) -> Result<NamedImpl, ResolutionError> {
+        self.resolve_impl_inner(raw, true)
+    }
+
+    fn resolve_impl_inner(&mut self, raw: &RawImpl, collect: bool) -> Result<NamedImpl, ResolutionError> {
         let mut params = TypeParameters::new();
         let head = self.resolve_head(&raw.head(), &mut params)?;
         let (arity, expected) = self.declarations.trait_signature(&head.name)
@@ -209,7 +227,15 @@ impl<'a> TypeResolver<'a> {
         })?;
         let mut members = Vec::new();
         for member in &raw.members {
-            let expr = self.resolve_expression(&member.expr, &mut params)?;
+            let expr = if collect {
+                let (mut expr, providers) = resolve_expression_with_providers(
+                    self.declarations, self.imports, self.module, &member.expr)?;
+                self.expression_types(&mut expr, &mut params)?;
+                self.additional_providers.borrow_mut().extend(providers);
+                expr
+            } else {
+                self.resolve_expression(&member.expr, &mut params)?
+            };
             members.push((Symbol::Method(member.name.clone()), expr));
         }
         Ok(NamedImpl { head, members })
@@ -220,6 +246,14 @@ impl<'a> TypeResolver<'a> {
             name: self.declared_symbol(&raw.name),
             expr: self.resolve_expression(&raw.expr, &mut TypeParameters::new())?,
         })
+    }
+
+    pub(crate) fn resolve_starlet_with_providers(
+        &mut self, raw: &RawStarlet,
+    ) -> Result<NamedStarlet, ResolutionError> {
+        let (expr, providers) = self.resolve_expression_with_providers(&raw.expr)?;
+        self.additional_providers.borrow_mut().extend(providers);
+        Ok(NamedStarlet { name: self.declared_symbol(&raw.name), expr })
     }
 
     fn resolve_expression_with_providers(
@@ -241,14 +275,17 @@ impl<'a> TypeResolver<'a> {
         let (body, providers) = match &item.body {
             ItemBody::Stmt(Stmt::Let(pat, expr)) => {
                 let (expr, providers) = self.resolve_expression_with_providers(expr)?;
-                let pat =
-                    resolve_global_pattern(self.declarations, self.imports, self.module, pat)?;
+                let (pat, pattern_providers) = resolve_global_pattern_with_providers(
+                    self.declarations, self.imports, self.module, pat)?;
+                let mut providers = providers;
+                providers.extend(pattern_providers);
                 (ItemBody::Stmt(Stmt::Let(pat, Box::new(expr))), providers)
             }
             ItemBody::Stmt(Stmt::LetRec(pat, expr)) => {
-                let pat =
-                    resolve_global_pattern(self.declarations, self.imports, self.module, pat)?;
-                let (expr, providers) = self.resolve_expression_with_providers(expr)?;
+                let (pat, mut providers) = resolve_global_pattern_with_providers(
+                    self.declarations, self.imports, self.module, pat)?;
+                let (expr, expr_providers) = self.resolve_expression_with_providers(expr)?;
+                providers.extend(expr_providers);
                 (ItemBody::Stmt(Stmt::LetRec(pat, Box::new(expr))), providers)
             }
             ItemBody::Expr(expr) => {
@@ -257,6 +294,8 @@ impl<'a> TypeResolver<'a> {
             }
             _ => return Err(ResolutionError::UnsupportedBlockDeclaration),
         };
+        let mut providers = providers;
+        providers.extend(self.take_additional_providers());
         Ok((
             Item {
                 body,

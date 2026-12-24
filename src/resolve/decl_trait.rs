@@ -1,9 +1,35 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::reference_resolution::NamedTrait;
 
-// -------------------------------------------------------------
-// === trait ===
+/// Register an already resolved trait. Both resolution paths use the same
+/// head variables and member scheme construction.
+pub(crate) fn register_named_trait(phox: &mut PhoxEngine, module: &RefModule, named: &NamedTrait) {
+    let vars: Vec<_> = named.params.iter().copied().map(Var::Ty).collect();
+    let head = TraitHead {
+        name: named.name.clone(),
+        params: named.params.iter().copied().map(Type::Var).collect(),
+    };
+    let Symbol::Unique(path) = &named.name else { unreachable!() };
+    let name = path.last().unwrap().to_string();
+    {
+        let mut module = module.borrow_mut();
+        module.trait_arities.insert(name.clone(), named.params.len());
+        module.trait_members.insert(name, named.members.iter().map(|(s, _)| s.to_string()).collect());
+    }
+    let icx = &mut phox.get_infer_ctx(module);
+    for (symbol, ty) in &named.members {
+        let Symbol::Method(name) = symbol else { unreachable!() };
+        let scheme = TypeScheme {
+            vars: vars.clone(),
+            constraints: ConstraintSet { primary: Some(Box::new(head.clone())), requires: BTreeSet::new() },
+            target: ty.clone(),
+        };
+        icx.put_trait_member_scheme(Symbol::trait_member(name), SchemeTemplate::new(scheme));
+    }
+}
+
 pub fn resolve_decl_trait(
     phox: &mut PhoxEngine,
     module: &RefModule,
@@ -12,63 +38,21 @@ pub fn resolve_decl_trait(
 ) -> Result<(), Error> {
     let parameters = raw.missing_parameters();
     if !parameters.is_empty() {
-        return Err(Error::UnusedTraitParameters {
-            trait_name: raw.name.clone(),
-            parameters,
-        });
+        return Err(Error::UnusedTraitParameters { trait_name: raw.name.clone(), parameters });
     }
-    let trait_symbol = make_symbol(phox, module, symbol_env, &raw.name)?;
-
-    let mut vars = Vec::new();          // [id]
-    let mut param_map = TyParMap::new(); // {"a": id}
-    let head = {
-        let mut params = Vec::new(); // [Type::Var(id)]
-        for p in raw.params.iter() {
-            let ty_var_id = phox.ctx.ty.fresh_var_id();
-            vars.push(Var::Ty(ty_var_id.clone()));
-            param_map.insert(p.to_string(), ty_var_id);
-            let ty_var = Type::Var(ty_var_id);
-            params.push(ty_var);
-        }
-        TraitHead { name: trait_symbol, params }
-    };
-
-    let mut member_schemes = Vec::new();
-    for member in raw.members.iter() {
-        let symbol = Symbol::trait_member(&member.name);
-        let sch_tmpl = SchemeTemplate::new(
-            TypeScheme {
-                vars: vars.clone(),
-                constraints: ConstraintSet {
-                    primary: Some(Box::new(head.clone())),
-                    requires: BTreeSet::new(),
-                },
-                target: resolve_raw_type(
-                    phox,
-                    module,
-                    symbol_env,
-                    &member.ty,
-                    &mut param_map.clone()
-                )?,
-            }
-        );
-        member_schemes.push((symbol, sch_tmpl));
+    let name = make_symbol(phox, module, symbol_env, &raw.name)?;
+    let mut params = Vec::new();
+    let mut param_map = TyParMap::new();
+    for p in &raw.params {
+        let id = phox.ctx.ty.fresh_var_id();
+        params.push(id);
+        param_map.insert(p.clone(), id);
     }
-
-    // ---------------------------------------------------------
-    // register trait name -> member names
-    let trait_name = raw.name.clone();
-    let member_names = raw.members.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
-    {
-        let mut module = module.borrow_mut();
-        module.trait_arities.insert(trait_name.clone(), raw.params.len());
-        module.trait_members.insert(trait_name, member_names);
+    let mut members = Vec::new();
+    for member in &raw.members {
+        let ty = resolve_raw_type(phox, module, symbol_env, &member.ty, &mut param_map.clone())?;
+        members.push((Symbol::Method(member.name.clone()), ty));
     }
-
-    // register trait member's scheme
-    for (symbol, sch_tmpl) in member_schemes {
-        phox.get_infer_ctx(module).put_trait_member_scheme(symbol, sch_tmpl);
-    }
-
+    register_named_trait(phox, module, &NamedTrait { name, params, members });
     Ok(())
 }

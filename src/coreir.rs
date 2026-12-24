@@ -132,10 +132,37 @@ impl CoreIR {
             ItemBody::Stmt(stmt) => {
                 match stmt {
                     // Register top-level functions or variables.
-                    Stmt::Let(p, e) | Stmt::LetRec(p, e) => {
-                        let Pat::Var(sym@Symbol::Unique(_)) = p else { unreachable!("non-global var pattern: {:?}", p) };
+                    Stmt::Let(p, e) => {
                         let e = lower_expr(e)?;
-                        self.globals.insert(sym.clone(), e);
+                        if let Pat::Var(sym @ Symbol::Unique(_)) = p {
+                            self.globals.insert(sym.clone(), e);
+                        } else {
+                            // Match with local binders, then expose each binder as a
+                            // global projection. The VM evaluates global code on
+                            // access, so each projection repeats the match.
+                            let mut local = p.clone();
+                            let mut bindings = Vec::new();
+                            localize_global_pattern(&mut local, &mut bindings)?;
+                            // Global bindings are evaluated on access. A pattern
+                            // without binders has no access point, so check it
+                            // with the other top-level expressions.
+                            let check_without_bindings = bindings.is_empty();
+                            for (global, local_symbol) in bindings {
+                                let projection = CoreExpr::match_(e.clone(), vec![
+                                    (local.clone(), CoreExpr::Var(local_symbol)),
+                                ]);
+                                self.globals.insert(global, projection);
+                            }
+                            if check_without_bindings {
+                                self.expressions.push(CoreExpr::match_(e, vec![(local, CoreExpr::unit())]));
+                            }
+                        }
+                    }
+                    Stmt::LetRec(p, e) => {
+                        let Pat::Var(sym @ Symbol::Unique(_)) = p else {
+                            return Err(Error::Message("unsupported recursive global pattern".into()));
+                        };
+                        self.globals.insert(sym.clone(), lower_expr(e)?);
                     }
                 }
             }
@@ -146,6 +173,37 @@ impl CoreIR {
         }
         Ok(())
     }
+}
+
+/// Replace global binders by local binders for a match projection.
+fn localize_global_pattern(
+    pat: &mut Pat,
+    bindings: &mut Vec<(Symbol, Symbol)>,
+) -> Result<(), Error> {
+    fn localize(symbol: &mut Symbol, bindings: &mut Vec<(Symbol, Symbol)>) -> Result<(), Error> {
+        if !matches!(symbol, Symbol::Unique(_)) {
+            return Err(Error::Message("non-global binder in global pattern".into()));
+        }
+        let local = Symbol::local(format!("?global{}", bindings.len()));
+        bindings.push((symbol.clone(), local.clone()));
+        *symbol = local;
+        Ok(())
+    }
+    match pat {
+        Pat::Var(symbol) => localize(symbol, bindings)?,
+        Pat::Con(_, parts) | Pat::Tuple(parts) => {
+            for part in parts { localize_global_pattern(part, bindings)?; }
+        }
+        Pat::Record(fields) => {
+            for (_, part) in fields { localize_global_pattern(part, bindings)?; }
+        }
+        Pat::Array(parts, rest) => {
+            for part in parts { localize_global_pattern(part, bindings)?; }
+            if let Some(PatRest::Named(symbol)) = rest { localize(symbol, bindings)?; }
+        }
+        Pat::Wildcard | Pat::Lit(_) => {}
+    }
+    Ok(())
 }
 
 // -------------------------------------------------------------

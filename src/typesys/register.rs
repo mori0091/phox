@@ -40,10 +40,7 @@ pub fn register_decl(
             let icx = &mut phox.get_infer_ctx(module);
 
             // kind を構築
-            let mut kind = Kind::Type;
-            for _ in named.params.iter().rev() {
-                kind = Kind::Fun(Box::new(Kind::Type), Box::new(kind));
-            }
+            let kind = Kind::for_type_parameters(named.params.len());
             icx.put_kind(named.name.clone(), kind);
 
             // 各コンストラクタの型スキームを登録

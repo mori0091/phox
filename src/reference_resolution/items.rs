@@ -62,6 +62,7 @@ impl TypeResolver<'_> {
                                 imports: self.imports,
                                 module: &path,
                                 types: &mut *self.types,
+                                additional_providers: Default::default(),
                             };
                             ResolvedItemBody::Module {
                                 name: name.clone(),

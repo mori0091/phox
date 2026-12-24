@@ -336,9 +336,9 @@ schemes into the importing inference context, and uses the existing inference,
 registration, lowering and VM stages. Top-level symbol bindings are registered
 for subsequent legacy submissions. The default `run` path is unchanged.
 
-This is an intentionally limited first connection. Source declarations,
+At E4a this was an intentionally limited first connection. Source declarations,
 top-level destructuring, type annotations, trait records and overload
-references are rejected. Existing modules and constructors can be referenced.
+references were rejected. E4b extends this subset as described below.
 The existing failed-compilation state/rollback limitation still applies.
 Tests cover closures, local blocks, qualified imports, constructor patterns,
 legacy follow-up input and unsupported cases.
@@ -376,6 +376,74 @@ with resolver traversal as syntax support grows. Consider collecting provider
 information directly during resolution for both validation and type transfer.
 Avoid maintaining independent expression visitors as the supported subset
 expands.
+
+### Step E4 substeps and E4b implementation
+
+| Step | Scope | Status |
+| --- | --- | --- |
+| E4a | Initial ordinary values and expressions | Committed as `1cf622e` |
+| E4b | Declarations, module trees and type information | Implemented, review pending |
+| E4c | Trait member and Starlet inference and constraints | Not started |
+| E4d | Selected implementation application, cache and trait records | Not started |
+| E4e | Temporary bridge cleanup and integration verification | Not started |
+| E5 | Gradual activation and regression checks | Not started |
+| E6 | Remove the old path | Not started |
+
+E4b keeps `run` on the legacy path and extends the opt-in bridge.
+Module and use declarations reuse the existing resolver for module creation,
+implicit prelude, imports and child execution. Child items enter the opt-in
+compiler recursively at the declaration point. Type and constructor schemes
+are registered at the item boundary. Resolved trait heads and members share
+the same type variables, and both paths use the same trait registration
+helper. Impl and Starlet definitions reuse existing inference and registration.
+Each indexed Starlet occurrence is paired with its typed template at
+registration, using the source order of newly appended index occurrences.
+Templates from earlier legacy-only submissions have no such association.
+E4c must handle those explicitly without reconstructing identity from names
+or types. References requiring overload selection and trait records remain gated.
+
+The resolver records provider IDs for type and trait names as well as values
+and constructor patterns. The bridge checks active identity, transfers
+external kinds and schemes without instantiation, and checks trait metadata
+in the defining module. Local types can refer to themselves without requiring
+an already registered kind. Ordinary values remain subject to the pending
+binding check. Existing inference controls type availability and recursion.
+
+Global destructuring lowers each binding to a match projection. The VM stores
+global code and evaluates it on access, so these projections follow the
+ordinary global evaluation model. An unused bound projection does not run.
+A failed match reports the existing non-exhaustive match error on access.
+Patterns with no binders are checked with the batch's top-level expressions,
+since they have no global access point. RHS evaluation can repeat across
+accesses, as with other globals. No sharing or memoization was added. The
+existing global lowering is shared by both compiler paths.
+
+Focused integration tests cover modules, aliases and re-exports, annotations
+and mismatch, type and constructor registration, trait/impl and Starlet
+declarations, recursive values, destructuring and match failure, source
+ordering and legacy follow-up submissions. E4c and E4d still need the
+candidate-selection, application-site and cache work described in the E3
+handoff. Failed compilation rollback and incremental redefinition remain
+separate issues.
+
+The E4b follow-up checks local forward type references and previous REPL kinds.
+For types declared in the current input, the bridge records the kind derived
+from the parameter count by declaration ID before executing modules. This
+prevents a forward reference from transferring an older symbol-keyed kind.
+Constructor schemes remain registered in source order. Existing inference does
+not perform kind checking, and this does not add it. The temporary kind map
+is restored after the opt-in run, including on error.
+
+A direct test retrieves Starlet templates by ID for two same-name
+declarations and checks their types and bodies, then adds a third declaration
+in a later submission and verifies the original associations. A legacy-path
+test also exercises top-level destructuring and match failure.
+
+Module discovery recursively inserts both inline and file-backed children,
+including nested modules, into `discovered_module_items`. The kind collection
+therefore covers each discovered module's own items without another recursive
+walk. The forward-reference test checks an inline child and a nested inline
+child against later declarations in their enclosing modules.
 
 ### Step E1e: incremental state and history
 

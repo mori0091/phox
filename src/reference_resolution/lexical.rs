@@ -98,6 +98,24 @@ pub(super) fn resolve_global_pattern(
     Ok(pattern)
 }
 
+/// Resolve a global pattern and retain constructor providers used by it.
+pub(super) fn resolve_global_pattern_with_providers(
+    declarations: &DeclarationIndex,
+    imports: &ImportIndex,
+    module: &Path,
+    pattern: &Pat,
+) -> Result<(Pat, Vec<DeclarationId>), ResolutionError> {
+    let mut resolver = Resolver {
+        declarations, imports, module,
+        scopes: vec![HashSet::new()],
+        global_bindings: true,
+        providers: Some(Vec::new()),
+    };
+    let mut pattern = pattern.clone();
+    resolver.pattern(&mut pattern)?;
+    Ok((pattern, resolver.providers.unwrap()))
+}
+
 fn simple_name(path: &Path) -> Option<&str> {
     match path {
         Path::Relative(parts) => match parts.as_slice() {

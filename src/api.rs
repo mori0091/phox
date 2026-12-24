@@ -82,6 +82,8 @@ pub struct PhoxEngine {
     declaration_index: DeclarationIndex,
     import_index: ImportIndex,
     indexed_resolution: bool,
+    indexed_starlet_candidates: StarletCandidates,
+    indexed_type_kinds: HashMap<DeclarationId, Kind>,
 }
 
 impl PhoxEngine {
@@ -100,6 +102,8 @@ impl PhoxEngine {
             declaration_index: DeclarationIndex::default(),
             import_index: ImportIndex::default(),
             indexed_resolution: false,
+            indexed_starlet_candidates: StarletCandidates::default(),
+            indexed_type_kinds: HashMap::new(),
         };
 
         match phox.boot() {
@@ -362,6 +366,25 @@ impl PhoxEngine {
             &self.declaration_index,
             &self.import_index,
         )?;
+        if self.indexed_resolution {
+            // Type constructor kinds depend only on the declaration's parameter
+            // count. Record this input's occurrences before any module runs so
+            // a forward reference cannot read an older REPL kind by symbol.
+            for (path, source) in std::iter::once((&root_path, &items))
+                .chain(self.discovered_module_items.iter())
+            {
+                for item in source {
+                    if let ItemBody::Decl(Decl::RawType(raw)) = &item.body {
+                        let ids = self.declaration_index.ids_in_namespace(
+                            path, DeclarationNamespace::TypeConstructor, &raw.name);
+                        if let [id] = ids.as_slice() {
+                            self.indexed_type_kinds.insert(
+                                id.clone(), Kind::for_type_parameters(raw.params.len()));
+                        }
+                    }
+                }
+            }
+        }
         let result = self.run_items(module, &mut items);
         self.discovered_module_items.clear();
         result
@@ -413,8 +436,10 @@ impl PhoxEngine {
     /// compiler path remains unchanged.
     pub fn run_with_indexed_resolution(&mut self, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
         let previous = self.indexed_resolution;
+        let previous_kinds = std::mem::take(&mut self.indexed_type_kinds);
         self.indexed_resolution = true;
         let result = self.run(src);
+        self.indexed_type_kinds = previous_kinds;
         self.indexed_resolution = previous;
         result
     }
