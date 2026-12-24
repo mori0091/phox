@@ -176,6 +176,48 @@ Test polymorphic imports at multiple types, constructor patterns, type kinds,
 alias/re-export paths, and missing information when E4 connects the path.
 No historical type lookup or failed-input rollback is promised here.
 
+### Step E3: initial candidate adapter
+
+`PhoxEngine::overload_candidates` maps resolved member IDs to existing
+schemes using the owner in the primary trait constraint. For Starlets,
+`StarletCandidates::register` associates a typed template with its declaration
+ID while the source occurrence is known. A symbol alone cannot distinguish
+same-name overloads. `OverloadCandidate::inference_scheme` projects schemes
+for the existing overload constraint solver and retains the typed Starlet
+body and ID in the candidate.
+
+The adapter is standalone. The compiler does not yet register these
+associations or consume `WithCandidates`. When connecting the new path,
+preserve candidate identity through implementation application. The legacy
+application path searches by symbol and must not silently widen a restricted
+candidate set. E4 connects the compiler path.
+
+**E3 verification and application adapters**
+
+- Associate the ID with the typed Starlet template while compiling that
+  specific source item. The name check in `StarletCandidates::register` is
+  a consistency check only. Never reconstruct the association from names,
+  types, or the order of `StarletEnv::get_by_name`.
+- `constrain_overload_candidates` uses the existing solver with the full
+  constraints of each supplied candidate, including the primary trait bound.
+  It returns the selected ID for sufficiently constrained types.
+  `apply_overload_candidates` uses only the supplied candidates and returns
+  the selected ID, owner and expression. Trial unification uses a copy of
+  the type context.
+- `apply_trait_record` selects one complete impl using the canonical trait
+  head and record type. All fields come from that instantiated impl. Tests
+  cover two impls with distinct head-dependent field types and a different
+  trait with the same member names (updated in E3a).
+- Standalone tests restrict Starlet and trait candidates, check constraints
+  and application, and verify the selected body and owner. Starlet tests
+  supply source-paired typed fixtures explicitly.
+- E4 must register IDs at the actual typing point, attach and retain candidate
+  sets on resolved expressions, and use the selected ID during application.
+  Add end-to-end tests for imported/re-exported overloads, restricted candidates,
+  and trait records. Recursive application of selected bodies and cache keys
+  must also respect candidate identity. The legacy cache and application
+  paths remain unchanged until that connection.
+
 ### Step E3a: trait well-formedness
 
 Both the legacy and standalone type resolvers reject trait head parameters
@@ -184,8 +226,7 @@ absent from the union of member types. The shared check operates on
 across members; ADT parameters may remain unused.
 
 The E3 record fixture now uses head-dependent function types and distinct
-implementations. E3b remains responsible for impl completeness and overlap
-rules, including constrained impls. E3c–E3e remain open. No compiler-path
+implementations. E3c–E3e remain open. No compiler-path
 integration of the candidate adapter has been performed.
 
 Verification: the trait, trait well-formedness, reference types, overload
@@ -204,7 +245,34 @@ for the same trait. Residual requirements do not disambiguate overlapping
 heads. The legacy resolver also checks before inferring the body.
 
 The existing solver and residual constraint handling are unchanged.
-E3c–E3e remain open.
+
+### Step E3c: resolved overload constraints
+
+The standalone adapter creates a resolved overload constraint with each
+declaration ID paired with its projected scheme. The existing overload
+type-matching and instantiation logic is shared. Narrowing preserves the
+IDs, and `solve_with_residual_and_selections` reports the selected ID
+and caller-provided site ID. Ordinary solver calls reject resolved overloads
+with `UntrackedOverloadSelection` before processing them.
+
+In `infer.rs`, a single impl-member match emits the primary bound and its
+requirements. With multiple matches, the legacy overload solver selects an
+impl member scheme and emits only its requirements. Its head is already
+represented by the selected impl. Trait records similarly emit one bound
+for the whole record.
+For trait references, the adapter looks up impl member schemes using the
+resolved trait owner, pairing each scheme with the member declaration ID.
+Multiple impls may therefore carry the same declaration ID. Starlets retain
+their occurrence-specific templates. The original singleton/overloaded
+distinction survives narrowing, so primary and requires constraints are
+emitted as in the legacy inference path. The legacy path is unchanged.
+Selection identifies a declaration, and application must also wait for
+the residual constraints to be resolved.
+
+Site IDs must distinguish reference occurrences in the caller's inference
+run. When integrating polymorphic instantiation or copied ASTs, the caller
+must maintain the mapping to the corresponding expression instance.
+E3d–E3e and compiler-path integration remain open.
 
 ### Step E1e: incremental state and history
 

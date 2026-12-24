@@ -23,6 +23,7 @@ pub enum Error {
     // ---- from `infer_*`
     TypeMismatch(Type, Type),
     NoMatchingOverload(Expr),
+    UntrackedOverloadSelection(OverloadSiteId),
     RecursiveType,
 
     UnboundVariable(Symbol),
@@ -118,6 +119,9 @@ impl fmt::Display for Error {
             }
             Error::NoMatchingOverload(expr) => {
                 write!(f, "no matching overload for `{}`", expr)
+            }
+            Error::UntrackedOverloadSelection(site) => {
+                write!(f, "overload site {} requires a selection-aware solver", site.0)
             }
             Error::RecursiveType => {
                 write!(f, "recursive type")

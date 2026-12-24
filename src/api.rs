@@ -23,6 +23,8 @@ mod bootstrap;
 use bootstrap::*;
 
 mod discovery;
+mod candidate_application;
+mod overload_candidates;
 mod provider_types;
 #[cfg(test)]
 mod shadow_tests;
@@ -33,6 +35,10 @@ pub use discovery::{
     ImportRoute, ImportTarget, ModuleImportRoute,
 };
 pub use provider_types::{ProviderTypeError, ProviderTypeInfo};
+pub use candidate_application::{AppliedOverload, CandidateApplicationError};
+pub use overload_candidates::{
+    OverloadCandidate, OverloadCandidateError, StarletCandidates,
+};
 
 pub mod loader;
 use loader::*;

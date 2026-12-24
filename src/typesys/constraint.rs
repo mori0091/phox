@@ -21,6 +21,15 @@ impl Constraint {
     pub fn overloaded(name: &Symbol, ty: &Type, tmpls: &Vec<SchemeTemplate<Type>>) -> Self {
         Self::Ty(TypeConstraint::Overloaded(name.clone(), ty.clone(), tmpls.clone()))
     }
+    pub fn resolved_overloaded(
+        site: OverloadSiteId,
+        name: &Symbol,
+        ty: &Type,
+        candidates: Vec<(DeclarationId, SchemeTemplate<Type>)>,
+    ) -> Self {
+        let single = candidates.len() == 1;
+        Self::Ty(TypeConstraint::ResolvedOverloaded(site, name.clone(), ty.clone(), candidates, single))
+    }
 }
 
 impl FreeVars for Constraint {
