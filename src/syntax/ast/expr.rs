@@ -16,11 +16,16 @@ pub enum TypeAnnotation {
 pub enum OverloadState {
     Pending(OverloadSiteId),
     Selected(StoredOverloadSelection),
+    TraitRecord(Option<StoredImplSelection>),
 }
 
 impl FreeVars for OverloadState {
     fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
-        if let Self::Selected(selection) = self { selection.free_vars(ctx, acc); }
+        match self {
+            Self::Selected(selection) => selection.free_vars(ctx, acc),
+            Self::TraitRecord(Some(selection)) => selection.free_vars(ctx, acc),
+            _ => {}
+        }
     }
 }
 
@@ -29,6 +34,7 @@ impl Repr for OverloadState {
         match self {
             Self::Pending(site) => Self::Pending(*site),
             Self::Selected(selection) => Self::Selected(selection.repr(ctx)),
+            Self::TraitRecord(selection) => Self::TraitRecord(selection.as_ref().map(|s| s.repr(ctx))),
         }
     }
 }
@@ -38,6 +44,7 @@ impl ApplySubst for OverloadState {
         match self {
             Self::Pending(site) => Self::Pending(*site),
             Self::Selected(selection) => Self::Selected(selection.apply_subst(subst)),
+            Self::TraitRecord(selection) => Self::TraitRecord(selection.as_ref().map(|s| s.apply_subst(subst))),
         }
     }
 }
@@ -47,6 +54,7 @@ impl RenameForPretty for OverloadState {
         match self {
             Self::Pending(site) => Self::Pending(*site),
             Self::Selected(selection) => Self::Selected(selection.rename_var(map)),
+            Self::TraitRecord(selection) => Self::TraitRecord(selection.as_ref().map(|s| s.rename_var(map))),
         }
     }
 }

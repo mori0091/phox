@@ -7,6 +7,7 @@ use crate::reference_resolution::TypeResolver;
 pub(super) struct IndexedOverloads {
     next_site: u64,
     selections: HashMap<OverloadSiteId, OverloadSelection>,
+    trait_selections: Vec<(TraitHead, StoredImplSelection)>,
     #[cfg(test)]
     inspection: Option<Vec<(OverloadSiteId, Vec<DeclarationId>)>>,
 }
@@ -120,13 +121,15 @@ fn expression(expr: &Expr) -> Result<(), Error> {
             }
             Ok(())
         }
-        ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => Err(unsupported("trait records")),
+        ExprBody::TraitRecord(_) => Ok(()),
+        ExprBody::RawTraitRecord(_) => Err(unsupported("unresolved trait records")),
     }
 }
 
 fn freeze_expression_selections(
     expr: &mut Expr,
     selections: &HashMap<OverloadSiteId, OverloadSelection>,
+    trait_selections: &[(TraitHead, StoredImplSelection)],
     ctx: &mut UnifiedContext,
 ) -> Result<(), Error> {
     if let Some(OverloadState::Pending(site)) = &expr.overload {
@@ -137,30 +140,39 @@ fn freeze_expression_selections(
             return Err(Error::Message(format!("missing overload selection at {site:?}")));
         }
     }
+    if let (Some(OverloadState::TraitRecord(slot)), ExprBody::TraitRecord(head)) =
+        (&mut expr.overload, &expr.body)
+    {
+        if slot.is_none() {
+            let head = head.repr(ctx);
+            *slot = trait_selections.iter().find_map(|(candidate, selection)|
+                (candidate.repr(ctx) == head).then(|| selection.repr(ctx)));
+        }
+    }
     match &mut expr.body {
         ExprBody::Abs(_, body) | ExprBody::TupleAccess(body, _) | ExprBody::FieldAccess(body, _) =>
-            freeze_expression_selections(body, selections, ctx)?,
+            freeze_expression_selections(body, selections, trait_selections, ctx)?,
         ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
-            freeze_expression_selections(a, selections, ctx)?;
-            freeze_expression_selections(b, selections, ctx)?;
+            freeze_expression_selections(a, selections, trait_selections, ctx)?;
+            freeze_expression_selections(b, selections, trait_selections, ctx)?;
         }
         ExprBody::If(a, b, c) => {
-            freeze_expression_selections(a, selections, ctx)?;
-            freeze_expression_selections(b, selections, ctx)?;
-            freeze_expression_selections(c, selections, ctx)?;
+            freeze_expression_selections(a, selections, trait_selections, ctx)?;
+            freeze_expression_selections(b, selections, trait_selections, ctx)?;
+            freeze_expression_selections(c, selections, trait_selections, ctx)?;
         }
         ExprBody::Match(value, arms) => {
-            freeze_expression_selections(value, selections, ctx)?;
-            for (_, body) in arms { freeze_expression_selections(body, selections, ctx)?; }
+            freeze_expression_selections(value, selections, trait_selections, ctx)?;
+            for (_, body) in arms { freeze_expression_selections(body, selections, trait_selections, ctx)?; }
         }
         ExprBody::Con(_, args) | ExprBody::Array(args) | ExprBody::Tuple(args) => {
-            for arg in args { freeze_expression_selections(arg, selections, ctx)?; }
+            for arg in args { freeze_expression_selections(arg, selections, trait_selections, ctx)?; }
         }
         ExprBody::Record(fields) => {
-            for (_, value) in fields { freeze_expression_selections(value, selections, ctx)?; }
+            for (_, value) in fields { freeze_expression_selections(value, selections, trait_selections, ctx)?; }
         }
         ExprBody::Block(items) => {
-            for item in items { freeze_item_selections(item, selections, ctx)?; }
+            for item in items { freeze_item_selections(item, selections, trait_selections, ctx)?; }
         }
         ExprBody::Lit(_) | ExprBody::Builtin(_) | ExprBody::Var(_)
         | ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => {}
@@ -171,13 +183,14 @@ fn freeze_expression_selections(
 fn freeze_item_selections(
     item: &mut Item,
     selections: &HashMap<OverloadSiteId, OverloadSelection>,
+    trait_selections: &[(TraitHead, StoredImplSelection)],
     ctx: &mut UnifiedContext,
 ) -> Result<(), Error> {
     match &mut item.body {
         ItemBody::Stmt(Stmt::Let(_, expr) | Stmt::LetRec(_, expr)) =>
-            freeze_expression_selections(expr, selections, ctx)?,
+            freeze_expression_selections(expr, selections, trait_selections, ctx)?,
         ItemBody::Expr(expr) =>
-            freeze_expression_selections(expr, selections, ctx)?,
+            freeze_expression_selections(expr, selections, trait_selections, ctx)?,
         // Declarations are finalized when their own schemes are inferred.
         ItemBody::Decl(_) => {}
     }
@@ -250,6 +263,23 @@ fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol)
 }
 
 impl PhoxEngine {
+    pub(crate) fn record_trait_selection(&mut self, head: TraitHead, implementation: ImplHandle, subst: Subst) {
+        if let Some(state) = &mut self.indexed_overloads {
+            let mut substitution: Vec<_> = subst.into_iter().collect();
+            substitution.sort_by_key(|(var, _)| *var);
+            state.trait_selections.push((head, StoredImplSelection {
+                implementation, substitution,
+            }));
+        }
+    }
+
+    pub(crate) fn trait_selection(&mut self, head: &TraitHead) -> Option<StoredImplSelection> {
+        let head = head.repr(&mut self.ctx);
+        self.indexed_overloads.as_ref()?.trait_selections.iter().find_map(|(candidate, selection)| {
+            (candidate.repr(&mut self.ctx) == head).then(|| selection.repr(&mut self.ctx))
+        })
+    }
+
     pub(crate) fn specialize_indexed_selection(&mut self, selection: &StoredOverloadSelection) -> Expr {
         let subst = selection.repr(&mut self.ctx).substitution();
         if let Some(implementation) = &selection.implementation {
@@ -269,14 +299,14 @@ impl PhoxEngine {
 
     pub(crate) fn freeze_overload_expression(&mut self, expr: &mut Expr) -> Result<(), Error> {
         if let Some(state) = &self.indexed_overloads {
-            freeze_expression_selections(expr, &state.selections, &mut self.ctx)?;
+            freeze_expression_selections(expr, &state.selections, &state.trait_selections, &mut self.ctx)?;
         }
         Ok(())
     }
 
     pub(crate) fn freeze_overload_items(&mut self, items: &mut [Item]) -> Result<(), Error> {
         if let Some(state) = &self.indexed_overloads {
-            for item in items { freeze_item_selections(item, &state.selections, &mut self.ctx)?; }
+            for item in items { freeze_item_selections(item, &state.selections, &state.trait_selections, &mut self.ctx)?; }
         }
         Ok(())
     }
@@ -559,6 +589,45 @@ impl PhoxEngine {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn definition_time_record_evidence_is_specialized_per_instance() {
+        let mut engine = PhoxEngine::new();
+        engine.run_with_indexed_resolution(r#"
+            *let record_id_e4d = \x. x;
+            trait SavedRecordE4d a { saved_field_e4d : a -> Int; };
+            impl SavedRecordE4d (Option a) {
+                saved_field_e4d = \x. { let y = record_id_e4d x; 10 };
+            };
+            *let saved_record_e4d = \x. { let y = (x) : a; @{SavedRecordE4d (Option a)} };
+            0
+        "#).unwrap();
+        let root = Path::absolute(vec!["__main__"]);
+        let id = engine.declaration_index.ids_in_namespace(
+            &root, DeclarationNamespace::Starlet, "saved_record_e4d"
+        ).pop().unwrap();
+        let scheme = engine.indexed_starlet_candidates.template(&id).unwrap().scheme_ref().clone();
+        for ty in [Type::int(), Type::bool_()] {
+            let (_, instance) = scheme.instantiate(&mut engine.ctx);
+            let Type::Fun(arg, _) = instance.ty else { panic!("expected function") };
+            engine.ctx.ty.unify(&arg, &ty).unwrap();
+            let instance = instance.expr.repr(&mut engine.ctx);
+            let ExprBody::Abs(_, body) = instance.body else { panic!("expected lambda") };
+            let ExprBody::Block(items) = body.body else { panic!("expected block") };
+            let ItemBody::Expr(record) = &items.last().unwrap().body else { panic!("expected record") };
+            let Some(OverloadState::TraitRecord(Some(selection))) = &record.overload else {
+                panic!("definition-time evidence missing");
+            };
+            assert!(selection.substitution.iter().any(|(_, value)| *value == ty));
+            let subst = selection.substitution.iter().cloned().collect();
+            let implementation = selection.implementation.template().scheme_ref().target
+                .apply_subst(&subst).repr(&mut engine.ctx);
+            let mut selections = Vec::new();
+            saved_selections(&implementation.members[0].1, &mut selections);
+            assert!(selections.iter().any(|s| s.substitution.iter().any(|(_, value)|
+                *value == implementation.head.params[0])));
+        }
+    }
+
     #[test]
     fn probe_e4d3_requires_chain() {
         use super::*;

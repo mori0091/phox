@@ -602,6 +602,28 @@ Independent indexed environments also verify wildcard imports of both owners
 report an ambiguous variable, and importing either owner alone evaluates to
 that owner's result (101 or 202, both Int).
 
+### E4d-4 — trait record specialization
+
+The indexed solver records the impl handle and substitution when a trait
+bound resolves. A record retains this evidence if resolved at definition
+time. Deferred records use the same full-head lookup after the instantiated
+requires have been solved. Evidence attached to templates undergoes ordinary
+type substitution. All fields come from one specialized impl.
+
+Legacy templates retain their existing application path. A legacy submission
+using a deferred indexed record also falls back to legacy application because
+legacy inference does not collect indexed evidence. Indexed cache reuse remains
+disabled for E4d-5.
+
+The indexed trait-record test covers concrete and polymorphic records,
+multi-stage templates, impl bodies, multiple records, MPTC, missing impls,
+and comparison with legacy evaluation.
+
+The follow-up inspects definition-time evidence for a polymorphic record.
+Independent Int and Bool instantiations specialize both the impl substitution
+and the nested member selection. Missing requires through direct, nested
+Starlet and impl uses produce MissingImpl during inference.
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.

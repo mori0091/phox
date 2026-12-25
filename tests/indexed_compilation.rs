@@ -78,14 +78,11 @@ fn indexed_ordinary_values_reach_inference_and_vm() {
         .unwrap();
     assert_eq!(value.to_string(), "7");
 
-    // Unsupported constructs are diagnosed before inference begins.
-    assert!(engine
-        .run_with_indexed_resolution("let rejected_e4 = 1; @{Eq Int}")
-        .is_err());
-    assert!(engine.run_with_indexed_resolution("rejected_e4").is_err());
+    let (_, ty) = engine.run_with_indexed_resolution("@{Eq Int}").unwrap();
+    assert!(ty.to_string().contains("Bool"));
     assert!(engine
         .run_with_indexed_resolution("trait UnsupportedRecordE4 a { field_e4 : a -> a; }; @{UnsupportedRecordE4 Int}")
-        .is_err());
+        .is_err()); // no impl
     // The default path is restored even after an error.
     assert_eq!(engine.run("1 + 2").unwrap().0.to_string(), "3");
     // A retained import route must not silently read the new declaration's type.

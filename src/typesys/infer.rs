@@ -664,6 +664,9 @@ pub fn infer_expr(
             unreachable!()
         }
         ExprBody::TraitRecord(head) => {
+            if phox.indexed_overloads_active() {
+                expr.overload = Some(OverloadState::TraitRecord(None));
+            }
             // eprintln!("TraitRecord({:?})", head);
             // eprintln!("  {}", head.pretty());
             match trait_members(phox, module, head) {

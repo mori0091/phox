@@ -77,6 +77,25 @@ pub fn apply_trait_impls_expr(
             expr.overload = None;
             return Ok(());
         }
+        Some(OverloadState::TraitRecord(None)) if !phox.indexed_overloads_active() => {
+            // A later legacy submission can instantiate an indexed template.
+            // Its solver does not retain indexed evidence.
+            expr.overload = None;
+        }
+        Some(OverloadState::TraitRecord(selection)) => {
+            let ExprBody::TraitRecord(head) = &expr.body else {
+                panic!("trait record selection on a non-record expression");
+            };
+            let selection = selection.clone().or_else(|| phox.trait_selection(head))
+                .unwrap_or_else(|| panic!("type-checked trait record must have impl evidence: {:?}", head.repr(&mut phox.ctx)));
+            let subst = selection.repr(&mut phox.ctx).substitution.into_iter().collect();
+            let implementation = selection.implementation.template().scheme_ref().target
+                .apply_subst(&subst).repr(&mut phox.ctx);
+            let fields = implementation.members.into_iter().map(|(name, value, _)| (name.to_string(), value)).collect();
+            expr.body = ExprBody::Record(fields);
+            expr.overload = None;
+            return apply_trait_impls_expr(phox, module, expr);
+        }
         None if matches!(expr.body, ExprBody::Var(Symbol::WithCandidates { .. })) =>
             panic!("indexed overload missing selection after type checking"),
         None => {}

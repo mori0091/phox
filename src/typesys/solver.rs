@@ -5,6 +5,39 @@ use crate::syntax::ast::*;
 use crate::module::*;
 use super::*;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StoredImplSelection {
+    pub implementation: ImplHandle,
+    pub substitution: Vec<(Var, Type)>,
+}
+
+impl FreeVars for StoredImplSelection {
+    fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
+        for (_, ty) in &self.substitution { ty.free_vars(ctx, acc); }
+    }
+}
+impl Repr for StoredImplSelection {
+    fn repr(&self, ctx: &mut UnifiedContext) -> Self {
+        let mut result = self.clone();
+        for (_, ty) in &mut result.substitution { *ty = ty.repr(ctx); }
+        result
+    }
+}
+impl ApplySubst for StoredImplSelection {
+    fn apply_subst(&self, subst: &Subst) -> Self {
+        let mut result = self.clone();
+        for (_, ty) in &mut result.substitution { *ty = ty.apply_subst(subst); }
+        result
+    }
+}
+impl RenameForPretty for StoredImplSelection {
+    fn rename_var(&self, map: &mut VarNameMap) -> Self {
+        let mut result = self.clone();
+        for (_, ty) in &mut result.substitution { *ty = ty.rename_var(map); }
+        result
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverloadSelection {
     pub site: OverloadSiteId,
@@ -278,7 +311,7 @@ impl Solver for TypeConstraint {
                     let mut dummy_ctx = phox.ctx.clone();
                     let cands = candidates.iter().map(
                         |tmpl| {
-                            let sch = tmpl.fresh_copy(&mut dummy_ctx);
+                            let sch = tmpl.template().fresh_copy(&mut dummy_ctx);
                             Scheme {
                                 vars: vec![],
                                 constraints: sch.constraints.clone(),
@@ -329,8 +362,9 @@ fn solve_trait_bound(
         0 => Err(Error::MissingImpl(head.clone())),
         1 => {
             let tmpl = &candidates[0];
-            let sch = tmpl.fresh_copy(&mut phox.ctx);
-            let (constraints, typed_impl) = sch.instantiate(&mut phox.ctx);
+            let (subst, constraints, typed_impl) =
+                tmpl.template().scheme_ref().instantiate_with_subst(&mut phox.ctx);
+            phox.record_trait_selection(head.clone(), tmpl.clone(), subst);
             let mut cs = head.params
                              .iter()
                              .zip(typed_impl.head.params.iter())
@@ -344,7 +378,7 @@ fn solve_trait_bound(
             let mut dummy_ctx = phox.ctx.clone();
             let cands = candidates.iter().map(
                 |tmpl| {
-                    let sch = tmpl.fresh_copy(&mut dummy_ctx);
+                    let sch = tmpl.template().fresh_copy(&mut dummy_ctx);
                     Scheme {
                         vars: vec![],
                         constraints: sch.constraints.clone(),
@@ -363,22 +397,22 @@ fn solve_trait_bound(
 fn lookup_impls_by_trait_head(
     phox: &mut PhoxEngine,
     head: &TraitHead
-) -> Vec<SchemeTemplate<TypedImpl>> {
+) -> Vec<ImplHandle> {
     let mut candidates = Vec::new();
-    for tmpl in phox.impl_env.iter() {
-        let sch = tmpl.scheme_ref();
+    for tmpl in phox.impl_env.handles_by_name(&head.name) {
+        let sch = tmpl.template().scheme_ref();
         if head.name == sch.target.head.name
             && head.params.len() == sch.target.head.params.len()
         {
             let mut try_ctx = phox.ctx.clone();
-            let sch = tmpl.fresh_copy(&mut try_ctx);
+            let sch = tmpl.template().fresh_copy(&mut try_ctx);
             let (_, typed_impl) = sch.instantiate(&mut try_ctx);
             let ok = head.params
                 .iter()
                 .zip(typed_impl.head.params.iter())
                 .all(|(t1, t2)| try_ctx.ty.unify(t1, t2).is_ok());
             if ok {
-                candidates.push(tmpl.clone())
+                candidates.push(tmpl)
             }
         }
     }
