@@ -576,6 +576,32 @@ E4e should review the repeated AST walks in the indexed bridge and consider
 sharing existing traversal code as the supported syntax grows. No general
 visitor is introduced in E4d-2.
 
+### E4d-3 — direct selected application
+
+Indexed selections now specialize the registered Starlet or the held impl
+target with the saved substitution. Nested selections are applied recursively.
+The indexed run bypasses the legacy specialization cache. Legacy templates
+without selections continue through the existing application path.
+
+The multi-level requires probe compares legacy and indexed `*let → *let →
+trait member` and `impl → *let → trait member`. Both retain requires and
+reject an unsatisfied Eq bound with MissingImpl during inference. The
+selected-application test exercises multiple Starlet occurrences, nested
+polymorphic instantiation and distinct MPTC impls.
+
+Indexed trait records remain unsupported until E4d-4. Cache identity and
+reuse remain for E4d-5.
+
+The follow-up runs both multi-level requires cases through actual indexed
+  application, lowering and VM evaluation, comparing type and value with
+  the legacy path. A qualified member test uses two owners with the same
+  member name and type. Indexed calls return distinct results; the legacy
+  name lookup returns two candidates with identical member types.
+
+Independent indexed environments also verify wildcard imports of both owners
+report an ambiguous variable, and importing either owner alone evaluates to
+that owner's result (101 or 202, both Int).
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.

@@ -80,7 +80,7 @@ fn indexed_ordinary_values_reach_inference_and_vm() {
 
     // Unsupported constructs are diagnosed before inference begins.
     assert!(engine
-        .run_with_indexed_resolution("let rejected_e4 = 1; 1 + 2")
+        .run_with_indexed_resolution("let rejected_e4 = 1; @{Eq Int}")
         .is_err());
     assert!(engine.run_with_indexed_resolution("rejected_e4").is_err());
     assert!(engine
@@ -183,7 +183,7 @@ fn indexed_declarations_modules_and_type_annotations() {
     assert_eq!(engine.run("use contract_e4b::*; remote_e4b true").unwrap().0.to_string(), "true");
 
     // Declaration processing associates each Starlet occurrence with its
-    // inferred template. Indexed overload use remains gated until E4c.
+    // inferred template for each occurrence.
     engine.run_with_indexed_resolution(r#"
         *let choice_e4b = \x. (x) : Int;
         *let choice_e4b = \x. (x) : Bool;

@@ -12,14 +12,6 @@ pub(super) struct IndexedOverloads {
 }
 
 impl IndexedOverloads {
-    pub(super) fn next_site(&self) -> u64 {
-        self.next_site
-    }
-
-    pub(super) fn has_sites_since(&self, first: u64) -> bool {
-        self.next_site != first
-    }
-
     #[cfg(test)]
     pub(super) fn inspect_only(&self) -> bool {
         self.inspection.is_some()
@@ -258,6 +250,23 @@ fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol)
 }
 
 impl PhoxEngine {
+    pub(crate) fn specialize_indexed_selection(&mut self, selection: &StoredOverloadSelection) -> Expr {
+        let subst = selection.repr(&mut self.ctx).substitution();
+        if let Some(implementation) = &selection.implementation {
+            let declaration = self.declaration_index.get(&selection.declaration)
+                .expect("selected trait member must exist");
+            let member = Symbol::trait_member(&declaration.name);
+            let implementation = implementation.template().scheme_ref().target.apply_subst(&subst)
+                .repr(&mut self.ctx);
+            implementation.members.into_iter().find(|(name, _, _)| *name == member)
+                .expect("selected impl must contain its member").1
+        } else {
+            let template = self.indexed_starlet_candidates.template(&selection.declaration)
+                .expect("selected Starlet must be registered");
+            template.scheme_ref().target.apply_subst(&subst).expr.repr(&mut self.ctx)
+        }
+    }
+
     pub(crate) fn freeze_overload_expression(&mut self, expr: &mut Expr) -> Result<(), Error> {
         if let Some(state) = &self.indexed_overloads {
             freeze_expression_selections(expr, &state.selections, &mut self.ctx)?;
@@ -550,6 +559,60 @@ impl PhoxEngine {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn probe_e4d3_requires_chain() {
+        use super::*;
+        let mut engine = PhoxEngine::new();
+        engine.run(r#"
+            trait ProbeNeed a { probe_need : a -> Bool; };
+            impl ProbeNeed (Option a) {
+                probe_need = \x. @{Eq (Option a)}.(==) x x;
+            };
+            trait ProbeWrap a { probe_wrap : a -> Bool; };
+            0
+        "#).unwrap();
+        engine.run(r#"
+            *let legacy_inner_probe = \x. probe_need x;
+            *let legacy_outer_probe = \x. legacy_inner_probe x;
+            trait LegacyWrapProbe a { legacy_wrap_probe : a -> Bool; };
+            impl LegacyWrapProbe (Option a) { legacy_wrap_probe = \x. legacy_outer_probe x; };
+            0
+        "#).unwrap();
+        let source = r#"
+            *let probe_inner = \x. probe_need x;
+            *let probe_outer = \x. probe_inner x;
+            impl ProbeWrap (Option a) { probe_wrap = \x. probe_outer x; };
+            0
+        "#;
+        let (result, _) = inspect_indexed(&mut engine, source);
+        result.unwrap();
+        let root = Path::absolute(vec!["__main__"]);
+        for name in ["legacy_inner_probe", "legacy_outer_probe", "probe_inner", "probe_outer"] {
+            let id = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, name).pop().unwrap();
+            assert!(!engine.indexed_starlet_candidates.template(&id).unwrap().scheme_ref().constraints.requires.is_empty(), "{name}");
+        }
+        let legacy_good = engine.run("(legacy_outer_probe (Some 1), legacy_wrap_probe (Some 1))");
+        assert!(legacy_good.is_ok(), "{legacy_good:?}");
+        let (result, _) = inspect_indexed(&mut engine, "(probe_outer (Some 1), probe_wrap (Some 1))");
+        result.unwrap();
+        let (legacy_value, legacy_type) = engine.run(
+            "(legacy_outer_probe (Some 1), legacy_wrap_probe (Some 1))"
+        ).unwrap();
+        let (indexed_value, indexed_type) = engine.run_with_indexed_resolution(
+            "(probe_outer (Some 1), probe_wrap (Some 1))"
+        ).unwrap();
+        assert_eq!(indexed_type.to_string(), legacy_type.to_string());
+        assert_eq!(indexed_value.to_string(), legacy_value.to_string());
+        assert_eq!(indexed_value.to_string(), "(true, true)");
+        let legacy_bad = engine.run("legacy_outer_probe (Some (\\x. x))");
+        assert!(matches!(legacy_bad, Err(Error::MissingImpl(_))), "{legacy_bad:?}");
+        let (bad, _) = inspect_indexed(&mut engine, "probe_outer (Some (\\x. x))");
+        assert!(matches!(bad, Err(Error::MissingImpl(_))), "{bad:?}");
+        let legacy_bad_impl = engine.run("legacy_wrap_probe (Some (\\x. x))");
+        assert!(matches!(legacy_bad_impl, Err(Error::MissingImpl(_))), "{legacy_bad_impl:?}");
+        let (bad_impl, _) = inspect_indexed(&mut engine, "probe_wrap (Some (\\x. x))");
+        assert!(matches!(bad_impl, Err(Error::MissingImpl(_))), "{bad_impl:?}");
+    }
     use super::*;
     use crate::reference_resolution::ResolutionError;
 
@@ -861,23 +924,22 @@ mod tests {
         assert_eq!(engine.run("e4c_only 7").unwrap().0.to_string(), "7");
 
         // A parent site must not stop a child with no overloads.
-        let error = engine.run_with_indexed_resolution(
+        let (value, _) = engine.run_with_indexed_resolution(
             "e4c_only 7; mod plain_e4c { let x = 1; }; 0"
-        ).unwrap_err();
-        assert!(error.to_string().contains("requires E4d"), "{error}");
+        ).unwrap();
+        assert_eq!(value.to_string(), "0");
         let child = Path::absolute(vec!["__main__", "plain_e4c"]);
         let ids = engine.declaration_index.ids_in_namespace(&child, DeclarationNamespace::Value, "x");
         assert_eq!(ids.len(), 1);
         assert!(engine.provider_type_info(&ids[0]).is_ok());
-        // The child must have passed application and lowering and installed
-        // its global before the parent's E4d guard stopped compilation.
+        // The child installed its global.
         assert_eq!(engine.run("plain_e4c::x").unwrap().0.to_string(), "1");
 
-        // A child with its own site must stop before legacy application.
-        let error = engine.run_with_indexed_resolution(
+        let (value, _) = engine.run_with_indexed_resolution(
             "mod overloaded_e4c { let x = ::__main__::e4c_only 7; }; 0"
-        ).unwrap_err();
-        assert!(error.to_string().contains("requires E4d"), "{error}");
+        ).unwrap();
+        assert_eq!(value.to_string(), "0");
+        assert_eq!(engine.run("overloaded_e4c::x").unwrap().0.to_string(), "7");
         assert!(!engine.indexed_resolution);
         assert!(engine.indexed_overloads.is_none());
         assert_eq!(engine.run("e4c_only 8").unwrap().0.to_string(), "8");

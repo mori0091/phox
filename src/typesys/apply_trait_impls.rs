@@ -68,6 +68,19 @@ pub fn apply_trait_impls_expr(
     module: &RefModule,
     expr: &mut Expr,
 ) -> Result<(), Error> {
+    match &expr.overload {
+        Some(OverloadState::Pending(_)) => panic!("pending overload after type checking"),
+        Some(OverloadState::Selected(selection)) => {
+            let mut body = phox.specialize_indexed_selection(selection);
+            apply_trait_impls_expr(phox, module, &mut body)?;
+            expr.body = body.body;
+            expr.overload = None;
+            return Ok(());
+        }
+        None if matches!(expr.body, ExprBody::Var(Symbol::WithCandidates { .. })) =>
+            panic!("indexed overload missing selection after type checking"),
+        None => {}
+    }
     let ty = {
         let t = expr.ty.as_ref().ok_or_else(|| Error::MissingType(Symbol::Local(expr.to_string())))?;
         &t.repr(&mut phox.ctx)
@@ -134,7 +147,7 @@ pub fn apply_trait_impls_expr(
         ExprBody::Var(name) => {
             if phox.get_infer_ctx(module).is_trait_member(name) {
                 let key = SpecializedCache::make_key(name, ty);
-                if let Some(cached_expr_inst_body) = phox.cache.query(&key) {
+                if let Some(cached_expr_inst_body) = (!phox.indexed_overloads_active()).then(|| phox.cache.query(&key)).flatten() {
                     expr.body = cached_expr_inst_body.clone();
                     return Ok(())
                 }
@@ -188,7 +201,7 @@ pub fn apply_trait_impls_expr(
 
                             apply_trait_impls_expr(phox, module, &mut expr_inst)?;
                         }
-                        phox.cache.register(key, expr_inst.body.clone());
+                        if !phox.indexed_overloads_active() { phox.cache.register(key, expr_inst.body.clone()); }
                         expr.body = expr_inst.body;
                         // expr.ty は既に推論済みなのでそのままでOK
                     }
@@ -202,7 +215,7 @@ pub fn apply_trait_impls_expr(
             }
             else if phox.starlet_env.is_starlet(&name) {
                 let key = SpecializedCache::make_key(name, ty);
-                if let Some(cached_expr_inst_body) = phox.cache.query(&key) {
+                if let Some(cached_expr_inst_body) = (!phox.indexed_overloads_active()).then(|| phox.cache.query(&key)).flatten() {
                     expr.body = cached_expr_inst_body.clone();
                     return Ok(())
                 }
@@ -259,7 +272,7 @@ pub fn apply_trait_impls_expr(
 
                             apply_trait_impls_expr(phox, module, &mut expr_inst)?;
                         }
-                        phox.cache.register(key, expr_inst.body.clone());
+                        if !phox.indexed_overloads_active() { phox.cache.register(key, expr_inst.body.clone()); }
                         expr.body = expr_inst.body;
                         // expr.ty は既に推論済みなのでそのままでOK
                     }
@@ -284,7 +297,7 @@ pub fn apply_trait_impls_expr(
         ExprBody::TraitRecord(head) => {
             // eprintln!("[apply] @{{{}}}: {}", head, ty.repr(&mut phox.ctx));
             let key = SpecializedCache::make_key(&head.name, ty);
-            if let Some(cached_expr_inst_body) = phox.cache.query(&key) {
+            if let Some(cached_expr_inst_body) = (!phox.indexed_overloads_active()).then(|| phox.cache.query(&key)).flatten() {
                 expr.body = cached_expr_inst_body.clone();
                 return Ok(())
             }
@@ -305,7 +318,7 @@ pub fn apply_trait_impls_expr(
             resolve_expr(phox, module, symbol_env, param_map, expr)?;
 
             apply_trait_impls_expr(phox, module, expr)?;
-            phox.cache.register(key, expr.body.clone());
+            if !phox.indexed_overloads_active() { phox.cache.register(key, expr.body.clone()); }
         }
         ExprBody::Lit(_) => {}
     }

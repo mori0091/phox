@@ -274,7 +274,6 @@ impl PhoxEngine {
 
     /// Resolve and infer type scheme for each items.
     pub fn compile_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<TypeScheme, Error> {
-        let first_site = self.indexed_overloads.as_ref().map(|state| state.next_site());
         #[cfg(feature = "debug-log")]
         {
             let mod_path = module.borrow().path();
@@ -307,9 +306,6 @@ impl PhoxEngine {
         if self.indexed_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
             let icx = &mut self.get_infer_ctx(module);
             return Ok(generalize(&mut self.ctx, icx, &ty));
-        }
-        if first_site.is_some_and(|first| self.indexed_overloads.as_ref().is_some_and(|state| state.has_sites_since(first))) {
-            return Err(Error::Message("indexed overload implementation application requires E4d".into()));
         }
 
         // -------------------------------------------------------------------

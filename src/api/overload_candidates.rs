@@ -33,7 +33,6 @@ impl StarletCandidates {
         self.registration_errors.push(error);
     }
 
-    #[cfg(test)]
     pub(super) fn template(&self, id: &DeclarationId) -> Option<&SchemeTemplate<TypedStarlet>> {
         self.templates.get(id)
     }
