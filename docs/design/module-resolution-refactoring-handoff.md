@@ -612,8 +612,7 @@ type substitution. All fields come from one specialized impl.
 
 Legacy templates retain their existing application path. A legacy submission
 using a deferred indexed record also falls back to legacy application because
-legacy inference does not collect indexed evidence. Indexed cache reuse remains
-disabled for E4d-5.
+legacy inference does not collect indexed evidence.
 
 The indexed trait-record test covers concrete and polymorphic records,
 multi-stage templates, impl bodies, multiple records, MPTC, missing impls,
@@ -623,6 +622,31 @@ The follow-up inspects definition-time evidence for a polymorphic record.
 Independent Int and Bool instantiations specialize both the impl substitution
 and the nested member selection. Missing requires through direct, nested
 Starlet and impl uses produce MissingImpl during inference.
+
+### E4d-5 — indexed specialization cache
+
+The indexed compilation state owns a cache for the duration of one run,
+including child modules. Overload keys contain the declaration, optional impl
+handle and normalized template substitution. Record keys contain the impl
+handle and normalized substitution. These identify the specialized template
+under the existing impl uniqueness and constraint satisfaction invariants.
+Nested selections are specialized with the same substitution and need no
+separate key. The legacy cache remains separate.
+
+Both the reference and key must be closed for lookup. The fully applied
+expression must also be closed before its normalized body is stored, so
+cached bodies cannot share unresolved inference variables. The cache is
+discarded with the indexed compilation state.
+
+The cache test checks actual hits for overloads and records, independent
+Int/Bool instantiations, and rejection of open keys and results.
+
+The follow-up MPTC test uses two heads with the same first member type and
+distinct implementations. It checks hits for both impl handles and distinct
+results. It also poisons prior indexed entries and legacy cache entries before
+separate public indexed runs. Both runs return the expected values, leave the
+legacy cache untouched, and restore the previous indexed state or clear it
+when none existed.
 
 ## Verification
 

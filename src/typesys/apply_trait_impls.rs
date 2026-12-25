@@ -71,10 +71,17 @@ pub fn apply_trait_impls_expr(
     match &expr.overload {
         Some(OverloadState::Pending(_)) => panic!("pending overload after type checking"),
         Some(OverloadState::Selected(selection)) => {
+            let key = crate::api::IndexedSpecializationKey::Overload(selection.repr(&mut phox.ctx));
+            if let Some(body) = phox.indexed_cached_body(&key, expr.ty.as_ref()) {
+                expr.body = body;
+                expr.overload = None;
+                return Ok(());
+            }
             let mut body = phox.specialize_indexed_selection(selection);
             apply_trait_impls_expr(phox, module, &mut body)?;
             expr.body = body.body;
             expr.overload = None;
+            phox.cache_indexed_body(key, expr);
             return Ok(());
         }
         Some(OverloadState::TraitRecord(None)) if !phox.indexed_overloads_active() => {
@@ -88,13 +95,22 @@ pub fn apply_trait_impls_expr(
             };
             let selection = selection.clone().or_else(|| phox.trait_selection(head))
                 .unwrap_or_else(|| panic!("type-checked trait record must have impl evidence: {:?}", head.repr(&mut phox.ctx)));
+            let selection = selection.repr(&mut phox.ctx);
+            let key = crate::api::IndexedSpecializationKey::Record(selection.clone());
+            if let Some(body) = phox.indexed_cached_body(&key, expr.ty.as_ref()) {
+                expr.body = body;
+                expr.overload = None;
+                return Ok(());
+            }
             let subst = selection.repr(&mut phox.ctx).substitution.into_iter().collect();
             let implementation = selection.implementation.template().scheme_ref().target
                 .apply_subst(&subst).repr(&mut phox.ctx);
             let fields = implementation.members.into_iter().map(|(name, value, _)| (name.to_string(), value)).collect();
             expr.body = ExprBody::Record(fields);
             expr.overload = None;
-            return apply_trait_impls_expr(phox, module, expr);
+            apply_trait_impls_expr(phox, module, expr)?;
+            phox.cache_indexed_body(key, expr);
+            return Ok(());
         }
         None if matches!(expr.body, ExprBody::Var(Symbol::WithCandidates { .. })) =>
             panic!("indexed overload missing selection after type checking"),

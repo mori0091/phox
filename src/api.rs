@@ -27,6 +27,7 @@ mod candidate_application;
 mod overload_candidates;
 mod provider_types;
 mod indexed_compilation;
+pub(crate) use indexed_compilation::IndexedSpecializationKey;
 #[cfg(test)]
 mod shadow_tests;
 pub use discovery::{

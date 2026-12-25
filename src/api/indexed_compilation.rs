@@ -1,6 +1,22 @@
 //! Initial opt-in compiler bridge for ordinary value references.
 use super::*;
 use crate::reference_resolution::TypeResolver;
+use indexmap::IndexSet;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum IndexedSpecializationKey {
+    Overload(StoredOverloadSelection),
+    Record(StoredImplSelection),
+}
+
+impl IndexedSpecializationKey {
+    fn free_vars(&self, ctx: &mut UnifiedContext, vars: &mut IndexSet<Var>) {
+        match self {
+            Self::Overload(selection) => selection.free_vars(ctx, vars),
+            Self::Record(selection) => selection.free_vars(ctx, vars),
+        }
+    }
+}
 
 /// Selections belong to one opt-in compilation, including its child modules.
 #[derive(Default)]
@@ -8,6 +24,9 @@ pub(super) struct IndexedOverloads {
     next_site: u64,
     selections: HashMap<OverloadSiteId, OverloadSelection>,
     trait_selections: Vec<(TraitHead, StoredImplSelection)>,
+    specialized: HashMap<IndexedSpecializationKey, ExprBody>,
+    #[cfg(test)]
+    cache_hits: Vec<IndexedSpecializationKey>,
     #[cfg(test)]
     inspection: Option<Vec<(OverloadSiteId, Vec<DeclarationId>)>>,
 }
@@ -263,6 +282,39 @@ fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol)
 }
 
 impl PhoxEngine {
+    pub(crate) fn indexed_cached_body(
+        &mut self,
+        key: &IndexedSpecializationKey,
+        ty: Option<&Type>,
+    ) -> Option<ExprBody> {
+        let ty = ty?;
+        let mut vars = IndexSet::new();
+        ty.free_vars(&mut self.ctx, &mut vars);
+        key.free_vars(&mut self.ctx, &mut vars);
+        if !vars.is_empty() {
+            return None;
+        }
+        let state = self.indexed_overloads.as_mut()?;
+        let body = state.specialized.get(key)?.clone();
+        #[cfg(test)]
+        state.cache_hits.push(key.clone());
+        Some(body)
+    }
+
+    pub(crate) fn cache_indexed_body(&mut self, key: IndexedSpecializationKey, expr: &Expr) {
+        if self.indexed_overloads.is_none() {
+            return;
+        }
+        let mut vars = IndexSet::new();
+        key.free_vars(&mut self.ctx, &mut vars);
+        expr.free_vars(&mut self.ctx, &mut vars);
+        if !vars.is_empty() {
+            return;
+        }
+        let body = expr.repr(&mut self.ctx).body;
+        self.indexed_overloads.as_mut().unwrap().specialized.insert(key, body);
+    }
+
     pub(crate) fn record_trait_selection(&mut self, head: TraitHead, implementation: ImplHandle, subst: Subst) {
         if let Some(state) = &mut self.indexed_overloads {
             let mut substitution: Vec<_> = subst.into_iter().collect();
@@ -589,6 +641,112 @@ impl PhoxEngine {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn indexed_cache_separates_mptc_heads_and_compilations() {
+        let mut engine = PhoxEngine::new();
+        engine.indexed_overloads = Some(IndexedOverloads::default());
+        engine.indexed_resolution = true;
+        engine.run(r#"
+            trait CachePairE4d a b {
+                same_cache_e4d : a -> Int;
+                other_cache_e4d : b -> Int;
+            };
+            impl CachePairE4d Int Bool {
+                same_cache_e4d = \x. 21; other_cache_e4d = \x. 22;
+            };
+            impl CachePairE4d Int Int {
+                same_cache_e4d = \x. 31; other_cache_e4d = \x. 32;
+            };
+            0
+        "#).unwrap();
+        let source = r#"{
+            let a = @{CachePairE4d Int Bool};
+            let b = @{CachePairE4d Int Int};
+            let c = @{CachePairE4d Int Bool};
+            let d = @{CachePairE4d Int Int};
+            (a.same_cache_e4d 0, b.same_cache_e4d 0,
+             c.other_cache_e4d true, d.other_cache_e4d 0)
+        }"#;
+        let (value, _) = engine.run(source).unwrap();
+        assert_eq!(value.to_string(), "(21, 31, 22, 32)");
+        let mut previous = engine.indexed_overloads.take().unwrap();
+        let records: Vec<_> = previous.cache_hits.iter().filter_map(|key| match key {
+            IndexedSpecializationKey::Record(selection) => Some(&selection.implementation),
+            _ => None,
+        }).collect();
+        assert!(records.iter().any(|a| records.iter().any(|b| a != b)));
+        engine.indexed_resolution = false;
+
+        // Populate the legacy cache, then poison both caches. A fresh indexed
+        // run must use neither the previous indexed entries nor legacy entries.
+        engine.cache.cache.clear();
+        engine.run("@{CachePairE4d Int Bool}").unwrap();
+        assert!(!engine.cache.cache.is_empty());
+        let legacy = engine.cache.cache.clone();
+        for body in engine.cache.cache.values_mut() {
+            *body = ExprBody::Lit(Lit::Int(999));
+        }
+        let poisoned_legacy = engine.cache.cache.clone();
+        for body in previous.specialized.values_mut() {
+            *body = ExprBody::Lit(Lit::Int(999));
+        }
+        let previous_entries = previous.specialized.clone();
+        engine.indexed_overloads = Some(previous);
+        let (value, _) = engine.run_with_indexed_resolution(source).unwrap();
+        assert_eq!(value.to_string(), "(21, 31, 22, 32)");
+        assert_eq!(engine.cache.cache, poisoned_legacy);
+        assert_eq!(engine.indexed_overloads.as_ref().unwrap().specialized, previous_entries);
+        engine.indexed_overloads = None;
+        let (value, _) = engine.run_with_indexed_resolution(source).unwrap();
+        assert_eq!(value.to_string(), "(21, 31, 22, 32)");
+        assert!(engine.indexed_overloads.is_none());
+        assert_eq!(engine.cache.cache, poisoned_legacy);
+        engine.cache.cache = legacy;
+    }
+
+    #[test]
+    fn indexed_specialization_cache_hits() {
+        let mut engine = PhoxEngine::new();
+        engine.indexed_overloads = Some(IndexedOverloads::default());
+        engine.indexed_resolution = true;
+        let (value, _) = engine.run(r#"
+            *let cache_id_e4d = \x. x;
+            *let cache_outer_e4d = \x. cache_id_e4d x;
+            trait CacheRecordE4d a { cache_field_e4d : a -> Int; };
+            impl CacheRecordE4d Int { cache_field_e4d = \x. 17; };
+            let a = @{CacheRecordE4d Int};
+            let b = @{CacheRecordE4d Int};
+            (cache_outer_e4d 1, cache_outer_e4d 2,
+             cache_outer_e4d true, cache_outer_e4d false,
+             a.cache_field_e4d 0, b.cache_field_e4d 0)
+        "#).unwrap();
+        assert_eq!(value.to_string(), "(1, 2, true, false, 17, 17)");
+        let state = engine.indexed_overloads.as_ref().unwrap();
+        assert!(state.cache_hits.iter().any(|key| matches!(key, IndexedSpecializationKey::Overload(_))));
+        assert!(state.cache_hits.iter().any(|key| matches!(key, IndexedSpecializationKey::Record(_))));
+
+        // A closed key alone must not allow an open result into the cache.
+        let key = state.cache_hits[0].clone();
+        engine.indexed_overloads.as_mut().unwrap().specialized.remove(&key);
+        let var = engine.ctx.ty.fresh_var_id();
+        let mut open = Expr::lit(Lit::Int(0));
+        open.ty = Some(Type::Var(var));
+        engine.cache_indexed_body(key.clone(), &open);
+        assert!(!engine.indexed_overloads.as_ref().unwrap().specialized.contains_key(&key));
+
+        // Nor may a closed result be stored under an open substitution.
+        let mut open_key = key;
+        let selection = match &mut open_key {
+            IndexedSpecializationKey::Overload(s) => &mut s.substitution,
+            IndexedSpecializationKey::Record(s) => &mut s.substitution,
+        };
+        selection.push((Var::Ty(var), Type::Var(var)));
+        let mut closed = Expr::lit(Lit::Int(0));
+        closed.ty = Some(Type::int());
+        engine.cache_indexed_body(open_key.clone(), &closed);
+        assert!(!engine.indexed_overloads.as_ref().unwrap().specialized.contains_key(&open_key));
+    }
+
     #[test]
     fn definition_time_record_evidence_is_specialized_per_instance() {
         let mut engine = PhoxEngine::new();
