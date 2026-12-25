@@ -2,6 +2,8 @@ use crate::error::Error;
 
 mod module;
 pub use module::{Module, ModuleExt, RefModule};
+#[cfg(feature = "indexed-regression")]
+pub(crate) use module::ModuleSnapshot;
 
 mod rootmodules;
 pub use rootmodules::RootModules;

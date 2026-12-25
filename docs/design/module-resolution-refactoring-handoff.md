@@ -3,7 +3,8 @@
 ## Current roadmap and status
 
 E4a–E4e are complete through `96c7f01` (E4e-4). Stage 0–3 and Stage 4
-Steps A–D and E1–E4 are complete. E5 and E6 are pending. The legacy path
+Steps A–D and E1–E4 are complete. E5a is complete and E5b has passed
+indexed regression verification. E5c–E5d and E6 are pending. The legacy path
 is still the default; indexed compilation is opt-in. Historical notes below
 describe the state at each earlier step.
 
@@ -115,7 +116,71 @@ Verification passed: indexed boot and entry points, legacy startup and trait
 well-formedness, impl-owner scope tests, candidate restriction regression,
 and HigherE5 evaluation in both paths. The HigherE5 test also checks the
 specialized member expression against two distinct expected types.
-`cargo check` and `git diff HEAD --check` passed. E5b has not started.
+`cargo check` and `git diff HEAD --check` passed.
+
+### E5b — indexed regression verification
+
+The `indexed-regression` feature is opt-in. It boots core, prelude, std and
+the user root through indexed compilation and asserts the recorded paths.
+The default build still uses legacy resolution. The regression fixture
+captures a real boot and restores independent module trees, symbol and
+inference contexts, indexes and VM globals for each engine. Explicit
+`new_legacy` and `run_with_legacy_resolution` remain available for comparisons.
+
+Run all existing integration test sources together without duplicating them:
+
+```sh
+CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --features indexed-regression --lib --test indexed-regression-suite --no-fail-fast -- --test-threads=8
+cargo test --doc --features indexed-regression
+```
+
+Final results were 24 library tests and 330 integration tests passed, zero
+failed. There were no doctests. The suite includes structural tests and
+explicit legacy comparisons as well as indexed execution. Tests exercise
+successive submissions, mode restoration after failure, and switching to
+legacy. General rollback and redefinition semantics remain separate.
+
+Findings and resolutions:
+
+- Automatic prelude/std imports were treated like user wildcard imports,
+  causing local names such as `id` to conflict. Compiler-installed imports
+  now have lower priority than local declarations; explicit wildcard
+  conflicts remain recorded. Explicit imports superseding an automatic
+  alias update the shared module registration without changing indexed
+  reference selection.
+- The expression-checking entry point lacked indexed compilation state.
+  It now uses the same scoped state as indexed submissions.
+- Indexed resolution reports unknown names and duplicate bindings earlier.
+  Diagnostics retain the corresponding error categories. A trait member
+  with no applicable overload reports `NoMatchingOverload` in the indexed
+  path. The legacy diagnostic remains covered separately.
+- A structural test of frozen routes explicitly uses the legacy path when
+  referring to a retired provider. Indexed compilation continues to reject
+  that provider, as covered by the indexed compilation tests.
+
+No implementation-selection retention or indexed cache was restored.
+Performance comparison and default activation remain E5c and E5d.
+No transactional rollback or new REPL redefinition policy was introduced.
+
+E5b review notes:
+
+- Fixture restoration clones value-owned type, scheme, index and VM code
+  data, rebuilds module parent links, and creates fresh shared cells for
+  each module's symbol and inference environments. Clones obtained from
+  the restored engine still share that engine's environment cells.
+- Explicit wildcard imports and implicit prelude/std imports currently
+  conflict for distinct providers in the same namespace. The conflict is
+  retained through re-export. Local declarations and named imports take
+  precedence over implicit imports. The relative priority of explicit
+  wildcards and implicit imports needs a specification decision if this
+  behavior is to change.
+- `clear_shadowed_prelude_aliases` bridges the shared legacy module
+  registration table. It checks the indexed implicit target and the count
+  of named explicit bindings, but the table does not record alias origin.
+  An explicit named binding is protected by the count; an alias also
+  exposed by an explicit wildcard can still be replaced when a named
+  import supersedes it. Revisit this compatibility helper in E6 when
+  removing legacy registration dependencies.
 
 ## Current state
 

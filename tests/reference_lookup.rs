@@ -3,6 +3,30 @@ use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, lookup_path, ReferenceLookup};
 
 #[test]
+fn local_declarations_shadow_implicit_prelude_names() {
+    let mut engine = PhoxEngine::new();
+    let (value, _) = engine.run_with_indexed_resolution(r#"
+        mod facade_e5b {
+            let id = 2;
+        };
+        let id = 3;
+        (id, facade_e5b::id)
+    "#).unwrap();
+    assert_eq!(value.to_string(), "(3, 2)");
+}
+
+#[test]
+fn explicit_import_precedes_implicit_prelude_names() {
+    let mut engine = PhoxEngine::new();
+    let (value, _) = engine.run_with_indexed_resolution(r#"
+        mod provider_e5b { let id = 9; };
+        use provider_e5b::id;
+        id
+    "#).unwrap();
+    assert_eq!(value.to_string(), "9");
+}
+
+#[test]
 fn looks_up_namespaces_imports_and_qualified_paths() {
     let mut engine = PhoxEngine::new();
     // Index construction precedes legacy compilation, which may reject the

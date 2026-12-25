@@ -27,6 +27,8 @@ mod candidate_application;
 mod overload_candidates;
 mod provider_types;
 mod indexed_compilation;
+#[cfg(feature = "indexed-regression")]
+mod indexed_regression;
 #[cfg(test)]
 mod shadow_tests;
 pub use discovery::{
@@ -46,6 +48,7 @@ use loader::*;
 
 pub const DEFAULT_USER_ROOT_MODULE_NAME: &str = "__main__";
 
+#[cfg_attr(feature = "indexed-regression", derive(Clone))]
 pub struct SpecializedCache {
     cache: HashMap<String, ExprBody>,
 }
@@ -85,13 +88,30 @@ pub struct PhoxEngine {
     indexed_starlet_candidates: StarletCandidates,
     indexed_overloads: Option<indexed_compilation::IndexedOverloads>,
     indexed_type_kinds: HashMap<DeclarationId, Kind>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "indexed-regression"))]
     indexed_compilations: Vec<Path>,
 }
 
 impl PhoxEngine {
     pub fn new() -> Self {
+        Self::new_with_mode(cfg!(feature = "indexed-regression"))
+    }
+
+    /// Explicit legacy boot for comparisons in the indexed regression suite.
+    pub fn new_legacy() -> Self {
+        Self::new_with_mode(false)
+    }
+
+    fn new_with_mode(indexed: bool) -> Self {
+        #[cfg(feature = "indexed-regression")]
+        return indexed_regression::engine(indexed);
+        #[cfg(not(feature = "indexed-regression"))]
+        Self::boot_with_mode(indexed)
+    }
+
+    fn boot_with_mode(indexed: bool) -> Self {
         let mut phox = Self::unbooted();
+        phox.indexed_resolution = indexed;
 
         match phox.boot() {
             Ok(_) => {}
@@ -99,6 +119,13 @@ impl PhoxEngine {
                 eprintln!("error occurred during starting up Phox...");
                 eprintln!("{}", e);
                 std::process::exit(1);
+            }
+        }
+        #[cfg(feature = "indexed-regression")]
+        if indexed {
+            for root in ["core", "prelude", "std", DEFAULT_USER_ROOT_MODULE_NAME] {
+                assert!(phox.indexed_compilations.contains(&Path::absolute(vec![root])),
+                    "root {root} did not use indexed compilation");
             }
         }
         phox
@@ -122,7 +149,7 @@ impl PhoxEngine {
             indexed_starlet_candidates: StarletCandidates::default(),
             indexed_overloads: None,
             indexed_type_kinds: HashMap::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "indexed-regression"))]
             indexed_compilations: Vec::new(),
         }
     }
@@ -139,6 +166,7 @@ impl PhoxEngine {
         // self.new_root(DEFAULT_USER_ROOT_MODULE_NAME, "use ::prelude::*;")?;
         self.new_root(DEFAULT_USER_ROOT_MODULE_NAME,
                       "use ::prelude::*; use ::std::*;")?;
+        self.import_index.mark_implicit(&Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]));
 
         Ok(())
     }
@@ -478,6 +506,14 @@ impl PhoxEngine {
         self.with_indexed_resolution(|engine| engine.run(src))
     }
 
+    /// Compile one submission with the legacy resolver for comparison.
+    pub fn run_with_legacy_resolution(&mut self, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
+        let previous = std::mem::replace(&mut self.indexed_resolution, false);
+        let result = self.run(src);
+        self.indexed_resolution = previous;
+        result
+    }
+
     fn with_indexed_resolution<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
         let previous = self.indexed_resolution;
         let previous_overloads = self.indexed_overloads.replace(Default::default());
@@ -518,9 +554,14 @@ pub fn parse_type(src: &str) -> Result<RawType, Error> {
 /// Infer type scheme of Expr AST. (for test)
 pub fn infer_expr_scheme(ast: &mut Expr) -> Result<TypeScheme, Error> {
     let mut phox = PhoxEngine::new();
-    let mut module = phox.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let module = phox.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let item = Item::expr(ast.clone());
-    let (_val, sch) = phox.run_items(&mut module, &mut vec![item])?;
+    let run = |engine: &mut PhoxEngine| engine.run_items(&module, &mut vec![item]);
+    let (_val, sch) = if phox.indexed_resolution {
+        phox.with_indexed_resolution(run)?
+    } else {
+        run(&mut phox)?
+    };
     Ok(sch)
 }
 
@@ -545,6 +586,25 @@ pub fn check_expr_type(src: &str) -> Result<Type, Error> {
 #[cfg(test)]
 mod indexed_boot_tests {
     use super::*;
+
+    #[cfg(feature = "indexed-regression")]
+    #[test]
+    fn regression_fixture_isolates_submissions_and_switches_modes() {
+        let mut first = PhoxEngine::new();
+        let mut second = PhoxEngine::new();
+        let root = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]);
+        let count = first.indexed_compilations.len();
+        first.run("*let fixture_id = \\x. x; let fixture_value = fixture_id 7; 0").unwrap();
+        assert!(first.indexed_compilations[count..].contains(&root));
+        assert_eq!(first.run("fixture_id true").unwrap().0.to_string(), "true");
+        assert!(second.run("fixture_value").is_err());
+        assert!(first.run("unknown_fixture_name").is_err());
+        assert_eq!(first.run("fixture_value").unwrap().0.to_string(), "7");
+        let count = first.indexed_compilations.len();
+        assert_eq!(first.run_with_legacy_resolution("fixture_value").unwrap().0.to_string(), "7");
+        assert_eq!(first.indexed_compilations.len(), count);
+        assert_eq!(first.run("fixture_id 8").unwrap().0.to_string(), "8");
+    }
 
     #[test]
     fn indexed_boot_and_entry_points() {
@@ -580,7 +640,7 @@ mod indexed_boot_tests {
 
     #[test]
     fn indexed_entry_points_after_legacy_boot() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = PhoxEngine::new_legacy();
         assert!(!engine.indexed_resolution);
         let (value, _) = engine.run_with_indexed_resolution(
             "mod e5a_child { let x = 41; }; e5a_child::x"

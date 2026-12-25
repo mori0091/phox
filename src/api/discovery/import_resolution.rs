@@ -349,7 +349,7 @@ impl Resolver<'_> {
                 {
                     let result = frozen.get(name).cloned().unwrap_or_default();
                     if matches!(binding.target, ImportTarget::Wildcard(_)) {
-                        wildcard.push(result);
+                        wildcard.push((binding.implicit, result));
                     } else {
                         explicit.push(result);
                     }
@@ -378,7 +378,7 @@ impl Resolver<'_> {
                 route.bindings.insert(0, id.clone());
             }
             if matches!(binding.target, ImportTarget::Wildcard(_)) {
-                wildcard.push(result);
+                wildcard.push((binding.implicit, result));
             } else {
                 explicit.push(result);
             }
@@ -394,18 +394,25 @@ impl Resolver<'_> {
             })
             .collect();
         explicit_namespaces.extend(reachable_explicit);
+        // Compiler-installed prelude names are the outermost scope.
+        // Explicit wildcard imports still participate in conflicts.
+        let local_namespaces: HashSet<_> = local.iter()
+            .map(|route| self.namespace(route))
+            .filter(|ns| *ns != DeclarationNamespace::TraitMember)
+            .collect();
         let mut sources = vec![Resolution {
             routes: local,
             ..Resolution::default()
         }];
         sources.extend(explicit);
-        for mut source in wildcard {
+        for (implicit, mut source) in wildcard {
             source
                 .routes
-                .retain(|route| !explicit_namespaces.contains(&self.namespace(route)));
+                .retain(|route| !explicit_namespaces.contains(&self.namespace(route))
+                    && !(implicit && local_namespaces.contains(&self.namespace(route))));
             source
                 .blocked
-                .retain(|ns| !explicit_namespaces.contains(ns));
+                .retain(|ns| !explicit_namespaces.contains(ns) && !(implicit && local_namespaces.contains(ns)));
             sources.push(source);
         }
         let mut result = Resolution::default();
@@ -616,6 +623,7 @@ pub(super) fn build(
                         module: module.clone(),
                         local_name: (name != "<wildcard>").then_some(name),
                         target,
+                        implicit: false,
                     });
             }
         }
@@ -633,6 +641,7 @@ pub(super) fn build(
                     module: module.clone(),
                     local_name: None,
                     target: ImportTarget::Wildcard(prelude.clone()),
+                    implicit: true,
                 });
         }
     }

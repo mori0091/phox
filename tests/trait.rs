@@ -108,7 +108,10 @@ fn test_unimplemented_trait_error() {
         eq true false
     "#;
     let err = eval(src).unwrap_err();
-    assert!(format!("{}", err).contains("unbound variable"));
+    #[cfg(feature = "indexed-regression")]
+    assert!(matches!(err, phox::error::Error::NoMatchingOverload(_)), "{err:?}");
+    #[cfg(not(feature = "indexed-regression"))]
+    assert!(format!("{}", err).contains("unbound variable"), "{err}");
 }
 
 #[test]

@@ -1,6 +1,23 @@
 //! Opt-in compiler bridge for indexed name resolution.
 use super::*;
 use crate::reference_resolution::TypeResolver;
+use crate::reference_resolution::ResolutionError;
+
+fn resolution_error(error: ResolutionError) -> Error {
+    match error {
+        ResolutionError::Unknown(path) => Error::UnboundVariable(Symbol::Unresolved(path)),
+        ResolutionError::DuplicateBinding(name) => Error::DuplicatePatternBinding(name),
+        ResolutionError::UnusedTraitParameters { trait_name, parameters } =>
+            Error::UnusedTraitParameters { trait_name, parameters },
+        ResolutionError::UnknownTraitMember { name, .. } => Error::UnknownTraitMember(name),
+        ResolutionError::InvalidImpl { trait_name, reason } => match reason {
+            ImplValidationError::Arity { expected, actual } =>
+                Error::TraitArityMismatch { trait_name, expected, actual },
+            reason => Error::InvalidImpl { trait_name, reason },
+        },
+        other => Error::Message(format!("indexed resolution: {other:?}")),
+    }
+}
 /// Selections belong to one opt-in compilation, including its child modules.
 #[derive(Default)]
 pub(super) struct IndexedOverloads {
@@ -225,6 +242,32 @@ fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol)
 }
 
 impl PhoxEngine {
+    // The legacy module table also receives compiler-installed prelude
+    // aliases. Clear an ambient alias when an explicit import supersedes it
+    // so the shared module registration can record the indexed binding.
+    fn clear_shadowed_prelude_aliases(&mut self, module: &RefModule, glob: &PathGlob) {
+        let path = module.borrow().path();
+        for (name, _) in glob.flatten() {
+            let bindings = self.import_index.bindings_in(&path);
+            if bindings.iter().filter(|b| !b.implicit && b.local_name.as_deref() == Some(&name)).count() != 1 {
+                continue;
+            }
+            let ambient = bindings.iter().enumerate().filter(|(_, b)| b.implicit)
+                .filter_map(|(i, _)| self.import_index.binding_id(&path, i))
+                .flat_map(|id| self.import_index.routes_named(&id, &name))
+                .filter_map(|route| self.declaration_index.get(&route.declaration))
+                .filter_map(|decl| match &decl.symbol {
+                    Symbol::Unique(path) => Some(path.clone()),
+                    _ => None,
+                }).collect::<Vec<_>>();
+            let existing = module.borrow().using.get(&name).cloned();
+            if existing.as_ref().is_some_and(|alias| ambient.contains(alias)) {
+                module.borrow_mut().using.remove(&name);
+                self.get_symbol_env(module).remove(&Path::relative(vec![name]));
+            }
+        }
+    }
+
     pub(crate) fn freeze_overload_expression(&mut self, expr: &mut Expr) -> Result<(), Error> {
         if let Some(state) = &self.indexed_overloads {
             freeze_expression_selections(expr, &state.selections, &mut self.ctx)?;
@@ -441,7 +484,7 @@ impl PhoxEngine {
         items: &mut Vec<Item>,
     ) -> Result<Type, Error> {
         let path = module.borrow().path();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "indexed-regression"))]
         self.indexed_compilations.push(path.clone());
         // Track all value declarations in this submission, including destructuring.
         let mut pending = std::collections::HashSet::new();
@@ -467,6 +510,9 @@ impl PhoxEngine {
             // Module and import setup must retain the existing execution order.
             // Their resolver invokes run_items recursively for child modules.
             if matches!(item.body, ItemBody::Decl(Decl::Mod(..) | Decl::Use(_))) {
+                if let ItemBody::Decl(Decl::Use(glob)) = &item.body {
+                    self.clear_shadowed_prelude_aliases(module, glob);
+                }
                 self.resolve_item(module, item)?;
                 let ty = self.infer_item(module, item)?;
                 register_item(self, module, item)?;
@@ -480,18 +526,18 @@ impl PhoxEngine {
                 let (resolved, mut providers) = match &item.body {
                     ItemBody::Decl(Decl::RawType(raw)) => {
                         let named = resolver.resolve_type_definition(raw)
-                            .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
+                            .map_err(resolution_error)?;
                         (Item::decl(Decl::NamedType(named)), Vec::new())
                     }
                     ItemBody::Decl(Decl::Trait(raw)) => {
                         let named = resolver.resolve_trait_definition(raw)
-                            .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
+                            .map_err(resolution_error)?;
                         named_trait = Some(named);
                         (item.clone(), Vec::new())
                     }
                     ItemBody::Decl(Decl::RawImpl(raw)) => {
                         let mut named = resolver.resolve_impl_with_providers(raw)
-                            .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
+                            .map_err(resolution_error)?;
                         for (member, expr) in &mut named.members {
                             expression(expr)?;
                             let Symbol::Method(name) = member else { unreachable!() };
@@ -501,7 +547,7 @@ impl PhoxEngine {
                     }
                     ItemBody::Decl(Decl::RawStarlet(raw)) => {
                         let mut named = resolver.resolve_starlet_with_providers(raw)
-                            .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
+                            .map_err(resolution_error)?;
                         expression(&mut named.expr)?;
                         (Item::decl(Decl::NamedStarlet(named)), Vec::new())
                     }
@@ -509,7 +555,7 @@ impl PhoxEngine {
                     _ => {
                         let (mut resolved, providers) = resolver
                             .resolve_ordinary_item_with_providers(item)
-                            .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
+                            .map_err(resolution_error)?;
                         match &mut resolved.body {
                             ItemBody::Stmt(Stmt::Let(pat, value) | Stmt::LetRec(pat, value)) => {
                                 pattern(pat)?;
@@ -545,7 +591,7 @@ mod tests {
     #[test]
     fn probe_e4d3_requires_chain() {
         use super::*;
-        let mut engine = PhoxEngine::new();
+        let mut engine = PhoxEngine::new_legacy();
         engine.run(r#"
             trait ProbeNeed a { probe_need : a -> Bool; };
             impl ProbeNeed (Option a) {
@@ -628,7 +674,7 @@ mod tests {
 
     #[test]
     fn legacy_starlets_are_indexed_at_boot_and_on_later_submissions() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = PhoxEngine::new_legacy();
         assert_starlet_registry(&engine);
         engine.run(r"*let legacy_choice_e4c = \x. (x) : Int; *let legacy_choice_e4c = \x. (x) : Bool; 0").unwrap();
         let root = Path::absolute(vec!["__main__"]);
@@ -748,7 +794,7 @@ mod tests {
 
     #[test]
     fn ordinary_let_and_let_rec_propagate_overload_residuals() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = PhoxEngine::new_legacy();
         engine.run(r#"
             *let pick_e4d2 = \x. (x) : Int;
             *let pick_e4d2 = \x. (x) : Bool;
@@ -782,7 +828,7 @@ mod tests {
 
     #[test]
     fn indexed_failure_restores_mode_and_legacy_compilation() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = PhoxEngine::new_legacy();
         engine.run(r"*let e4c_only = \x. (x) : Int; 0").unwrap();
         assert!(engine.run_with_indexed_resolution("type E4cTemporary = E4cTemporary; e4c_only true").is_err());
         assert!(!engine.indexed_resolution);

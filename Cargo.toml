@@ -15,3 +15,10 @@ lalrpop = "0.22"
 [features]
 default = []
 debug-log = []
+# Run the existing test suites through indexed boot and compilation.
+indexed-regression = []
+
+[[test]]
+name = "indexed-regression-suite"
+path = "tests-support/indexed_suite.rs"
+required-features = ["indexed-regression"]

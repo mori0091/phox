@@ -69,6 +69,30 @@ pub struct InferCtx {
     in_template_body: bool,
 }
 
+#[cfg(feature = "indexed-regression")]
+pub(crate) struct InferSnapshot {
+    inner: InnerInferCtx,
+    local: bool,
+    in_template_body: bool,
+}
+
+#[cfg(feature = "indexed-regression")]
+impl InferCtx {
+    pub(crate) fn snapshot(&self) -> InferSnapshot {
+        InferSnapshot {
+            inner: self.clone_inner(), local: self.local,
+            in_template_body: self.in_template_body,
+        }
+    }
+
+    pub(crate) fn restore(snapshot: &InferSnapshot) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(snapshot.inner.clone())),
+            local: snapshot.local, in_template_body: snapshot.in_template_body,
+        }
+    }
+}
+
 impl InferCtx {
     pub fn new() -> Self {
         Self {

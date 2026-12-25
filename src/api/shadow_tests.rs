@@ -114,7 +114,7 @@ fn lambda_body(expr: &Expr) -> Symbol {
 }
 
 fn compare(source: &str, item: usize, select: fn(&Expr) -> Symbol) -> (Symbol, Symbol) {
-    let mut engine = PhoxEngine::new();
+    let mut engine = PhoxEngine::new_legacy();
     let items = parse_items(source).unwrap();
     let root = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]);
     let (declarations, imports, modules) = index_input(&engine, &root, &items);
@@ -134,7 +134,7 @@ fn compare(source: &str, item: usize, select: fn(&Expr) -> Symbol) -> (Symbol, S
 }
 
 fn compare_module(source: &str) -> (LegacyObservation, Vec<ResolvedItem>, DeclarationIndex) {
-    let mut engine = PhoxEngine::new();
+    let mut engine = PhoxEngine::new_legacy();
     let items = parse_items(source).unwrap();
     let root = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]);
     let (declarations, imports, modules) = index_input(&engine, &root, &items);
@@ -211,7 +211,7 @@ fn imports_reexports_and_shadowing_agree() {
 
 #[test]
 fn repl_redefinition_compares_paths_and_checks_occurrences_separately() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = PhoxEngine::new_legacy();
     let root = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]);
     let mut previous = None;
     for source in [
@@ -251,7 +251,7 @@ fn repl_redefinition_compares_paths_and_checks_occurrences_separately() {
 
 #[test]
 fn explicit_import_precedes_wildcard_even_when_legacy_rejects_alias() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = PhoxEngine::new_legacy();
     let items = parse_items(
         r#"
         mod probe_explicit { let probe_shared = 1; };
@@ -289,7 +289,7 @@ fn explicit_import_precedes_wildcard_even_when_legacy_rejects_alias() {
 
 #[test]
 fn unknown_name_legacy_symbol_does_not_prove_a_declaration_exists() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = PhoxEngine::new_legacy();
     let items = parse_items("shadow_missing_d4_probe").unwrap();
     let root = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]);
     let (declarations, imports, modules) = index_input(&engine, &root, &items);
@@ -317,7 +317,7 @@ fn unknown_name_legacy_symbol_does_not_prove_a_declaration_exists() {
 fn type_and_trait_names_and_parameter_sharing_agree() {
     use crate::typesys::{Type, TypeExpr};
 
-    let mut engine = PhoxEngine::new();
+    let mut engine = PhoxEngine::new_legacy();
     let items = parse_items(
         r#"
         type ProbePair a = ProbePairValue a a;
@@ -454,7 +454,7 @@ fn basic_global_and_lexical_references_agree() {
 
 #[test]
 fn forward_reference_is_observed_before_inference_stops() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = PhoxEngine::new_legacy();
     let items = parse_items(
         "let shadow_probe_early = shadow_probe_late; let shadow_probe_late = 1; shadow_probe_early",
     )

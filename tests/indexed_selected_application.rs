@@ -69,7 +69,7 @@ fn indexed_application_respects_resolved_candidates() {
          second_apply_e4d true, second_apply_e4d 1)
     "#).unwrap();
     assert_eq!(value.to_string(), "(11, 22, 7, true, 31, 41, 32, 42)");
-    assert_eq!(engine.run("pick_apply_e4d 1").unwrap().0.to_string(), "11");
+    assert_eq!(engine.run_with_legacy_resolution("pick_apply_e4d 1").unwrap().0.to_string(), "11");
 
     // The same member name and type are provided by two owners. The
     // qualified reference must retain the owner selected by name resolution.

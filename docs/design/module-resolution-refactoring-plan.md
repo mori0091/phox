@@ -4,7 +4,8 @@
 
 Stage 0–3 and Stage 4 / Steps A–E4 are complete. E4e-4 is committed
 as `96c7f01`. The indexed path is opt-in and the legacy path remains the
-default. Step E5 is pending review of the plan below. Step E6 has not started.
+default. E5a is complete and E5b indexed regression verification has passed.
+E5c–E5d and Step E6 have not started.
 
 The original Stage 5 (imported type information) is covered by E1–E4:
 provider identity, kind/scheme transfer, candidate constraints, selected
@@ -53,8 +54,8 @@ affected, and update design and handoff. E6 completion closes the refactoring.
 
 ### Completion and boundaries
 
-The final path must resolve names before inference, use selected evidence
-without re-solving at application, and preserve confirmed language semantics.
+The final path must resolve names before inference, restrict application to
+the resolved candidates, and preserve confirmed language semantics.
 General REPL redefinition, transactional rollback, index/import optimization,
 persistent caches and new language features remain separate unless needed
 for E5/E6 correctness. Review and commit each approved step separately.

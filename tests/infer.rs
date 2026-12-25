@@ -29,7 +29,10 @@ fn test_simple_let() {
 #[test]
 fn test_var() {
     let err = check_expr_type("foo").unwrap_err();
-    assert!(format!("{}", err).contains("infer error: unbound variable"));
+    #[cfg(feature = "indexed-regression")]
+    assert!(matches!(err, phox::error::Error::UnboundVariable(_)), "{err}");
+    #[cfg(not(feature = "indexed-regression"))]
+    assert!(format!("{err}").contains("infer error: unbound variable"));
 }
 
 #[test]

@@ -6,6 +6,7 @@ use super::*;
 
 // ===== Starlet Environment =====
 // set of typed starlets.
+#[cfg_attr(feature = "indexed-regression", derive(Clone))]
 pub struct StarletEnv {
     map: IndexMap<String, SchemeTemplate<TypedStarlet>>,
 }

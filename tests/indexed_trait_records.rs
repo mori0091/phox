@@ -42,7 +42,7 @@ fn indexed_records_specialize_one_impl_across_templates() {
     let (value, ty) = engine.run_with_indexed_resolution(source).unwrap();
     assert_eq!(value.to_string(), "(5, 6, 7, 8, 1, 2, 3, 4, 1, 9, 10)");
     assert_eq!(ty.to_string(), "(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)");
-    let (legacy, legacy_ty) = engine.run(source).unwrap();
+    let (legacy, legacy_ty) = engine.run_with_legacy_resolution(source).unwrap();
     assert_eq!(value.to_string(), legacy.to_string());
     assert_eq!(ty.to_string(), legacy_ty.to_string());
     let error = engine.run_with_indexed_resolution("@{RecordE4d (Int -> Int)}").unwrap_err();

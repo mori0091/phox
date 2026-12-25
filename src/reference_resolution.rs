@@ -44,6 +44,11 @@ pub fn lookup(
     for (occurrence, binding) in imports.bindings_in(module).iter().enumerate() {
         let is_wildcard = matches!(binding.target, ImportTarget::Wildcard(_));
         let id = imports.binding_id(module, occurrence).unwrap();
+        if binding.implicit && is_wildcard && !candidates.is_empty()
+            && namespace != DeclarationNamespace::TraitMember
+        {
+            continue;
+        }
         // Importing a trait exposes its members, including through re-exports.
         // Classify them with the binding so explicit imports retain precedence.
         if namespace == DeclarationNamespace::TraitMember {
@@ -74,11 +79,11 @@ pub fn lookup(
             }
         }
     }
-    candidates.extend(if explicit.is_empty() {
-        wildcard
+    if !explicit.is_empty() {
+        candidates.extend(explicit);
     } else {
-        explicit
-    });
+        candidates.extend(wildcard);
+    }
     candidates.sort();
     candidates.dedup();
     match candidates.len() {

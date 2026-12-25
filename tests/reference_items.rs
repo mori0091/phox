@@ -157,7 +157,9 @@ fn resolves_repl_submissions_with_redefinitions_and_frozen_reexports() {
         let current_copy = previous;
         current_copy
     "#;
-    engine.run(third).unwrap();
+    // This test inspects the historical import routes. Using the retired
+    // provider in an indexed expression is separately rejected.
+    engine.run_with_legacy_resolution(third).unwrap();
     let declarations = engine.declaration_index();
     let imports = engine.import_index();
     let find = |name: &str| match lookup(declarations, imports, &root, name, Ns::Value) {

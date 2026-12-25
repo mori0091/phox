@@ -6,6 +6,18 @@ pub struct RootModules {
 }
 
 impl RootModules {
+    #[cfg(feature = "indexed-regression")]
+    pub(crate) fn snapshot(&self) -> Vec<ModuleSnapshot> {
+        self.values().map(ModuleSnapshot::capture).collect()
+    }
+
+    #[cfg(feature = "indexed-regression")]
+    pub(crate) fn restore(snapshots: &[ModuleSnapshot]) -> Self {
+        let mut roots = Self::new();
+        for snapshot in snapshots { roots.add(snapshot.restore(None)); }
+        roots
+    }
+
     pub fn new() -> Self {
         RootModules { map: HashMap::new() }
     }

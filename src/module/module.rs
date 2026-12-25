@@ -17,6 +17,47 @@ pub struct Module {
     parent: Option<WeakRefModule>,
 }
 
+// Detached boot fixture for the indexed regression suite. Parent links are
+// rebuilt when restoring, so submissions never share mutable module trees.
+#[cfg(feature = "indexed-regression")]
+#[derive(Clone)]
+pub(crate) struct ModuleSnapshot {
+    name: String,
+    trait_members: HashMap<String, Vec<String>>,
+    trait_arities: HashMap<String, usize>,
+    exports: HashSet<String>,
+    using: HashMap<String, Path>,
+    children: Vec<ModuleSnapshot>,
+}
+
+#[cfg(feature = "indexed-regression")]
+impl ModuleSnapshot {
+    pub(crate) fn capture(module: &RefModule) -> Self {
+        let m = module.borrow();
+        Self {
+            name: m.name.clone(), trait_members: m.trait_members.clone(),
+            trait_arities: m.trait_arities.clone(), exports: m._exports.clone(),
+            using: m.using.clone(), children: m.submods.values().map(Self::capture).collect(),
+        }
+    }
+
+    pub(crate) fn restore(&self, parent: Option<&RefModule>) -> RefModule {
+        let module = match parent {
+            Some(parent) => parent.add_submod(&self.name),
+            None => Module::new_root(&self.name),
+        };
+        {
+            let mut m = module.borrow_mut();
+            m.trait_members = self.trait_members.clone();
+            m.trait_arities = self.trait_arities.clone();
+            m._exports = self.exports.clone();
+            m.using = self.using.clone();
+        }
+        for child in &self.children { child.restore(Some(&module)); }
+        module
+    }
+}
+
 pub trait ModuleExt {
     fn add_submod(&self, name: &str) -> RefModule;
     fn get_submod(&self, name: &str) -> Option<RefModule>;

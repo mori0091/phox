@@ -6,6 +6,7 @@ use super::*;
 
 // ===== Impl Environment =====
 // set of typed impls.
+#[cfg_attr(feature = "indexed-regression", derive(Clone))]
 pub struct ImplEnv {
     map: IndexMap<String, SchemeTemplate<TypedImpl>>,
     method_map: IndexMap<Symbol, Vec<SchemeTemplate<Type>>>,

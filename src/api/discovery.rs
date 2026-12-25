@@ -225,6 +225,8 @@ pub struct ImportBinding {
     /// `None` represents a wildcard import clause.
     pub local_name: Option<String>,
     pub target: ImportTarget,
+    /// Compiler-installed prelude import.
+    pub implicit: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -294,6 +296,12 @@ pub enum ImportIssueKind {
 }
 
 impl ImportIndex {
+    pub(super) fn mark_implicit(&mut self, module: &Path) {
+        if let Some(bindings) = self.by_module.get_mut(module) {
+            for binding in bindings { binding.implicit = true; }
+        }
+    }
+
     pub fn bindings_in(&self, module: &Path) -> &[ImportBinding] {
         self.by_module.get(module).map(Vec::as_slice).unwrap_or(&[])
     }

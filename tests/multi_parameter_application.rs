@@ -14,7 +14,7 @@ fn member_local_type_variables_are_specialized_independently() {
     let (value, ty) = engine.run_with_indexed_resolution(source).unwrap();
     assert_eq!(value.to_string(), "(true, 42)");
     assert_eq!(ty.to_string(), "(Bool, Int)");
-    let (legacy, legacy_ty) = engine.run(source).unwrap();
+    let (legacy, legacy_ty) = engine.run_with_legacy_resolution(source).unwrap();
     assert_eq!(legacy.to_string(), value.to_string());
     assert_eq!(legacy_ty.to_string(), ty.to_string());
     let (again, _) = engine.run_with_indexed_resolution("(higher_e5 3 7, higher_e5 4 false)").unwrap();
