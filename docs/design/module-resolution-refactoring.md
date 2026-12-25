@@ -1,5 +1,17 @@
 # モジュール処理と名前解決の再設計
 
+## 現在の工程
+
+Stage 0〜3 および Stage 4 / Step A〜E4 は完了。indexed 経路は opt-in
+で、旧経路がデフォルト。E5 で標準化と全件回帰・性能確認を行い、
+E6 で旧経路を段階的に廃止する。当初の Stage 5 の型情報統合は E1〜E4
+に、Stage 6 の有効化と廃止は E5・E6 に統合した。工程の詳細は
+[計画](module-resolution-refactoring-plan.md)、実装状況は
+[handoff](module-resolution-refactoring-handoff.md) を参照。
+
+以下の実装状況・未決事項は初期設計時の記録を含む。現在の進捗と
+確定規則は上記計画および handoff を優先する。
+
 ## 現在の確定方針
 
 この節を本設計書の規範とする。段階ごとの作業計画は [module-resolution-refactoring-plan.md](module-resolution-refactoring-plan.md) に記載する。

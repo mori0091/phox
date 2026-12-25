@@ -1,5 +1,52 @@
 # Module Resolution Refactoring Handoff
 
+## Current roadmap and status
+
+E4a–E4e are complete through `96c7f01` (E4e-4). Stage 0–3 and Stage 4
+Steps A–D and E1–E4 are complete. E5 and E6 are pending. The legacy path
+is still the default; indexed compilation is opt-in. Historical notes below
+describe the state at each earlier step.
+
+The original Stage 5 type-environment integration is covered by E1–E4:
+provider kinds/schemes, candidate constraints, stored selections, direct
+specialization and cache. Original Stage 6 activation/removal is assigned to
+E5/E6. No original goal is dropped. See the
+[roadmap](module-resolution-refactoring-plan.md) for substeps and exit gates.
+
+### E5 investigation and proposed sequence
+
+- `PhoxEngine::new` initializes `indexed_resolution` to false. Boot runs
+  core, prelude and std through `run_mod` in that mode. The REPL also calls
+  `run_mod`; `run` delegates to it. Only
+  `run_with_indexed_resolution` installs the per-compilation selection state
+  and restores it and the kind map after the call. Recursive child compilation
+  shares the active mode through `run_items`.
+- Indexed item inference uses `TypeResolver` and provider transfer. Module/use
+  declarations still delegate to existing resolution for tree creation,
+  imports and recursive execution. Shared inference, registration, lowering
+  and VM execution remain in use. Legacy templates can still require legacy
+  application; legacy cache and indexed cache are separated.
+- Indexed state and specialization cache are per invocation. Declaration and
+  import indexes and registered environments outlive it. Historical identity
+  and redefinition, and incomplete rollback after failed compilation, require
+  targeted checks; general transactional rollback and redefinition semantics
+  remain separate unless they block activation.
+- E5a: test actual entry points and boot with indexed mode, preserving a
+  legacy comparison path. Check mode/state restoration and nested modules.
+- E5b: exercise existing suites through indexed mode and classify differences
+  against confirmed rules. Reproduce and fix blockers individually. Cover
+  imports, lexical scopes, kinds, Starlet/trait/MPTC, requires, records,
+  caches and repeated submissions.
+- E5c: measure equivalent release boot, REPL and specialization workloads.
+  Investigate significant regressions; optimize only with evidence.
+- E5d: switch the default after the gates pass, retain explicit legacy access,
+  run full regression including boot and record E6 dependencies. E6 removes
+  legacy-only paths and migration scaffolding after dependency review and
+  repeats full verification. Shared type/solver and runtime code stays.
+
+E4e-4 passed 27 integration and 12 indexed unit tests. Full-suite validation
+remains an E5 gate. No E5 product implementation has started.
+
 ## Current state
 
 - Stage 0–3 groundwork and Stage 4 / Step B are committed through `305aa15` (`feat: complete Step B declaration and import indexes`) on `codex/module-refactor`.
@@ -382,10 +429,10 @@ expands.
 | Step | Scope | Status |
 | --- | --- | --- |
 | E4a | Initial ordinary values and expressions | Committed as `1cf622e` |
-| E4b | Declarations, module trees and type information | Implemented, review pending |
-| E4c | Trait member and Starlet inference and constraints | Not started |
-| E4d | Selected implementation application, cache and trait records | Not started |
-| E4e | Temporary bridge cleanup and integration verification | Not started |
+| E4b | Declarations, module trees and type information | Complete |
+| E4c | Trait member and Starlet inference and constraints | Complete |
+| E4d | Selected implementation application, cache and trait records | Complete |
+| E4e | Temporary bridge cleanup and integration verification | Complete |
 | E5 | Gradual activation and regression checks | Not started |
 | E6 | Remove the old path | Not started |
 

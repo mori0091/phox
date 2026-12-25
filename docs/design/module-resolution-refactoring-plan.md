@@ -1,5 +1,67 @@
 # Module Resolution Refactoring Plan
 
+## Current roadmap
+
+Stage 0–3 and Stage 4 / Steps A–E4 are complete. E4e-4 is committed
+as `96c7f01`. The indexed path is opt-in and the legacy path remains the
+default. Step E5 is pending review of the plan below. Step E6 has not started.
+
+The original Stage 5 (imported type information) is covered by E1–E4:
+provider identity, kind/scheme transfer, candidate constraints, selected
+implementation application and cache. E5 verifies the integration in standard
+operation. The original Stage 6 (standard prepass and legacy removal) is
+split between E5 activation and E6 removal. No separate Stage 5 or 6 remains.
+The original migration plan below is retained as history.
+
+### Step E5: activate and verify indexed compilation
+
+E5a — Map and test entry points. Audit boot (core, prelude, std), run_mod,
+REPL and recursive module compilation. Provide a minimal test-only way to
+exercise the actual indexed path in existing tests, including boot, while
+keeping explicit legacy comparisons possible. Check state restoration on
+success and failure. Complete when tests demonstrate which path was used.
+
+E5b — Indexed regression and compatibility. Run existing language and module
+suites through indexed compilation, covering imports/re-exports, scopes,
+types/kinds, recursion/destructuring, Starlet, trait/impl, MPTC, requires,
+records and cache. Classify differences against Step A and later confirmed
+rules. Fix blocking regressions in focused changes with reproductions.
+Investigate REPL redefinition and failed-compilation state; separate blockers
+from independent future work. Complete when supported workloads pass and
+remaining differences are documented.
+
+E5c — Performance and readiness. Compare equivalent release-mode boot,
+REPL and specialization workloads on both paths, recording methodology and
+results. Investigate significant regressions before proposing measured fixes.
+Complete when no unresolved performance or correctness blocker remains.
+
+E5d — Default activation. Route normal boot, run_mod/run, REPL and child
+modules through indexed compilation; retain an explicit legacy comparison
+path. Verify path selection and run the full suite with the new default,
+including standard library boot. Resolve or report failures before approval.
+Record remaining legacy dependencies for E6. E5 is complete only when the
+default, full regression and performance checks meet the stated goals.
+
+### Step E6: remove legacy and finalize
+
+After E5, inventory actual dependencies. Remove legacy resolution, legacy-only
+candidate and application searches, cache, fallback and switching code in
+reviewable units. Retain shared inference, solver, registration and lowering.
+Remove migration-only comparisons while preserving language regressions.
+Run the full suite, cargo check and diff checks, repeat performance checks if
+affected, and update design and handoff. E6 completion closes the refactoring.
+
+### Completion and boundaries
+
+The final path must resolve names before inference, use selected evidence
+without re-solving at application, and preserve confirmed language semantics.
+General REPL redefinition, transactional rollback, index/import optimization,
+persistent caches and new language features remain separate unless needed
+for E5/E6 correctness. Review and commit each approved step separately.
+Detailed substeps may change following investigation.
+
+## Historical plan
+
 ## Design boundaries
 
 - `mod` builds the module tree and discovers source/inline modules. It does not itself create a compile dependency.
