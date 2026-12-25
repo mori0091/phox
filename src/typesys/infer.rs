@@ -296,11 +296,21 @@ pub fn infer_stmt(
                     css.extend(c_expr);
                     css.push(Constraint::type_eq(&tv, &t_expr));
 
-                    // ★ solve is required before repr (and before generalize in non-rec cases)
+                    // ★ solve is required before repr (and before generalize)
                     let pending = solve_with_residual(phox, css)?;
                     let tv = tv.repr(&mut phox.ctx);
 
-                    let sch = Scheme::mono(tv);
+                    let monotype_bindings
+                        = icx.is_in_template_body()
+                        || (icx.is_local() && !expr.is_value());
+
+                    let sch = if monotype_bindings {
+                        Scheme::mono(tv)
+                    }
+                    else {
+                        generalize(&mut phox.ctx, icx, &tv)
+                    };
+
                     icx.put_type_scheme(x.clone(), sch);
 
                     Ok((Type::unit(), pending))
