@@ -102,7 +102,7 @@ pub fn apply_trait_impls_expr(
                 expr.overload = None;
                 return Ok(());
             }
-            let subst = selection.repr(&mut phox.ctx).substitution.into_iter().collect();
+            let subst = selection.substitution.into_iter().collect();
             let implementation = selection.implementation.template().scheme_ref().target
                 .apply_subst(&subst).repr(&mut phox.ctx);
             let fields = implementation.members.into_iter().map(|(name, value, _)| (name.to_string(), value)).collect();

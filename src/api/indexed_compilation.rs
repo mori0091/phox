@@ -1,4 +1,4 @@
-//! Initial opt-in compiler bridge for ordinary value references.
+//! Opt-in compiler bridge for indexed name resolution.
 use super::*;
 use crate::reference_resolution::TypeResolver;
 use indexmap::IndexSet;
@@ -247,12 +247,6 @@ fn checked_provider<'a>(
         )));
     }
     Ok(declaration)
-}
-
-fn binding_symbols(pat: &Pat) -> Vec<Symbol> {
-    let mut symbols = Vec::new();
-    pat.visit_bindings(&mut |symbol| symbols.push(symbol.clone()));
-    symbols
 }
 
 fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol) {
@@ -537,7 +531,7 @@ impl PhoxEngine {
                 for variant in &ty.variants { register_symbol(self, module, &variant.name()); }
             }
             ItemBody::Stmt(Stmt::Let(pat, _) | Stmt::LetRec(pat, _)) => {
-                for symbol in binding_symbols(pat) { register_symbol(self, module, &symbol); }
+                pat.visit_bindings(&mut |symbol| register_symbol(self, module, symbol));
             }
             _ => {}
         }

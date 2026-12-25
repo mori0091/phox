@@ -675,6 +675,17 @@ Validation passed for indexed compilation, selected application, trait records
 and the import index (26 tests), plus the indexed failure/legacy restoration
 test. `cargo check` and `git diff --check` passed. E4e-3 remains pending.
 
+### E4e-3 — temporary bridge cleanup
+
+Removed the intermediate binding-symbol vector during registration and the
+duplicate normalization of already normalized record evidence. Updated the
+bridge module description. Legacy fallback, cache isolation and indexed
+compilation state restoration remain necessary for mixed submissions and
+opt-in operation. No default-path activation or solver changes were made.
+
+Indexed compilation, selected application and trait record tests passed
+(9 tests), along with `cargo check` and the diff check. E4e-4 remains pending.
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.
