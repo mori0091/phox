@@ -661,6 +661,20 @@ Validation passed for indexed compilation, selected application, trait records,
 lexical resolution and type resolution (20 tests). `cargo check` and
 `git diff --check` passed. E4e-2 remains pending.
 
+### E4e-2 — provider and registration boundaries
+
+The indexed item loop now delegates provider validation and type transfer to
+`prepare_indexed_providers`, and pre-inference symbol/trait registration and
+the impl overlap check to `register_indexed_symbols`. Provider IDs still come
+from resolution. Local types, recursive bindings, and forward kind information
+retain their existing handling. Inference, Starlet occurrence recording and
+the shared `register_item` remain in source order. Module/use processing still
+uses the existing recursive path.
+
+Validation passed for indexed compilation, selected application, trait records
+and the import index (26 tests), plus the indexed failure/legacy restoration
+test. `cargo check` and `git diff --check` passed. E4e-3 remains pending.
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.

@@ -448,6 +448,102 @@ impl PhoxEngine {
         result.map_err(|e| Error::Message(format!("indexed Starlet: {e:?}")))
     }
 
+    // Transfer only the providers selected by resolution. This does not
+    // instantiate schemes; local declarations keep their existing environment.
+    fn prepare_indexed_providers(
+        &mut self,
+        module: &RefModule,
+        resolved: &Item,
+        binding_ids: &[DeclarationId],
+        pending: &std::collections::HashSet<DeclarationId>,
+        providers: Vec<DeclarationId>,
+    ) -> Result<(), Error> {
+        let path = module.borrow().path();
+        for provider in providers {
+            let recursive_self = matches!(&resolved.body, ItemBody::Stmt(Stmt::LetRec(_, _)))
+                && binding_ids.contains(&provider);
+            if pending.contains(&provider) && !recursive_self {
+                let declaration = self.declaration_index.get(&provider).unwrap();
+                return Err(Error::UnboundVariable(declaration.symbol.clone()));
+            }
+            let declaration = self.declaration_index.get(&provider)
+                .ok_or_else(|| Error::Message(format!("unknown indexed provider: {provider:?}")))?;
+            if declaration.namespace == DeclarationNamespace::Trait {
+                if !self.declaration_index.ids_in_namespace(&declaration.module, declaration.namespace, &declaration.name).contains(&provider) {
+                    return Err(Error::Message(format!("inactive indexed provider: {provider:?}")));
+                }
+                let Symbol::Unique(trait_path) = &declaration.symbol else {
+                    return Err(unsupported("noncanonical traits"));
+                };
+                let registered = trait_path.resolve(module, &self.roots)
+                    .is_some_and(|(owner, _)| owner.borrow().trait_arities.contains_key(&declaration.name));
+                if !registered {
+                    return Err(Error::UnknownTrait(declaration.symbol.clone()));
+                }
+                continue;
+            }
+            if declaration.namespace == DeclarationNamespace::TypeConstructor {
+                if !self.declaration_index.ids_in_namespace(&declaration.module, declaration.namespace, &declaration.name).contains(&provider) {
+                    return Err(Error::Message(format!("inactive indexed provider: {provider:?}")));
+                }
+                if declaration.module == path {
+                    // Local type names, including a type's own name, need no transfer.
+                    continue;
+                }
+            } else {
+                checked_provider(&self.declaration_index, &provider)?;
+            }
+            if declaration.module != path {
+                let symbol = declaration.symbol.clone();
+                if declaration.namespace == DeclarationNamespace::TypeConstructor {
+                    if let Some(kind) = self.indexed_type_kinds.get(&provider).cloned() {
+                        self.get_infer_ctx(module).put_kind(symbol, kind);
+                        continue;
+                    }
+                }
+                match self.provider_type_info(&provider) {
+                    Ok(ProviderTypeInfo::Scheme(scheme)) => self.get_infer_ctx(module).put_type_scheme(symbol, scheme),
+                    Ok(ProviderTypeInfo::Kind(kind)) => self.get_infer_ctx(module).put_kind(symbol, kind),
+                    Err(error) => return Err(Error::Message(format!("indexed provider type: {error:?}"))),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // These registrations precede inference, including recursive bindings.
+    // Type schemes and kinds are still registered by the shared register_item.
+    fn register_indexed_symbols(
+        &mut self,
+        module: &RefModule,
+        resolved: &Item,
+        named_trait: Option<&crate::reference_resolution::NamedTrait>,
+    ) -> Result<(), Error> {
+        if let ItemBody::Decl(Decl::NamedImpl(named)) = &resolved.body {
+            if let Some(existing) = self.impl_env.conflicting_head(&named.head, &self.ctx) {
+                return Err(Error::OverlappingImpl { it: named.head.clone(), existing });
+            }
+        }
+        if let Some(named) = named_trait {
+            register_symbol(self, module, &named.name);
+            crate::resolve::register_named_trait(self, module, named);
+        }
+        match &resolved.body {
+            ItemBody::Decl(Decl::NamedStarlet(starlet)) => {
+                register_symbol(self, module, &starlet.name);
+            }
+            ItemBody::Decl(Decl::NamedType(ty)) => {
+                register_symbol(self, module, &ty.name);
+                for variant in &ty.variants { register_symbol(self, module, &variant.name()); }
+            }
+            ItemBody::Stmt(Stmt::Let(pat, _) | Stmt::LetRec(pat, _)) => {
+                for symbol in binding_symbols(pat) { register_symbol(self, module, &symbol); }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub(super) fn infer_indexed_items(
         &mut self,
         module: &RefModule,
@@ -535,77 +631,8 @@ impl PhoxEngine {
                 providers.extend(resolver.take_additional_providers());
                 (resolved, providers, named_trait)
             };
-            for provider in providers {
-                let recursive_self = matches!(&resolved.body, ItemBody::Stmt(Stmt::LetRec(_, _)))
-                    && binding_ids.contains(&provider);
-                if pending.contains(&provider) && !recursive_self {
-                    let declaration = self.declaration_index.get(&provider).unwrap();
-                    return Err(Error::UnboundVariable(declaration.symbol.clone()));
-                }
-                let declaration = self.declaration_index.get(&provider)
-                    .ok_or_else(|| Error::Message(format!("unknown indexed provider: {provider:?}")))?;
-                if declaration.namespace == DeclarationNamespace::Trait {
-                    if !self.declaration_index.ids_in_namespace(&declaration.module, declaration.namespace, &declaration.name).contains(&provider) {
-                        return Err(Error::Message(format!("inactive indexed provider: {provider:?}")));
-                    }
-                    let Symbol::Unique(trait_path) = &declaration.symbol else {
-                        return Err(unsupported("noncanonical traits"));
-                    };
-                    let registered = trait_path.resolve(module, &self.roots)
-                        .is_some_and(|(owner, _)| owner.borrow().trait_arities.contains_key(&declaration.name));
-                    if !registered {
-                        return Err(Error::UnknownTrait(declaration.symbol.clone()));
-                    }
-                    continue;
-                }
-                if declaration.namespace == DeclarationNamespace::TypeConstructor {
-                    if !self.declaration_index.ids_in_namespace(&declaration.module, declaration.namespace, &declaration.name).contains(&provider) {
-                        return Err(Error::Message(format!("inactive indexed provider: {provider:?}")));
-                    }
-                    if declaration.module == path {
-                        // Local type names, including a type's own name, need no transfer.
-                        continue;
-                    }
-                } else {
-                    checked_provider(&self.declaration_index, &provider)?;
-                }
-                if declaration.module != path {
-                    let symbol = declaration.symbol.clone();
-                    if declaration.namespace == DeclarationNamespace::TypeConstructor {
-                        if let Some(kind) = self.indexed_type_kinds.get(&provider).cloned() {
-                            self.get_infer_ctx(module).put_kind(symbol, kind);
-                            continue;
-                        }
-                    }
-                    match self.provider_type_info(&provider) {
-                        Ok(ProviderTypeInfo::Scheme(scheme)) => self.get_infer_ctx(module).put_type_scheme(symbol, scheme),
-                        Ok(ProviderTypeInfo::Kind(kind)) => self.get_infer_ctx(module).put_kind(symbol, kind),
-                        Err(error) => return Err(Error::Message(format!("indexed provider type: {error:?}"))),
-                    }
-                }
-            }
-            if let ItemBody::Decl(Decl::NamedImpl(named)) = &resolved.body {
-                if let Some(existing) = self.impl_env.conflicting_head(&named.head, &self.ctx) {
-                    return Err(Error::OverlappingImpl { it: named.head.clone(), existing });
-                }
-            }
-            if let Some(named) = named_trait {
-                register_symbol(self, module, &named.name);
-                crate::resolve::register_named_trait(self, module, &named);
-            }
-            match &resolved.body {
-                ItemBody::Decl(Decl::NamedStarlet(starlet)) => {
-                    register_symbol(self, module, &starlet.name);
-                }
-                ItemBody::Decl(Decl::NamedType(ty)) => {
-                    register_symbol(self, module, &ty.name);
-                    for variant in &ty.variants { register_symbol(self, module, &variant.name()); }
-                }
-                ItemBody::Stmt(Stmt::Let(pat, _) | Stmt::LetRec(pat, _)) => {
-                    for symbol in binding_symbols(pat) { register_symbol(self, module, &symbol); }
-                }
-                _ => {}
-            }
+            self.prepare_indexed_providers(module, &resolved, &binding_ids, &pending, providers)?;
+            self.register_indexed_symbols(module, &resolved, named_trait.as_ref())?;
             let ty = self.infer_item(module, &mut resolved)
                 .map_err(|e| Error::Message(format!("infer error: {e}")))?;
             if let Some(id) = starlet_id {
