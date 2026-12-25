@@ -1,4 +1,4 @@
-//! Opt-in compiler bridge for indexed name resolution.
+//! Compiler bridge for indexed name resolution.
 use super::*;
 use crate::reference_resolution::TypeResolver;
 use crate::reference_resolution::ResolutionError;
@@ -18,7 +18,7 @@ fn resolution_error(error: ResolutionError) -> Error {
         other => Error::Message(format!("indexed resolution: {other:?}")),
     }
 }
-/// Selections belong to one opt-in compilation, including its child modules.
+/// Selections belong to one compilation, including its child modules.
 #[derive(Default)]
 pub(super) struct IndexedOverloads {
     next_site: u64,

@@ -94,10 +94,10 @@ pub struct PhoxEngine {
 
 impl PhoxEngine {
     pub fn new() -> Self {
-        Self::new_with_mode(cfg!(feature = "indexed-regression"))
+        Self::new_with_mode(true)
     }
 
-    /// Explicit legacy boot for comparisons in the indexed regression suite.
+    /// Explicit legacy boot for comparison and migration checks.
     pub fn new_legacy() -> Self {
         Self::new_with_mode(false)
     }
@@ -592,6 +592,39 @@ pub fn check_expr_type(src: &str) -> Result<Type, Error> {
 #[cfg(test)]
 mod indexed_boot_tests {
     use super::*;
+
+    #[test]
+    fn default_public_api_uses_indexed_compilation() {
+        let mut engine = PhoxEngine::new();
+        for path in [
+            vec!["core"], vec!["prelude"], vec!["std"],
+            vec![DEFAULT_USER_ROOT_MODULE_NAME], vec!["core", "parser", "text_parser"],
+        ] {
+            let path = Path::absolute(path);
+            assert!(engine.indexed_compilations.contains(&path), "{path}");
+        }
+        assert!(engine.indexed_resolution);
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let child = root.borrow().path().concat_str(&["default_child_e5d"]);
+        let (value, ty) = engine.run_mod(
+            &root, "mod default_child_e5d { let x = 41; }; default_child_e5d::x"
+        ).unwrap();
+        assert_eq!(value.to_string(), "41");
+        assert_eq!(ty.to_string(), "Int");
+        assert!(engine.indexed_compilations.contains(&child));
+        assert!(engine.run("unknown_default_e5d").is_err());
+        assert!(engine.indexed_overloads.is_none());
+        assert_eq!(engine.run("default_child_e5d::x").unwrap().0.to_string(), "41");
+        let count = engine.indexed_compilations.len();
+        assert_eq!(engine.run_with_legacy_resolution("default_child_e5d::x").unwrap().0.to_string(), "41");
+        assert_eq!(engine.indexed_compilations.len(), count);
+        assert!(engine.indexed_resolution);
+        assert_eq!(engine.run("default_child_e5d::x + 1").unwrap().0.to_string(), "42");
+        assert!(engine.indexed_compilations.len() > count);
+
+        assert_eq!(eval("1 + 2").unwrap().0.to_string(), "3");
+        assert_eq!(check_expr_type("1 + 2").unwrap().to_string(), "Int");
+    }
 
     #[cfg(feature = "indexed-regression")]
     #[test]

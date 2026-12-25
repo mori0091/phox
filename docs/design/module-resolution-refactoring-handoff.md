@@ -5,8 +5,8 @@
 E4a–E4e are complete through `96c7f01` (E4e-4). Stage 0–3 and Stage 4
 Steps A–D and E1–E4 are complete. E5a is complete and E5b has passed
 indexed regression verification. E5c is complete and approved.
-E5d and E6 are pending. The legacy path
-is still the default; indexed compilation is opt-in. Historical notes below
+E5d is complete and approved. E6 has not started. Indexed compilation
+is the default; legacy remains explicitly available. Historical notes below
 describe the state at each earlier step.
 
 The original Stage 5 type-environment integration is covered by E1–E4:
@@ -15,7 +15,7 @@ selection-retention and indexed cache design. Original Stage 6 activation/remova
 E5/E6. No original goal is dropped. See the
 [roadmap](module-resolution-refactoring-plan.md) for substeps and exit gates.
 
-### E5 investigation and proposed sequence
+### E5 investigation and sequence
 
 - `PhoxEngine::new` initializes `indexed_resolution` to false. Boot runs
   core, prelude and std through `run_mod` in that mode. The REPL also calls
@@ -57,6 +57,43 @@ E5/E6. No original goal is dropped. See the
 
 E4e-4 passed 27 integration and 12 indexed unit tests. Full-suite validation
 remains an E5 gate.
+
+### E5d — default activation and E6 dependency review
+
+`PhoxEngine::new` now boots indexed without a feature flag. The same mode
+flows through `run`, `run_mod`, the REPL and recursive module compilation.
+`eval` and the expression-checking helpers create a default engine and use
+the indexed path. `new_legacy` and `run_with_legacy_resolution` remain
+explicit comparison entry points. Indexed failures propagate without a
+legacy fallback. Module/use registration still shares the existing resolver.
+
+The feature-free public API test booted real core, prelude, std and user
+roots, checked the file-backed core parser module and an inline child,
+continued after an error, switched explicitly to legacy and back, and
+checked evaluation and expression-type helpers. A release REPL session
+also returned 41, 42, an unknown-name error, then 41.
+
+Verification on this worktree
+
+- `CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --lib default_public_api_uses_indexed_compilation -- --nocapture` passed 1, failed 0. Wall time 203.50 s including 30.60 s build.
+- `CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --features indexed-regression --lib --test indexed-regression-suite --no-fail-fast -- --test-threads=8` passed 25 library and 330 integration tests, failed 0. Wall time 181.90 s including 13.81 s build. BootFixture remains enabled for this suite, including explicit legacy comparisons.
+- `cargo test --doc --features indexed-regression` found 0 doctests, failed 0. Wall time 22.46 s including build.
+- The release REPL smoke test passed in 91.83 s including 26.79 s build. `cargo check` and `git diff --check` passed.
+- Existing test expectations and route overrides were unchanged. The new test
+  observes indexed compilation directly without requiring a feature.
+
+E6 dependency inventory, for review after E5d
+
+| Area | Review for removal | Retain or adapt |
+|---|---|---|
+| Resolution | Legacy-only expression, pattern and declaration resolution under `src/resolve/`, and legacy branch in `PhoxEngine::infer_items` | `resolve_item` still handles module/use in indexed compilation. Split module creation, import registration and recursive `run_items` from legacy resolution before deleting anything. |
+| Type registration | Legacy raw declaration resolution and `legacy_trait_signature` in `resolve/decl_impl.rs` | `register_named_trait` is shared with indexed compilation; keep type/kind, trait, impl and Starlet registration in `typesys/register.rs`, inference environments and solver. |
+| Application | Legacy name-based branches of `typesys/apply_trait_impls.rs`, `SpecializedCache`, cache checks and legacy-only re-resolution | Keep the expression traversal, indexed dispatch, `matching_impls`, `specialize_impl`, record construction and `api/candidate_application.rs` where used by indexed application. |
+| State and adapters | `indexed_resolution` switching, `new_legacy`, explicit run wrappers and legacy-only compatibility helpers such as `clear_shadowed_prelude_aliases` | Keep indexed overload state, provider transfer, `indexed_starlet_candidates`, type kinds, declaration/import indexes and the shared module/symbol tables. Verify each dependency before removal. |
+| Tests and features | Legacy comparison-only tests in `api/shadow_tests.rs`, switching assertions and legacy performance mode | Preserve language regressions and BootFixture. Adapt `indexed-regression`, `api/indexed_regression.rs` and `tests-support/indexed_suite.rs` to permanent indexed-only testing. Keep real boot and performance measurement; remove or adapt legacy-only benchmark paths. |
+
+This inventory does not remove legacy code. The default remains reversible
+through the explicit legacy APIs until E6.
 
 ### E5a — entry-point verification and revised application
 

@@ -3,9 +3,9 @@
 ## Current roadmap
 
 Stage 0–3 and Stage 4 / Steps A–E4 are complete. E4e-4 is committed
-as `96c7f01`. The indexed path is opt-in and the legacy path remains the
-default. E5a is complete and E5b indexed regression verification has passed.
-E5c is complete. E5d and Step E6 have not started.
+as `96c7f01`. Indexed compilation is the default and legacy remains
+explicitly available. E5a–E5d are complete, including indexed regression,
+performance and default-activation verification. Step E6 has not started.
 
 The original Stage 5 (imported type information) is covered by E1–E4:
 provider identity, kind/scheme transfer, candidate constraints, selected
