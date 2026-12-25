@@ -78,58 +78,60 @@ fn pattern(pat: &Pat) -> Result<(), Error> {
     }
 }
 
-fn expression(expr: &Expr) -> Result<(), Error> {
+// Visit immediate expression children only. Blocks have item-level handling
+// at each call site, and patterns and scope changes belong to the caller.
+fn visit_expression_children(
+    expr: &mut Expr,
+    mut visit: impl FnMut(&mut Expr) -> Result<(), Error>,
+) -> Result<(), Error> {
+    match &mut expr.body {
+        ExprBody::Abs(_, body) | ExprBody::TupleAccess(body, _) | ExprBody::FieldAccess(body, _) =>
+            visit(body)?,
+        ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
+            visit(a)?;
+            visit(b)?;
+        }
+        ExprBody::If(a, b, c) => {
+            visit(a)?;
+            visit(b)?;
+            visit(c)?;
+        }
+        ExprBody::Match(value, arms) => {
+            visit(value)?;
+            for (_, body) in arms { visit(body)?; }
+        }
+        ExprBody::Con(_, args) | ExprBody::Array(args) | ExprBody::Tuple(args) => {
+            for arg in args { visit(arg)?; }
+        }
+        ExprBody::Record(fields) => {
+            for (_, value) in fields { visit(value)?; }
+        }
+        ExprBody::Block(_) | ExprBody::Lit(_) | ExprBody::Builtin(_) | ExprBody::Var(_)
+        | ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => {}
+    }
+    Ok(())
+}
+
+fn expression(expr: &mut Expr) -> Result<(), Error> {
     if matches!(expr.ty_annotated, Some(TypeAnnotation::Raw(_))) {
         return Err(unsupported("unresolved type annotations"));
     }
-    match &expr.body {
-        ExprBody::Lit(_) | ExprBody::Builtin(_) => Ok(()),
-        ExprBody::Var(Symbol::WithCandidates { .. }) => Ok(()),
-        ExprBody::Var(symbol) => reference(symbol),
-        ExprBody::Con(symbol, args) => {
-            reference(symbol)?;
-            for arg in args {
-                expression(arg)?;
-            }
-            Ok(())
-        }
-        ExprBody::Abs(pat, body) => {
-            pattern(pat)?;
-            expression(body)
-        }
-        ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
-            expression(a)?;
-            expression(b)
-        }
-        ExprBody::If(a, b, c) => {
-            expression(a)?;
-            expression(b)?;
-            expression(c)
-        }
+    match &mut expr.body {
+        ExprBody::Var(Symbol::WithCandidates { .. }) => {}
+        ExprBody::Var(symbol) | ExprBody::Con(symbol, _) => reference(symbol)?,
+        ExprBody::Abs(pat, _) => pattern(pat)?,
+        // Keep pattern checks interleaved with their bodies.
         ExprBody::Match(value, arms) => {
             expression(value)?;
             for (pat, body) in arms {
                 pattern(pat)?;
                 expression(body)?;
             }
-            Ok(())
+            return Ok(());
         }
-        ExprBody::Array(args) | ExprBody::Tuple(args) => {
-            for arg in args {
-                expression(arg)?;
-            }
-            Ok(())
-        }
-        ExprBody::Record(fields) => {
-            for (_, value) in fields {
-                expression(value)?;
-            }
-            Ok(())
-        }
-        ExprBody::TupleAccess(value, _) | ExprBody::FieldAccess(value, _) => expression(value),
         ExprBody::Block(items) => {
             for item in items {
-                match &item.body {
+                match &mut item.body {
                     ItemBody::Stmt(Stmt::Let(pat, value) | Stmt::LetRec(pat, value)) => {
                         pattern(pat)?;
                         expression(value)?;
@@ -138,11 +140,12 @@ fn expression(expr: &Expr) -> Result<(), Error> {
                     ItemBody::Decl(_) => return Err(unsupported("block declarations")),
                 }
             }
-            Ok(())
+            return Ok(());
         }
-        ExprBody::TraitRecord(_) => Ok(()),
-        ExprBody::RawTraitRecord(_) => Err(unsupported("unresolved trait records")),
+        ExprBody::RawTraitRecord(_) => return Err(unsupported("unresolved trait records")),
+        _ => {}
     }
+    visit_expression_children(expr, expression)
 }
 
 fn freeze_expression_selections(
@@ -168,35 +171,13 @@ fn freeze_expression_selections(
                 (candidate.repr(ctx) == head).then(|| selection.repr(ctx)));
         }
     }
-    match &mut expr.body {
-        ExprBody::Abs(_, body) | ExprBody::TupleAccess(body, _) | ExprBody::FieldAccess(body, _) =>
-            freeze_expression_selections(body, selections, trait_selections, ctx)?,
-        ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
-            freeze_expression_selections(a, selections, trait_selections, ctx)?;
-            freeze_expression_selections(b, selections, trait_selections, ctx)?;
-        }
-        ExprBody::If(a, b, c) => {
-            freeze_expression_selections(a, selections, trait_selections, ctx)?;
-            freeze_expression_selections(b, selections, trait_selections, ctx)?;
-            freeze_expression_selections(c, selections, trait_selections, ctx)?;
-        }
-        ExprBody::Match(value, arms) => {
-            freeze_expression_selections(value, selections, trait_selections, ctx)?;
-            for (_, body) in arms { freeze_expression_selections(body, selections, trait_selections, ctx)?; }
-        }
-        ExprBody::Con(_, args) | ExprBody::Array(args) | ExprBody::Tuple(args) => {
-            for arg in args { freeze_expression_selections(arg, selections, trait_selections, ctx)?; }
-        }
-        ExprBody::Record(fields) => {
-            for (_, value) in fields { freeze_expression_selections(value, selections, trait_selections, ctx)?; }
-        }
-        ExprBody::Block(items) => {
-            for item in items { freeze_item_selections(item, selections, trait_selections, ctx)?; }
-        }
-        ExprBody::Lit(_) | ExprBody::Builtin(_) | ExprBody::Var(_)
-        | ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => {}
+    if let ExprBody::Block(items) = &mut expr.body {
+        for item in items { freeze_item_selections(item, selections, trait_selections, ctx)?; }
+        return Ok(());
     }
-    Ok(())
+    visit_expression_children(expr, |child| {
+        freeze_expression_selections(child, selections, trait_selections, ctx)
+    })
 }
 
 fn freeze_item_selections(
@@ -530,17 +511,17 @@ impl PhoxEngine {
                         (Item::decl(Decl::NamedImpl(named)), Vec::new())
                     }
                     ItemBody::Decl(Decl::RawStarlet(raw)) => {
-                        let named = resolver.resolve_starlet_with_providers(raw)
+                        let mut named = resolver.resolve_starlet_with_providers(raw)
                             .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
-                        expression(&named.expr)?;
+                        expression(&mut named.expr)?;
                         (Item::decl(Decl::NamedStarlet(named)), Vec::new())
                     }
                     ItemBody::Decl(_) => return Err(unsupported("resolved declarations")),
                     _ => {
-                        let (resolved, providers) = resolver
+                        let (mut resolved, providers) = resolver
                             .resolve_ordinary_item_with_providers(item)
                             .map_err(|e| Error::Message(format!("indexed resolution: {e:?}")))?;
-                        match &resolved.body {
+                        match &mut resolved.body {
                             ItemBody::Stmt(Stmt::Let(pat, value) | Stmt::LetRec(pat, value)) => {
                                 pattern(pat)?;
                                 expression(value)?;

@@ -648,6 +648,19 @@ separate public indexed runs. Both runs return the expected values, leave the
 legacy cache untouched, and restore the previous indexed state or clear it
 when none existed.
 
+### E4e-1 — expression traversal cleanup
+
+The indexed bridge shares a small direct-expression-child walk between
+syntax validation and selection freezing. Block items remain handled at
+each call site. Validation keeps pattern checks interleaved with match arms
+and preserves its error order. Name resolution retains its separate walk
+because it manages lexical scopes and collects providers in resolution
+order. No general visitor or changes to registration were introduced.
+
+Validation passed for indexed compilation, selected application, trait records,
+lexical resolution and type resolution (20 tests). `cargo check` and
+`git diff --check` passed. E4e-2 remains pending.
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.
