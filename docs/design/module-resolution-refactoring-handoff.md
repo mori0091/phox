@@ -686,6 +686,18 @@ opt-in operation. No default-path activation or solver changes were made.
 Indexed compilation, selected application and trait record tests passed
 (9 tests), along with `cargo check` and the diff check. E4e-4 remains pending.
 
+### E4e-4 — integration verification
+
+The indexed compilation, selected application, trait record, reference module
+pipeline, lexical and type resolution, impl validation and trait well-formedness
+suites passed (27 tests). The indexed compilation unit tests passed (12 tests),
+including multi-stage requires, MPTC cache separation, legacy fallback,
+selection identity and failure-mode restoration.
+
+`cargo check` and `git diff --check` passed. This was the focused E4
+integration run. The full suite remains for the E5 activation work. The legacy
+default and indexed opt-in remain unchanged.
+
 ## Verification
 
 - `cargo test -r --test module_declaration_index --test module_import_index --test module_discovery --test module_resolution_baseline` — 26 passed.
