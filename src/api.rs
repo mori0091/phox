@@ -102,6 +102,12 @@ impl PhoxEngine {
         Self::new_with_mode(false)
     }
 
+    /// Perform a real boot for the release performance probe, without fixtures.
+    #[cfg(feature = "performance-probe")]
+    pub fn new_uncached_for_performance(indexed: bool) -> Self {
+        Self::boot_with_mode(indexed)
+    }
+
     fn new_with_mode(indexed: bool) -> Self {
         #[cfg(feature = "indexed-regression")]
         return indexed_regression::engine(indexed);

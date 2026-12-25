@@ -17,6 +17,13 @@ default = []
 debug-log = []
 # Run the existing test suites through indexed boot and compilation.
 indexed-regression = []
+# Real boot and compilation measurements, without regression fixtures.
+performance-probe = []
+
+[[example]]
+name = "resolution_performance"
+path = "examples/resolution_performance.rs"
+required-features = ["performance-probe"]
 
 [[test]]
 name = "indexed-regression-suite"

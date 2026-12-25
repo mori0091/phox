@@ -4,7 +4,8 @@
 
 E4a–E4e are complete through `96c7f01` (E4e-4). Stage 0–3 and Stage 4
 Steps A–D and E1–E4 are complete. E5a is complete and E5b has passed
-indexed regression verification. E5c–E5d and E6 are pending. The legacy path
+indexed regression verification. E5c is complete and approved.
+E5d and E6 are pending. The legacy path
 is still the default; indexed compilation is opt-in. Historical notes below
 describe the state at each earlier step.
 
@@ -26,8 +27,8 @@ E5/E6. No original goal is dropped. See the
   declarations still delegate to existing resolution for tree creation,
   imports and recursive execution. Shared inference, registration, lowering
   and VM execution remain in use. Legacy templates can still require legacy
-  application; legacy cache and indexed cache are separated.
-- Indexed state and specialization cache are per invocation. Declaration and
+  application. Indexed application bypasses the legacy specialization cache.
+- Indexed compilation state is per invocation. Declaration and
   import indexes and registered environments outlive it. Historical identity
   and redefinition, and incomplete rollback after failed compilation, require
   targeted checks; general transactional rollback and redefinition semantics
@@ -38,12 +39,21 @@ E5/E6. No original goal is dropped. See the
   against confirmed rules. Reproduce and fix blockers individually. Cover
   imports, lexical scopes, kinds, Starlet/trait/MPTC, requires, records,
   caches and repeated submissions.
-- E5c: measure equivalent release boot, REPL and specialization workloads.
-  Investigate significant regressions; optimize only with evidence.
+- E5c: completed. Measured equivalent release boot, REPL and specialization workloads.
+  See the [performance report](module-resolution-e5c-performance.md).
+  Indexed boot is about 1.47x legacy; diagnostic timing points to repeated
+  impl matching during application. Follow-up measurements show the legacy
+  cache explains most of the boot gap. Uncached indexed boot was about 5%
+  faster than uncached legacy. The user accepts the current boot time.
+  Indexed specialization caching is deferred to an independent improvement
+  after E6. E5d has not started.
 - E5d: switch the default after the gates pass, retain explicit legacy access,
   run full regression including boot and record E6 dependencies. E6 removes
   legacy-only paths and migration scaffolding after dependency review and
   repeats full verification. Shared type/solver and runtime code stays.
+  Retain BootFixture as a permanent regression testing facility in E6,
+  adapting its legacy-specific parts as needed. Keep real boot available
+  independently of fixtures for boot and performance verification.
 
 E4e-4 passed 27 integration and 12 indexed unit tests. Full-suite validation
 remains an E5 gate.

@@ -5,7 +5,7 @@
 Stage 0–3 and Stage 4 / Steps A–E4 are complete. E4e-4 is committed
 as `96c7f01`. The indexed path is opt-in and the legacy path remains the
 default. E5a is complete and E5b indexed regression verification has passed.
-E5c–E5d and Step E6 have not started.
+E5c is complete. E5d and Step E6 have not started.
 
 The original Stage 5 (imported type information) is covered by E1–E4:
 provider identity, kind/scheme transfer, candidate constraints, selected
@@ -35,6 +35,9 @@ E5c — Performance and readiness. Compare equivalent release-mode boot,
 REPL and specialization workloads on both paths, recording methodology and
 results. Investigate significant regressions before proposing measured fixes.
 Complete when no unresolved performance or correctness blocker remains.
+The reviewed comparison with legacy caching disabled found no major
+indexed-specific regression. Current performance is accepted. Indexed
+specialization caching is an independent improvement to consider after E6.
 
 E5d — Default activation. Route normal boot, run_mod/run, REPL and child
 modules through indexed compilation; retain an explicit legacy comparison
