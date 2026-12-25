@@ -9,18 +9,16 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OverloadSiteId(pub u64);
 
-/// The projected member scheme shares its quantified variables with the
-/// registered impl. A Starlet or a standalone scheme has no impl handle.
+/// A projected scheme paired with its resolved declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ResolvedOverloadCandidate {
     pub declaration: DeclarationId,
     pub scheme: SchemeTemplate<Type>,
-    pub implementation: Option<ImplHandle>,
 }
 
 impl From<(DeclarationId, SchemeTemplate<Type>)> for ResolvedOverloadCandidate {
     fn from((declaration, scheme): (DeclarationId, SchemeTemplate<Type>)) -> Self {
-        Self { declaration, scheme, implementation: None }
+        Self { declaration, scheme }
     }
 }
 

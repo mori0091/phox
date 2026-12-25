@@ -34,6 +34,7 @@ struct Resolver<'a> {
     scopes: Vec<HashSet<String>>,
     global_bindings: bool,
     providers: Option<Vec<DeclarationId>>,
+    impl_owner: Option<Symbol>,
 }
 
 /// Resolve a copy of an expression. An error leaves the input unchanged.
@@ -51,6 +52,7 @@ pub fn resolve_expression(
         scopes: vec![HashSet::new()],
         global_bindings: false,
         providers: None,
+        impl_owner: None,
     };
     let mut expression = expression.clone();
     resolver.expr(&mut expression)?;
@@ -72,6 +74,28 @@ pub(super) fn resolve_expression_with_providers(
         scopes: vec![HashSet::new()],
         global_bindings: false,
         providers: Some(Vec::new()),
+        impl_owner: None,
+    };
+    let mut expression = expression.clone();
+    resolver.expr(&mut expression)?;
+    Ok((expression, resolver.providers.unwrap()))
+}
+
+/// An impl body can refer to its own trait's members even when the trait
+/// was imported without importing the individual member names.
+pub(super) fn resolve_impl_expression_with_providers(
+    declarations: &DeclarationIndex,
+    imports: &ImportIndex,
+    module: &Path,
+    owner: &Symbol,
+    expression: &Expr,
+) -> Result<(Expr, Vec<DeclarationId>), ResolutionError> {
+    let mut resolver = Resolver {
+        declarations, imports, module,
+        scopes: vec![HashSet::new()],
+        global_bindings: false,
+        providers: Some(Vec::new()),
+        impl_owner: Some(owner.clone()),
     };
     let mut expression = expression.clone();
     resolver.expr(&mut expression)?;
@@ -92,6 +116,7 @@ pub(super) fn resolve_global_pattern(
         scopes: vec![HashSet::new()],
         global_bindings: true,
         providers: None,
+        impl_owner: None,
     };
     let mut pattern = pattern.clone();
     resolver.pattern(&mut pattern)?;
@@ -110,6 +135,7 @@ pub(super) fn resolve_global_pattern_with_providers(
         scopes: vec![HashSet::new()],
         global_bindings: true,
         providers: Some(Vec::new()),
+        impl_owner: None,
     };
     let mut pattern = pattern.clone();
     resolver.pattern(&mut pattern)?;
@@ -242,6 +268,26 @@ impl Resolver<'_> {
                 }
                 ReferenceLookup::Conflict(conflict) => {
                     return Err(ResolutionError::Conflict(path, conflict))
+                }
+            }
+        }
+        // The impl head brings its own trait members into scope. Keep other
+        // visible members as overload candidates, and avoid duplicating IDs.
+        if lexical && !canonical && namespaces.contains(&Ns::TraitMember) {
+            if let (Some(name), Some(Symbol::Unique(owner_path))) =
+                (simple_name(&path), &self.impl_owner)
+            {
+                if let Path::Absolute(parts) = owner_path {
+                    if let Some((_, module)) = parts.split_last() {
+                        let module = Path::Absolute(module.to_vec());
+                        for id in self.declarations.ids_in_namespace(&module, Ns::TraitMember, name) {
+                            if self.declarations.get(&id).is_some_and(|d| d.owner.as_ref() == self.impl_owner.as_ref())
+                                && !candidates.contains(&id)
+                            {
+                                candidates.push(id);
+                            }
+                        }
+                    }
                 }
             }
         }

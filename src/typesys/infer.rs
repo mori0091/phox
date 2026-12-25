@@ -39,8 +39,7 @@ fn filter_residual(
     (requires, errors)
 }
 
-// Call before attaching selections. Selection-only variables are quantified
-// later, but must not expand the set of admissible residual constraints.
+// Only variables in the inferred target may justify retaining residuals.
 fn filter_template_residual<T: FreeVars>(
     ctx: &mut UnifiedContext,
     residual: Vec<Constraint>,
@@ -186,9 +185,7 @@ fn infer_decl_named_impl(
 
     let mut typed = TypedImpl { head: named.head.clone(), members }.repr(&mut phox.ctx);
 
-    // Preserve the residual admissibility rule from before selections were
-    // stored. Selection-only variables need quantification, but cannot make
-    // an otherwise invalid residual bound admissible.
+    // Filter residuals before recording inferred method head types.
     let (requires, errors) = filter_template_residual(&mut phox.ctx, residual, &typed);
 
     solve_error(phox, errors)?;
@@ -665,7 +662,7 @@ pub fn infer_expr(
         }
         ExprBody::TraitRecord(head) => {
             if phox.indexed_overloads_active() {
-                expr.overload = Some(OverloadState::TraitRecord(None));
+                expr.overload = Some(OverloadState::TraitRecord);
             }
             // eprintln!("TraitRecord({:?})", head);
             // eprintln!("  {}", head.pretty());
@@ -746,13 +743,11 @@ fn is_tycon(mut t: &Type) -> Option<Symbol> {
 #[cfg(test)]
 mod residual_tests {
     use super::*;
-    use crate::module::Path;
 
     #[test]
     fn selection_only_variables_do_not_make_residuals_admissible() {
         let mut ctx = UnifiedContext::new();
         let hidden = ctx.ty.fresh_var_id();
-        let key = Var::Ty(ctx.ty.fresh_var_id());
         let mut target = TypedStarlet {
             name: Symbol::local("test"),
             expr: Expr::int(1),
@@ -766,10 +761,9 @@ mod residual_tests {
         assert!(requires.is_empty());
         assert_eq!(errors, vec![bound.clone()]);
 
-        target.expr.overload = Some(OverloadState::Selected(StoredOverloadSelection {
-            declaration: DeclarationId { module: Path::absolute(vec!["test"]), occurrence: 0 },
-            implementation: None,
-            substitution: vec![(key, Type::Var(hidden))],
+        target.expr.overload = Some(OverloadState::MethodHead(TraitHead {
+            name: Symbol::local("Bound"),
+            params: vec![Type::Var(hidden)],
         }));
         let mut quantified = IndexSet::new();
         target.free_vars(&mut ctx, &mut quantified);

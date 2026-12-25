@@ -21,8 +21,12 @@ pub(crate) fn register_named_trait(phox: &mut PhoxEngine, module: &RefModule, na
     let icx = &mut phox.get_infer_ctx(module);
     for (symbol, ty) in &named.members {
         let Symbol::Method(name) = symbol else { unreachable!() };
+        // Member-local polymorphic variables are quantified together with
+        // the head, but remain independent between member declarations.
+        let mut member_vars: indexmap::IndexSet<Var> = vars.iter().copied().collect();
+        ty.free_vars(&mut phox.ctx, &mut member_vars);
         let scheme = TypeScheme {
-            vars: vars.clone(),
+            vars: member_vars.into_iter().collect(),
             constraints: ConstraintSet { primary: Some(Box::new(head.clone())), requires: BTreeSet::new() },
             target: ty.clone(),
         };

@@ -40,7 +40,7 @@ fn single_wildcard_import_selects_its_owner() {
 }
 
 #[test]
-fn indexed_selected_templates_apply_without_reselecting() {
+fn indexed_application_respects_resolved_candidates() {
     let mut engine = PhoxEngine::new();
     engine.run_with_indexed_resolution(r#"
         *let pick_apply_e4d = \x. { let ignored = (x) : Int; 11 };
@@ -84,10 +84,23 @@ fn indexed_selected_templates_apply_without_reselecting() {
         };
         0
     "#).unwrap();
+    // Poison the legacy cache for the same member key. Indexed application
+    // must use the resolved owner, and must leave the legacy entry untouched.
+    let key = phox::api::SpecializedCache::make_key(
+        &phox::module::Symbol::trait_member("shared_apply_e4d"),
+        &phox::typesys::Type::fun(phox::typesys::Type::int(), phox::typesys::Type::int()),
+    );
+    let sentinel = phox::syntax::ast::Expr::int(999).body;
+    engine.cache.register(key.clone(), sentinel.clone());
     let (value, _) = engine.run_with_indexed_resolution(
         "(left_apply_e4d::shared_apply_e4d 1, right_apply_e4d::shared_apply_e4d 1)"
     ).unwrap();
     assert_eq!(value.to_string(), "(101, 202)");
+    assert_eq!(engine.cache.query(&key), Some(&sentinel));
+    let (value, _) = engine.run_with_indexed_resolution(
+        "use left_apply_e4d::LeftApplyE4d; shared_apply_e4d 1"
+    ).unwrap();
+    assert_eq!(value.to_string(), "101");
     // Legacy application looks up this symbol across all impls. Both
     // candidates have the same member type, so type matching cannot choose.
     let candidates = engine.impl_env.get_by_member_name(

@@ -1,32 +1,11 @@
 //! Opt-in compiler bridge for indexed name resolution.
 use super::*;
 use crate::reference_resolution::TypeResolver;
-use indexmap::IndexSet;
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum IndexedSpecializationKey {
-    Overload(StoredOverloadSelection),
-    Record(StoredImplSelection),
-}
-
-impl IndexedSpecializationKey {
-    fn free_vars(&self, ctx: &mut UnifiedContext, vars: &mut IndexSet<Var>) {
-        match self {
-            Self::Overload(selection) => selection.free_vars(ctx, vars),
-            Self::Record(selection) => selection.free_vars(ctx, vars),
-        }
-    }
-}
-
 /// Selections belong to one opt-in compilation, including its child modules.
 #[derive(Default)]
 pub(super) struct IndexedOverloads {
     next_site: u64,
     selections: HashMap<OverloadSiteId, OverloadSelection>,
-    trait_selections: Vec<(TraitHead, StoredImplSelection)>,
-    specialized: HashMap<IndexedSpecializationKey, ExprBody>,
-    #[cfg(test)]
-    cache_hits: Vec<IndexedSpecializationKey>,
     #[cfg(test)]
     inspection: Option<Vec<(OverloadSiteId, Vec<DeclarationId>)>>,
 }
@@ -151,46 +130,35 @@ fn expression(expr: &mut Expr) -> Result<(), Error> {
 fn freeze_expression_selections(
     expr: &mut Expr,
     selections: &HashMap<OverloadSiteId, OverloadSelection>,
-    trait_selections: &[(TraitHead, StoredImplSelection)],
     ctx: &mut UnifiedContext,
 ) -> Result<(), Error> {
     if let Some(OverloadState::Pending(site)) = &expr.overload {
         let site = *site;
         if let Some(selection) = selections.get(&site) {
-            expr.overload = Some(OverloadState::Selected(selection.store(ctx)));
+            expr.overload = selection.method_head.as_ref().map(|head| OverloadState::MethodHead(head.repr(ctx)));
         } else {
             return Err(Error::Message(format!("missing overload selection at {site:?}")));
         }
     }
-    if let (Some(OverloadState::TraitRecord(slot)), ExprBody::TraitRecord(head)) =
-        (&mut expr.overload, &expr.body)
-    {
-        if slot.is_none() {
-            let head = head.repr(ctx);
-            *slot = trait_selections.iter().find_map(|(candidate, selection)|
-                (candidate.repr(ctx) == head).then(|| selection.repr(ctx)));
-        }
-    }
     if let ExprBody::Block(items) = &mut expr.body {
-        for item in items { freeze_item_selections(item, selections, trait_selections, ctx)?; }
+        for item in items { freeze_item_selections(item, selections, ctx)?; }
         return Ok(());
     }
     visit_expression_children(expr, |child| {
-        freeze_expression_selections(child, selections, trait_selections, ctx)
+        freeze_expression_selections(child, selections, ctx)
     })
 }
 
 fn freeze_item_selections(
     item: &mut Item,
     selections: &HashMap<OverloadSiteId, OverloadSelection>,
-    trait_selections: &[(TraitHead, StoredImplSelection)],
     ctx: &mut UnifiedContext,
 ) -> Result<(), Error> {
     match &mut item.body {
         ItemBody::Stmt(Stmt::Let(_, expr) | Stmt::LetRec(_, expr)) =>
-            freeze_expression_selections(expr, selections, trait_selections, ctx)?,
+            freeze_expression_selections(expr, selections, ctx)?,
         ItemBody::Expr(expr) =>
-            freeze_expression_selections(expr, selections, trait_selections, ctx)?,
+            freeze_expression_selections(expr, selections, ctx)?,
         // Declarations are finalized when their own schemes are inferred.
         ItemBody::Decl(_) => {}
     }
@@ -257,83 +225,16 @@ fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol)
 }
 
 impl PhoxEngine {
-    pub(crate) fn indexed_cached_body(
-        &mut self,
-        key: &IndexedSpecializationKey,
-        ty: Option<&Type>,
-    ) -> Option<ExprBody> {
-        let ty = ty?;
-        let mut vars = IndexSet::new();
-        ty.free_vars(&mut self.ctx, &mut vars);
-        key.free_vars(&mut self.ctx, &mut vars);
-        if !vars.is_empty() {
-            return None;
-        }
-        let state = self.indexed_overloads.as_mut()?;
-        let body = state.specialized.get(key)?.clone();
-        #[cfg(test)]
-        state.cache_hits.push(key.clone());
-        Some(body)
-    }
-
-    pub(crate) fn cache_indexed_body(&mut self, key: IndexedSpecializationKey, expr: &Expr) {
-        if self.indexed_overloads.is_none() {
-            return;
-        }
-        let mut vars = IndexSet::new();
-        key.free_vars(&mut self.ctx, &mut vars);
-        expr.free_vars(&mut self.ctx, &mut vars);
-        if !vars.is_empty() {
-            return;
-        }
-        let body = expr.repr(&mut self.ctx).body;
-        self.indexed_overloads.as_mut().unwrap().specialized.insert(key, body);
-    }
-
-    pub(crate) fn record_trait_selection(&mut self, head: TraitHead, implementation: ImplHandle, subst: Subst) {
-        if let Some(state) = &mut self.indexed_overloads {
-            let mut substitution: Vec<_> = subst.into_iter().collect();
-            substitution.sort_by_key(|(var, _)| *var);
-            state.trait_selections.push((head, StoredImplSelection {
-                implementation, substitution,
-            }));
-        }
-    }
-
-    pub(crate) fn trait_selection(&mut self, head: &TraitHead) -> Option<StoredImplSelection> {
-        let head = head.repr(&mut self.ctx);
-        self.indexed_overloads.as_ref()?.trait_selections.iter().find_map(|(candidate, selection)| {
-            (candidate.repr(&mut self.ctx) == head).then(|| selection.repr(&mut self.ctx))
-        })
-    }
-
-    pub(crate) fn specialize_indexed_selection(&mut self, selection: &StoredOverloadSelection) -> Expr {
-        let subst = selection.repr(&mut self.ctx).substitution();
-        if let Some(implementation) = &selection.implementation {
-            let declaration = self.declaration_index.get(&selection.declaration)
-                .expect("selected trait member must exist");
-            let member = Symbol::trait_member(&declaration.name);
-            let implementation = implementation.template().scheme_ref().target.apply_subst(&subst)
-                .repr(&mut self.ctx);
-            implementation.members.into_iter().find(|(name, _, _)| *name == member)
-                .expect("selected impl must contain its member").1
-        } else {
-            let template = self.indexed_starlet_candidates.template(&selection.declaration)
-                .expect("selected Starlet must be registered");
-            template.scheme_ref().target.apply_subst(&subst).expr.repr(&mut self.ctx)
-        }
-    }
-
     pub(crate) fn freeze_overload_expression(&mut self, expr: &mut Expr) -> Result<(), Error> {
         if let Some(state) = &self.indexed_overloads {
-            freeze_expression_selections(expr, &state.selections, &state.trait_selections, &mut self.ctx)?;
+            freeze_expression_selections(expr, &state.selections, &mut self.ctx)?;
         }
         Ok(())
     }
 
     pub(crate) fn freeze_overload_items(&mut self, items: &mut [Item]) -> Result<(), Error> {
         if let Some(state) = &self.indexed_overloads {
-            for item in items { freeze_item_selections(item, &state.selections, &state.trait_selections, &mut self.ctx)?; }
+            for item in items { freeze_item_selections(item, &state.selections, &mut self.ctx)?; }
         }
         Ok(())
     }
@@ -391,21 +292,17 @@ impl PhoxEngine {
             .ok_or_else(|| Error::Message("indexed overload outside indexed compilation".into()))?;
         for selection in selections {
             if let Some(previous) = state.selections.get(&selection.site) {
-                if previous.declaration != selection.declaration
-                    || previous.implementation != selection.implementation
-                    || previous.substitution.len() != selection.substitution.len()
-                    || previous.substitution.keys().any(|key| !selection.substitution.contains_key(key))
-                {
+                if previous.declaration != selection.declaration {
                     return Err(Error::Message(format!("inconsistent overload selection at {:?}", selection.site)));
                 }
-                // Repeated observations may contain different fresh variables.
-                // Reconcile them in the real context after checking compatibility.
-                let mut trial = self.ctx.clone();
-                for (key, ty) in &previous.substitution {
-                    trial.ty.unify(ty, &selection.substitution[key])?;
-                }
-                for (key, ty) in &previous.substitution {
-                    self.ctx.ty.unify(ty, &selection.substitution[key])?;
+                match (&previous.method_head, &selection.method_head) {
+                    (Some(a), Some(b)) => {
+                        let mut trial = self.ctx.clone();
+                        a.unify(&mut trial.ty, b)?;
+                        a.unify(&mut self.ctx.ty, b)?;
+                    }
+                    (None, None) => {}
+                    _ => return Err(Error::Message(format!("inconsistent overload selection at {:?}", selection.site))),
                 }
             } else {
                 state.selections.insert(selection.site, selection);
@@ -544,6 +441,8 @@ impl PhoxEngine {
         items: &mut Vec<Item>,
     ) -> Result<Type, Error> {
         let path = module.borrow().path();
+        #[cfg(test)]
+        self.indexed_compilations.push(path.clone());
         // Track all value declarations in this submission, including destructuring.
         let mut pending = std::collections::HashSet::new();
         let mut bindings = Vec::new();
@@ -643,151 +542,6 @@ impl PhoxEngine {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn indexed_cache_separates_mptc_heads_and_compilations() {
-        let mut engine = PhoxEngine::new();
-        engine.indexed_overloads = Some(IndexedOverloads::default());
-        engine.indexed_resolution = true;
-        engine.run(r#"
-            trait CachePairE4d a b {
-                same_cache_e4d : a -> Int;
-                other_cache_e4d : b -> Int;
-            };
-            impl CachePairE4d Int Bool {
-                same_cache_e4d = \x. 21; other_cache_e4d = \x. 22;
-            };
-            impl CachePairE4d Int Int {
-                same_cache_e4d = \x. 31; other_cache_e4d = \x. 32;
-            };
-            0
-        "#).unwrap();
-        let source = r#"{
-            let a = @{CachePairE4d Int Bool};
-            let b = @{CachePairE4d Int Int};
-            let c = @{CachePairE4d Int Bool};
-            let d = @{CachePairE4d Int Int};
-            (a.same_cache_e4d 0, b.same_cache_e4d 0,
-             c.other_cache_e4d true, d.other_cache_e4d 0)
-        }"#;
-        let (value, _) = engine.run(source).unwrap();
-        assert_eq!(value.to_string(), "(21, 31, 22, 32)");
-        let mut previous = engine.indexed_overloads.take().unwrap();
-        let records: Vec<_> = previous.cache_hits.iter().filter_map(|key| match key {
-            IndexedSpecializationKey::Record(selection) => Some(&selection.implementation),
-            _ => None,
-        }).collect();
-        assert!(records.iter().any(|a| records.iter().any(|b| a != b)));
-        engine.indexed_resolution = false;
-
-        // Populate the legacy cache, then poison both caches. A fresh indexed
-        // run must use neither the previous indexed entries nor legacy entries.
-        engine.cache.cache.clear();
-        engine.run("@{CachePairE4d Int Bool}").unwrap();
-        assert!(!engine.cache.cache.is_empty());
-        let legacy = engine.cache.cache.clone();
-        for body in engine.cache.cache.values_mut() {
-            *body = ExprBody::Lit(Lit::Int(999));
-        }
-        let poisoned_legacy = engine.cache.cache.clone();
-        for body in previous.specialized.values_mut() {
-            *body = ExprBody::Lit(Lit::Int(999));
-        }
-        let previous_entries = previous.specialized.clone();
-        engine.indexed_overloads = Some(previous);
-        let (value, _) = engine.run_with_indexed_resolution(source).unwrap();
-        assert_eq!(value.to_string(), "(21, 31, 22, 32)");
-        assert_eq!(engine.cache.cache, poisoned_legacy);
-        assert_eq!(engine.indexed_overloads.as_ref().unwrap().specialized, previous_entries);
-        engine.indexed_overloads = None;
-        let (value, _) = engine.run_with_indexed_resolution(source).unwrap();
-        assert_eq!(value.to_string(), "(21, 31, 22, 32)");
-        assert!(engine.indexed_overloads.is_none());
-        assert_eq!(engine.cache.cache, poisoned_legacy);
-        engine.cache.cache = legacy;
-    }
-
-    #[test]
-    fn indexed_specialization_cache_hits() {
-        let mut engine = PhoxEngine::new();
-        engine.indexed_overloads = Some(IndexedOverloads::default());
-        engine.indexed_resolution = true;
-        let (value, _) = engine.run(r#"
-            *let cache_id_e4d = \x. x;
-            *let cache_outer_e4d = \x. cache_id_e4d x;
-            trait CacheRecordE4d a { cache_field_e4d : a -> Int; };
-            impl CacheRecordE4d Int { cache_field_e4d = \x. 17; };
-            let a = @{CacheRecordE4d Int};
-            let b = @{CacheRecordE4d Int};
-            (cache_outer_e4d 1, cache_outer_e4d 2,
-             cache_outer_e4d true, cache_outer_e4d false,
-             a.cache_field_e4d 0, b.cache_field_e4d 0)
-        "#).unwrap();
-        assert_eq!(value.to_string(), "(1, 2, true, false, 17, 17)");
-        let state = engine.indexed_overloads.as_ref().unwrap();
-        assert!(state.cache_hits.iter().any(|key| matches!(key, IndexedSpecializationKey::Overload(_))));
-        assert!(state.cache_hits.iter().any(|key| matches!(key, IndexedSpecializationKey::Record(_))));
-
-        // A closed key alone must not allow an open result into the cache.
-        let key = state.cache_hits[0].clone();
-        engine.indexed_overloads.as_mut().unwrap().specialized.remove(&key);
-        let var = engine.ctx.ty.fresh_var_id();
-        let mut open = Expr::lit(Lit::Int(0));
-        open.ty = Some(Type::Var(var));
-        engine.cache_indexed_body(key.clone(), &open);
-        assert!(!engine.indexed_overloads.as_ref().unwrap().specialized.contains_key(&key));
-
-        // Nor may a closed result be stored under an open substitution.
-        let mut open_key = key;
-        let selection = match &mut open_key {
-            IndexedSpecializationKey::Overload(s) => &mut s.substitution,
-            IndexedSpecializationKey::Record(s) => &mut s.substitution,
-        };
-        selection.push((Var::Ty(var), Type::Var(var)));
-        let mut closed = Expr::lit(Lit::Int(0));
-        closed.ty = Some(Type::int());
-        engine.cache_indexed_body(open_key.clone(), &closed);
-        assert!(!engine.indexed_overloads.as_ref().unwrap().specialized.contains_key(&open_key));
-    }
-
-    #[test]
-    fn definition_time_record_evidence_is_specialized_per_instance() {
-        let mut engine = PhoxEngine::new();
-        engine.run_with_indexed_resolution(r#"
-            *let record_id_e4d = \x. x;
-            trait SavedRecordE4d a { saved_field_e4d : a -> Int; };
-            impl SavedRecordE4d (Option a) {
-                saved_field_e4d = \x. { let y = record_id_e4d x; 10 };
-            };
-            *let saved_record_e4d = \x. { let y = (x) : a; @{SavedRecordE4d (Option a)} };
-            0
-        "#).unwrap();
-        let root = Path::absolute(vec!["__main__"]);
-        let id = engine.declaration_index.ids_in_namespace(
-            &root, DeclarationNamespace::Starlet, "saved_record_e4d"
-        ).pop().unwrap();
-        let scheme = engine.indexed_starlet_candidates.template(&id).unwrap().scheme_ref().clone();
-        for ty in [Type::int(), Type::bool_()] {
-            let (_, instance) = scheme.instantiate(&mut engine.ctx);
-            let Type::Fun(arg, _) = instance.ty else { panic!("expected function") };
-            engine.ctx.ty.unify(&arg, &ty).unwrap();
-            let instance = instance.expr.repr(&mut engine.ctx);
-            let ExprBody::Abs(_, body) = instance.body else { panic!("expected lambda") };
-            let ExprBody::Block(items) = body.body else { panic!("expected block") };
-            let ItemBody::Expr(record) = &items.last().unwrap().body else { panic!("expected record") };
-            let Some(OverloadState::TraitRecord(Some(selection))) = &record.overload else {
-                panic!("definition-time evidence missing");
-            };
-            assert!(selection.substitution.iter().any(|(_, value)| *value == ty));
-            let subst = selection.substitution.iter().cloned().collect();
-            let implementation = selection.implementation.template().scheme_ref().target
-                .apply_subst(&subst).repr(&mut engine.ctx);
-            let mut selections = Vec::new();
-            saved_selections(&implementation.members[0].1, &mut selections);
-            assert!(selections.iter().any(|s| s.substitution.iter().any(|(_, value)|
-                *value == implementation.head.params[0])));
-        }
-    }
-
     #[test]
     fn probe_e4d3_requires_chain() {
         use super::*;
@@ -908,138 +662,22 @@ mod tests {
         (result, state)
     }
 
-    fn saved_selections<'a>(expr: &'a Expr, out: &mut Vec<&'a StoredOverloadSelection>) {
-        assert!(!matches!(expr.overload, Some(OverloadState::Pending(_))), "stored template retained a site");
-        if let Some(OverloadState::Selected(selection)) = &expr.overload { out.push(selection); }
-        match &expr.body {
-            ExprBody::Abs(_, body) | ExprBody::TupleAccess(body, _) | ExprBody::FieldAccess(body, _) =>
-                saved_selections(body, out),
-            ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
-                saved_selections(a, out);
-                saved_selections(b, out);
-            }
-            ExprBody::If(a, b, c) => {
-                saved_selections(a, out);
-                saved_selections(b, out);
-                saved_selections(c, out);
-            }
-            ExprBody::Match(value, arms) => {
-                saved_selections(value, out);
-                for (_, body) in arms { saved_selections(body, out); }
-            }
-            ExprBody::Con(_, args) | ExprBody::Array(args) | ExprBody::Tuple(args) => {
-                for arg in args { saved_selections(arg, out); }
-            }
-            ExprBody::Record(fields) => {
-                for (_, value) in fields { saved_selections(value, out); }
-            }
-            ExprBody::Block(items) => {
-                for item in items {
-                    match &item.body {
-                        ItemBody::Stmt(Stmt::Let(_, value) | Stmt::LetRec(_, value)) =>
-                            saved_selections(value, out),
-                        ItemBody::Expr(value) => saved_selections(value, out),
-                        ItemBody::Decl(_) => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     #[test]
-    fn indexed_templates_keep_independent_selections_across_submissions() {
+    fn indexed_templates_keep_independent_types_across_submissions() {
         let mut engine = PhoxEngine::new();
-        engine.run(r#"
-            *let base_e4d2 = \x. x;
-            trait BaseE4d2 a { base_member_e4d2 : a -> Int; };
-            impl BaseE4d2 a { base_member_e4d2 = \x. 10; };
-            trait UseE4d2 a { use_member_e4d2 : a -> Int; };
+        engine.run_with_indexed_resolution(r#"
+            trait BaseE4d2 a { base_member_e4d2 : a -> a; };
+            impl BaseE4d2 a { base_member_e4d2 = \x. x; };
+            *let via_trait_e4d2 = \x. base_member_e4d2 x;
+            *let outer_e4d2 = \x. via_trait_e4d2 x;
             0
         "#).unwrap();
-        let (result, state) = inspect_indexed(&mut engine, r#"
-            *let outer_e4d2 = \x. base_e4d2 x;
-            *let via_trait_e4d2 = \x. base_member_e4d2 x;
-            impl UseE4d2 Int {
-                use_member_e4d2 = {
-                    let ignored = base_e4d2 true;
-                    \x. base_member_e4d2 (base_e4d2 x)
-                };
-            };
-            0
-        "#);
-        result.unwrap();
-        // The impl's trial inference also solves the inner let. Its sites
-        // must not appear in the main inference table.
-        assert_eq!(state.next_site, 5);
-        assert_eq!(state.selections.len(), 5);
-        let root = Path::absolute(vec!["__main__"]);
-        let id = |engine: &PhoxEngine, ns, name| {
-            engine.declaration_index.ids_in_namespace(&root, ns, name).pop().unwrap()
-        };
-        let base = id(&engine, DeclarationNamespace::Starlet, "base_e4d2");
-        let member = id(&engine, DeclarationNamespace::TraitMember, "base_member_e4d2");
-        let outer = id(&engine, DeclarationNamespace::Starlet, "outer_e4d2");
-        let via = id(&engine, DeclarationNamespace::Starlet, "via_trait_e4d2");
-        let outer_scheme = engine.indexed_starlet_candidates.template(&outer).unwrap().scheme_ref().clone();
-        let mut selections = Vec::new();
-        saved_selections(&outer_scheme.target.expr, &mut selections);
-        assert_eq!(selections.len(), 1);
-        assert_eq!(selections[0].declaration, base);
-        assert!(selections[0].implementation.is_none());
-        let via_scheme = engine.indexed_starlet_candidates.template(&via).unwrap().scheme_ref();
-        selections.clear();
-        saved_selections(&via_scheme.target.expr, &mut selections);
-        assert_eq!(selections.len(), 1);
-        assert_eq!(selections[0].declaration, member);
-        assert!(selections[0].implementation.is_some());
-
-        let owner = Symbol::Unique(root.concat_str(&["UseE4d2"]));
-        let implementation = engine.impl_env.handles_by_name(&owner).pop().unwrap();
-        let mut selections = Vec::new();
-        for (_, expr, _) in &implementation.template().scheme_ref().target.members {
-            saved_selections(expr, &mut selections);
-        }
-        assert!(selections.iter().any(|s| s.declaration == base));
-        assert!(selections.iter().any(|s| s.declaration == member && s.implementation.is_some()));
-
-        // Instantiate the complete stored scheme twice. The substitution's
-        // domain stays in the selected template's scope, while its range is fresh.
-        let (_, _, first) = outer_scheme.instantiate_with_subst(&mut engine.ctx);
-        let (_, _, second) = outer_scheme.instantiate_with_subst(&mut engine.ctx);
-        engine.ctx.ty.unify(&first.ty, &Type::fun(Type::int(), Type::int())).unwrap();
-        engine.ctx.ty.unify(&second.ty, &Type::fun(Type::bool_(), Type::bool_())).unwrap();
-        let first = first.repr(&mut engine.ctx);
-        let second = second.repr(&mut engine.ctx);
-        let mut a = Vec::new();
-        let mut b = Vec::new();
-        saved_selections(&first.expr, &mut a);
-        saved_selections(&second.expr, &mut b);
-        assert_eq!(a[0].substitution.len(), b[0].substitution.len());
-        assert!(a[0].substitution.iter().zip(&b[0].substitution)
-            .any(|((ka, va), (kb, vb))| ka == kb && va != vb));
-        assert_eq!(outer_scheme.target.ty.repr(&mut engine.ctx),
-            outer_scheme.target.ty, "stored scheme was contaminated");
-
-        let (result, state) = inspect_indexed(&mut engine, r#"
-            *let later_e4d2 = \x. outer_e4d2 x;
-            (outer_e4d2 1, outer_e4d2 true)
-        "#);
-        result.unwrap();
-        let mut instances: Vec<_> = state.selections.values()
-            .filter(|s| s.declaration == outer)
-            .map(|s| s.resolved_substitution(&mut engine.ctx))
-            .collect();
-        assert_eq!(instances.len(), 3);
-        instances.retain(|s| !s.is_empty());
-        assert!(instances.len() >= 2);
-        assert!(instances.iter().any(|s| s.values().any(|t| *t == Type::int())));
-        assert!(instances.iter().any(|s| s.values().any(|t| *t == Type::bool_())));
-        let later = id(&engine, DeclarationNamespace::Starlet, "later_e4d2");
-        let later_scheme = engine.indexed_starlet_candidates.template(&later).unwrap().scheme_ref();
-        let mut selections = Vec::new();
-        saved_selections(&later_scheme.target.expr, &mut selections);
-        assert_eq!(selections[0].declaration, outer);
+        let (value, _) = engine.run_with_indexed_resolution(
+            "(outer_e4d2 1, outer_e4d2 true)"
+        ).unwrap();
+        assert_eq!(value.to_string(), "(1, true)");
+        let (value, _) = engine.run_with_indexed_resolution("outer_e4d2 true").unwrap();
+        assert_eq!(value.to_string(), "true");
     }
 
     #[test]
@@ -1173,39 +811,23 @@ mod tests {
         assert!(engine.indexed_overloads.is_none());
         assert_eq!(engine.run("e4c_only 8").unwrap().0.to_string(), "8");
 
-        // Re-observing one site may use fresh variables that have since
-        // been unified. Preserve the selected identity and reconcile them.
+        // Re-observing a site reconciles inferred head types, not impl identities.
         let root = Path::absolute(vec!["__main__"]);
         let declaration = engine.declaration_index.ids_in_namespace(
             &root, DeclarationNamespace::Starlet, "e4c_only"
         ).pop().unwrap();
-        let original = engine.ctx.ty.fresh_var_id();
         let first = engine.ctx.ty.fresh_var_id();
         let second = engine.ctx.ty.fresh_var_id();
         let selection = |variable| OverloadSelection {
             site: OverloadSiteId(900),
             declaration: declaration.clone(),
-            implementation: None,
-            substitution: [(Var::Ty(original), Type::Var(variable))].into_iter().collect(),
+            method_head: Some(TraitHead { name: Symbol::local("T"), params: vec![Type::Var(variable)] }),
         };
         engine.indexed_overloads = Some(Default::default());
         engine.record_overload_selections(vec![selection(first)]).unwrap();
         engine.ctx.ty.unify(&Type::Var(first), &Type::int()).unwrap();
         engine.record_overload_selections(vec![selection(second)]).unwrap();
         assert_eq!(Type::Var(second).repr(&mut engine.ctx), Type::int());
-
-        let template = engine.impl_env.iter().next().unwrap().clone();
-        let owner = template.scheme_ref().target.head.name.clone();
-        let handle = engine.impl_env.handles_by_name(&owner).remove(0);
-        let mut other = ImplEnv::new();
-        assert!(other.insert(template));
-        let other_handle = other.handles_by_name(&owner).remove(0);
-        let mut selected = selection(first);
-        selected.implementation = Some(handle);
-        selected.site = OverloadSiteId(901);
-        engine.record_overload_selections(vec![selected.clone()]).unwrap();
-        selected.implementation = Some(other_handle);
-        assert!(engine.record_overload_selections(vec![selected]).is_err());
         engine.indexed_overloads = None;
     }
 

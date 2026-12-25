@@ -15,15 +15,14 @@ pub enum TypeAnnotation {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OverloadState {
     Pending(OverloadSiteId),
-    Selected(StoredOverloadSelection),
-    TraitRecord(Option<StoredImplSelection>),
+    MethodHead(TraitHead),
+    TraitRecord,
 }
 
 impl FreeVars for OverloadState {
     fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
         match self {
-            Self::Selected(selection) => selection.free_vars(ctx, acc),
-            Self::TraitRecord(Some(selection)) => selection.free_vars(ctx, acc),
+            Self::MethodHead(head) => head.free_vars(ctx, acc),
             _ => {}
         }
     }
@@ -33,8 +32,8 @@ impl Repr for OverloadState {
     fn repr(&self, ctx: &mut UnifiedContext) -> Self {
         match self {
             Self::Pending(site) => Self::Pending(*site),
-            Self::Selected(selection) => Self::Selected(selection.repr(ctx)),
-            Self::TraitRecord(selection) => Self::TraitRecord(selection.as_ref().map(|s| s.repr(ctx))),
+            Self::MethodHead(head) => Self::MethodHead(head.repr(ctx)),
+            Self::TraitRecord => Self::TraitRecord,
         }
     }
 }
@@ -43,8 +42,8 @@ impl ApplySubst for OverloadState {
     fn apply_subst(&self, subst: &Subst) -> Self {
         match self {
             Self::Pending(site) => Self::Pending(*site),
-            Self::Selected(selection) => Self::Selected(selection.apply_subst(subst)),
-            Self::TraitRecord(selection) => Self::TraitRecord(selection.as_ref().map(|s| s.apply_subst(subst))),
+            Self::MethodHead(head) => Self::MethodHead(head.apply_subst(subst)),
+            Self::TraitRecord => Self::TraitRecord,
         }
     }
 }
@@ -53,8 +52,8 @@ impl RenameForPretty for OverloadState {
     fn rename_var(&self, map: &mut VarNameMap) -> Self {
         match self {
             Self::Pending(site) => Self::Pending(*site),
-            Self::Selected(selection) => Self::Selected(selection.rename_var(map)),
-            Self::TraitRecord(selection) => Self::TraitRecord(selection.as_ref().map(|s| s.rename_var(map))),
+            Self::MethodHead(head) => Self::MethodHead(head.rename_var(map)),
+            Self::TraitRecord => Self::TraitRecord,
         }
     }
 }
@@ -65,7 +64,7 @@ pub struct Expr {
     pub body: ExprBody,
     pub ty: Option<Type>,
     pub ty_annotated: Option<TypeAnnotation>,
-    /// Indexed inference site or its finalized selection.
+    /// Temporary inference site, inferred method head, or trait-record marker.
     pub overload: Option<OverloadState>,
 }
 

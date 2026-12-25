@@ -43,10 +43,23 @@ pub fn lookup(
     let mut wildcard = Vec::new();
     for (occurrence, binding) in imports.bindings_in(module).iter().enumerate() {
         let is_wildcard = matches!(binding.target, ImportTarget::Wildcard(_));
+        let id = imports.binding_id(module, occurrence).unwrap();
+        // Importing a trait exposes its members, including through re-exports.
+        // Classify them with the binding so explicit imports retain precedence.
+        if namespace == DeclarationNamespace::TraitMember {
+            let destination = if is_wildcard { &mut wildcard } else { &mut explicit };
+            for provider in imports.providers(&id) {
+                let Some(trait_decl) = declarations.get(provider) else { continue };
+                if trait_decl.namespace != DeclarationNamespace::Trait { continue; }
+                destination.extend(declarations.ids_in_namespace(
+                    &provider.module, DeclarationNamespace::TraitMember, name,
+                ).into_iter().filter(|member| declarations.get(member)
+                    .is_some_and(|d| d.owner.as_ref() == Some(&trait_decl.symbol))));
+            }
+        }
         if !is_wildcard && binding.local_name.as_deref() != Some(name) {
             continue;
         }
-        let id = imports.binding_id(module, occurrence).unwrap();
         let destination = if is_wildcard {
             &mut wildcard
         } else {

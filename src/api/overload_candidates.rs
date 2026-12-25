@@ -33,6 +33,7 @@ impl StarletCandidates {
         self.registration_errors.push(error);
     }
 
+    #[cfg(test)]
     pub(super) fn template(&self, id: &DeclarationId) -> Option<&SchemeTemplate<TypedStarlet>> {
         self.templates.get(id)
     }
@@ -103,13 +104,12 @@ impl OverloadCandidate {
                     // Legacy inference obtains member schemes from impls.
                     // Restrict that lookup to the resolved owner.
                     let member = Symbol::trait_member(&declaration.name);
-                    for implementation in engine.impl_env.handles_by_name(owner) {
-                        let scheme = implementation.template().scheme_ref().get_member_scheme(&member)
+                    for implementation in engine.impl_env.get_by_name(owner) {
+                        let scheme = implementation.scheme_ref().get_member_scheme(&member)
                             .ok_or_else(|| OverloadCandidateError::MissingTraitScheme(id.clone()))?;
                         schemes.push(ResolvedOverloadCandidate {
                             declaration: id.clone(),
                             scheme: SchemeTemplate::new(scheme),
-                            implementation: Some(implementation),
                         });
                     }
                 }
@@ -118,7 +118,7 @@ impl OverloadCandidate {
                         && template.scheme_ref().target.name == declaration.symbol =>
                 {
                     schemes.push(ResolvedOverloadCandidate {
-                        declaration: id.clone(), scheme: candidate.inference_scheme(), implementation: None,
+                        declaration: id.clone(), scheme: candidate.inference_scheme(),
                     });
                 }
                 _ => return Err(OverloadCandidateError::InvalidCandidate(id.clone())),

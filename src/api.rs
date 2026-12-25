@@ -27,7 +27,6 @@ mod candidate_application;
 mod overload_candidates;
 mod provider_types;
 mod indexed_compilation;
-pub(crate) use indexed_compilation::IndexedSpecializationKey;
 #[cfg(test)]
 mod shadow_tests;
 pub use discovery::{
@@ -86,11 +85,27 @@ pub struct PhoxEngine {
     indexed_starlet_candidates: StarletCandidates,
     indexed_overloads: Option<indexed_compilation::IndexedOverloads>,
     indexed_type_kinds: HashMap<DeclarationId, Kind>,
+    #[cfg(test)]
+    indexed_compilations: Vec<Path>,
 }
 
 impl PhoxEngine {
     pub fn new() -> Self {
-        let mut phox = PhoxEngine {
+        let mut phox = Self::unbooted();
+
+        match phox.boot() {
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("error occurred during starting up Phox...");
+                eprintln!("{}", e);
+                std::process::exit(1);
+            }
+        }
+        phox
+    }
+
+    fn unbooted() -> Self {
+        PhoxEngine {
             ctx: UnifiedContext::new(),
             roots: RootModules::new(),
             extern_symbol_envs: IndexMap::new(),
@@ -107,18 +122,9 @@ impl PhoxEngine {
             indexed_starlet_candidates: StarletCandidates::default(),
             indexed_overloads: None,
             indexed_type_kinds: HashMap::new(),
-        };
-
-        match phox.boot() {
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("error occurred during starting up Phox...");
-                eprintln!("{}", e);
-                std::process::exit(1);
-            }
+            #[cfg(test)]
+            indexed_compilations: Vec::new(),
         }
-
-        phox
     }
 
     fn boot(&mut self) -> Result<(), Error> {
@@ -371,6 +377,13 @@ impl PhoxEngine {
 
     /// Parse, resolve, infer type scheme, and evaluate a program source code.
     pub fn run_mod(&mut self, module: &RefModule, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
+        if self.indexed_resolution && self.indexed_overloads.is_none() {
+            return self.with_indexed_resolution(|engine| engine.run_mod_inner(module, src));
+        }
+        self.run_mod_inner(module, src)
+    }
+
+    fn run_mod_inner(&mut self, module: &RefModule, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
         let mut items = parse(src)
             .map_err(|e| Error::Message(format!("parse error: {e:?}")))?;
         let root_path = module.borrow().path();
@@ -460,15 +473,17 @@ impl PhoxEngine {
         self.declaration_index.at_path(&canonical)
     }
 
-    /// Run the currently supported ordinary-value subset through indexed
-    /// resolution. Unsupported constructs return an error; the default
-    /// compiler path remains unchanged.
+    /// Compile with indexed resolution for one submission.
     pub fn run_with_indexed_resolution(&mut self, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
+        self.with_indexed_resolution(|engine| engine.run(src))
+    }
+
+    fn with_indexed_resolution<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
         let previous = self.indexed_resolution;
         let previous_overloads = self.indexed_overloads.replace(Default::default());
         let previous_kinds = std::mem::take(&mut self.indexed_type_kinds);
         self.indexed_resolution = true;
-        let result = self.run(src);
+        let result = compile(self);
         self.indexed_type_kinds = previous_kinds;
         self.indexed_overloads = previous_overloads;
         self.indexed_resolution = previous;
@@ -525,4 +540,131 @@ pub fn check_expr_scheme(src: &str) -> Result<TypeScheme, Error> {
 pub fn check_expr_type(src: &str) -> Result<Type, Error> {
     let sch = check_expr_scheme(src)?;
     Ok(sch.target)
+}
+
+#[cfg(test)]
+mod indexed_boot_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_boot_and_entry_points() {
+        let mut engine = PhoxEngine::unbooted();
+        engine.indexed_resolution = true;
+        engine.boot().expect("indexed boot");
+        for root in ["core", "prelude", "std", DEFAULT_USER_ROOT_MODULE_NAME] {
+            assert!(engine.indexed_compilations.contains(&Path::absolute(vec![root])),
+                    "root {root} did not use indexed compilation");
+        }
+        assert!(engine.indexed_overloads.is_none());
+
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let child_path = root.borrow().path().concat_str(&["e5a_child"]);
+        let (indexed, indexed_ty) = engine.run_mod(&root, "mod e5a_child { let x = 41; }; e5a_child::x").unwrap();
+        assert_eq!(indexed.to_string(), "41");
+        assert!(engine.indexed_compilations.contains(&child_path));
+        assert!(engine.indexed_overloads.is_none());
+
+        let error = engine.run_mod(&root, "let bad_e5a = unknown_e5a; 0");
+        assert!(error.is_err());
+        assert!(engine.indexed_overloads.is_none());
+        assert!(engine.indexed_type_kinds.is_empty());
+
+        engine.indexed_resolution = false;
+        let count = engine.indexed_compilations.len();
+        let (legacy, legacy_ty) = engine.run("e5a_child::x").unwrap();
+        assert_eq!(legacy.to_string(), indexed.to_string());
+        assert_eq!(legacy_ty.to_string(), indexed_ty.to_string());
+        assert_eq!(engine.indexed_compilations.len(), count);
+        assert!(engine.indexed_overloads.is_none());
+    }
+
+    #[test]
+    fn indexed_entry_points_after_legacy_boot() {
+        let mut engine = PhoxEngine::new();
+        assert!(!engine.indexed_resolution);
+        let (value, _) = engine.run_with_indexed_resolution(
+            "mod e5a_child { let x = 41; }; e5a_child::x"
+        ).unwrap();
+        assert_eq!(value.to_string(), "41");
+        let child = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME, "e5a_child"]);
+        assert!(engine.indexed_compilations.contains(&child));
+        assert!(engine.indexed_overloads.is_none());
+        assert!(engine.run_with_indexed_resolution("unknown_e5a").is_err());
+        assert!(!engine.indexed_resolution);
+        assert!(engine.indexed_overloads.is_none());
+        let (legacy, _) = engine.run("e5a_child::x").unwrap();
+        assert_eq!(legacy.to_string(), "41");
+
+        engine.run_with_indexed_resolution(r#"
+            trait HigherE5 a { higher_e5 : a -> b -> b; };
+            impl HigherE5 Int { higher_e5 = \x. \y. y; };
+            0
+        "#).unwrap();
+        let root = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]);
+        let ids = engine.declaration_index.ids_in_namespace(
+            &root, DeclarationNamespace::TraitMember, "higher_e5",
+        );
+        let head = TraitHead {
+            name: Symbol::Unique(root.concat_str(&["HigherE5"])),
+            params: vec![Type::int()],
+        };
+        for local_type in [Type::bool_(), Type::int()] {
+            let expected = Type::fun(Type::int(), Type::fun(local_type.clone(), local_type));
+            let expression = engine.apply_indexed_reference(&ids, Some(&head), &expected).unwrap();
+            assert_eq!(expression.ty.unwrap().repr(&mut engine.ctx), expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod trait_scope_review_tests {
+    use super::*;
+    use crate::reference_resolution::TypeResolver;
+
+    #[test]
+    fn impl_owner_is_visible_alongside_imports_and_shadowed_by_locals() {
+        let root = Path::absolute(vec!["__main__"]);
+        let items = parse_items(r#"
+            mod aa { trait Own a { same : a -> a; }; };
+            mod bb { trait Other a { same : a -> a; }; };
+            mod bridge { use ::__main__::bb::Other; };
+            mod direct { use ::__main__::bb::Other; };
+            mod indirect { use ::__main__::bridge::*; };
+            mod both { use ::__main__::aa::Own; use ::__main__::bb::Other; };
+        "#).unwrap();
+        let modules = discovery::discover_module_items(&root, &items).unwrap();
+        let mut declarations = DeclarationIndex::default();
+        declarations.index_source_items(&root, &items);
+        for (path, items) in &modules { declarations.index_source_items(path, items); }
+        let mut known: Vec<_> = modules.keys().cloned().collect();
+        known.push(root.clone());
+        let imports = discovery::build_import_index(
+            &root, &items, &modules, &known, &declarations, &ImportIndex::default(),
+        ).unwrap();
+
+        for (module, expected_count) in [("direct", 2), ("indirect", 2), ("both", 2)] {
+            let module = root.concat_str(&[module]);
+            for (source, shadow) in [
+                (r"impl ::__main__::aa::Own a { same = \x. same x; };", false),
+                (r"impl ::__main__::aa::Own a { same = \same. same; };", true),
+            ] {
+                let items = parse_items(source).unwrap();
+                let ItemBody::Decl(Decl::RawImpl(raw)) = &items[0].body else { panic!() };
+                let mut ctx = TypeContext::new();
+                let mut resolver = TypeResolver::new(&declarations, &imports, &module, &mut ctx);
+                let implementation = resolver.resolve_impl(raw).unwrap();
+                let ExprBody::Abs(_, body) = &implementation.members[0].1.body else { panic!() };
+                if shadow {
+                    assert!(matches!(&body.body, ExprBody::Var(Symbol::Local(name)) if name == "same"));
+                } else {
+                    let ExprBody::App(function, _) = &body.body else { panic!() };
+                    let ExprBody::Var(Symbol::WithCandidates { declarations: ids, .. }) = &function.body else { panic!() };
+                    assert_eq!(ids.len(), expected_count);
+                    assert!(ids.iter().any(|id| id.module == root.concat_str(&["aa"])));
+                    assert!(ids.iter().any(|id| id.module == root.concat_str(&["bb"])));
+                }
+            }
+        }
+    }
+
 }

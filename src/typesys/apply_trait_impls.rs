@@ -68,54 +68,6 @@ pub fn apply_trait_impls_expr(
     module: &RefModule,
     expr: &mut Expr,
 ) -> Result<(), Error> {
-    match &expr.overload {
-        Some(OverloadState::Pending(_)) => panic!("pending overload after type checking"),
-        Some(OverloadState::Selected(selection)) => {
-            let key = crate::api::IndexedSpecializationKey::Overload(selection.repr(&mut phox.ctx));
-            if let Some(body) = phox.indexed_cached_body(&key, expr.ty.as_ref()) {
-                expr.body = body;
-                expr.overload = None;
-                return Ok(());
-            }
-            let mut body = phox.specialize_indexed_selection(selection);
-            apply_trait_impls_expr(phox, module, &mut body)?;
-            expr.body = body.body;
-            expr.overload = None;
-            phox.cache_indexed_body(key, expr);
-            return Ok(());
-        }
-        Some(OverloadState::TraitRecord(None)) if !phox.indexed_overloads_active() => {
-            // A later legacy submission can instantiate an indexed template.
-            // Its solver does not retain indexed evidence.
-            expr.overload = None;
-        }
-        Some(OverloadState::TraitRecord(selection)) => {
-            let ExprBody::TraitRecord(head) = &expr.body else {
-                panic!("trait record selection on a non-record expression");
-            };
-            let selection = selection.clone().or_else(|| phox.trait_selection(head))
-                .unwrap_or_else(|| panic!("type-checked trait record must have impl evidence: {:?}", head.repr(&mut phox.ctx)));
-            let selection = selection.repr(&mut phox.ctx);
-            let key = crate::api::IndexedSpecializationKey::Record(selection.clone());
-            if let Some(body) = phox.indexed_cached_body(&key, expr.ty.as_ref()) {
-                expr.body = body;
-                expr.overload = None;
-                return Ok(());
-            }
-            let subst = selection.substitution.into_iter().collect();
-            let implementation = selection.implementation.template().scheme_ref().target
-                .apply_subst(&subst).repr(&mut phox.ctx);
-            let fields = implementation.members.into_iter().map(|(name, value, _)| (name.to_string(), value)).collect();
-            expr.body = ExprBody::Record(fields);
-            expr.overload = None;
-            apply_trait_impls_expr(phox, module, expr)?;
-            phox.cache_indexed_body(key, expr);
-            return Ok(());
-        }
-        None if matches!(expr.body, ExprBody::Var(Symbol::WithCandidates { .. })) =>
-            panic!("indexed overload missing selection after type checking"),
-        None => {}
-    }
     let ty = {
         let t = expr.ty.as_ref().ok_or_else(|| Error::MissingType(Symbol::Local(expr.to_string())))?;
         &t.repr(&mut phox.ctx)
@@ -178,6 +130,9 @@ pub fn apply_trait_impls_expr(
             for item in items.iter_mut() {
                 apply_trait_impls_item(phox, module, item)?;
             }
+        }
+        ExprBody::Var(Symbol::WithCandidates { .. }) => {
+            return apply_indexed_or_marked_expr(phox, module, expr);
         }
         ExprBody::Var(name) => {
             if phox.get_infer_ctx(module).is_trait_member(name) {
@@ -330,6 +285,12 @@ pub fn apply_trait_impls_expr(
             unreachable!()
         }
         ExprBody::TraitRecord(head) => {
+            if matches!(expr.overload, Some(OverloadState::TraitRecord)) {
+                if phox.indexed_overloads_active() {
+                    return apply_indexed_or_marked_expr(phox, module, expr);
+                }
+                expr.overload = None;
+            }
             // eprintln!("[apply] @{{{}}}: {}", head, ty.repr(&mut phox.ctx));
             let key = SpecializedCache::make_key(&head.name, ty);
             if let Some(cached_expr_inst_body) = (!phox.indexed_overloads_active()).then(|| phox.cache.query(&key)).flatten() {
@@ -408,4 +369,49 @@ pub fn make_record_from_trait(
             })
         }
     }
+}
+
+#[inline(never)]
+fn apply_indexed_or_marked_expr(
+    phox: &mut PhoxEngine,
+    module: &RefModule,
+    expr: &mut Expr,
+) -> Result<(), Error> {
+    match &expr.overload {
+        Some(OverloadState::Pending(_)) => panic!("pending overload after type checking"),
+        Some(OverloadState::MethodHead(_)) | None
+            if matches!(expr.body, ExprBody::Var(Symbol::WithCandidates { .. })) => {
+            let ExprBody::Var(Symbol::WithCandidates { declarations, .. }) = &expr.body else { unreachable!() };
+            let head = match &expr.overload {
+                Some(OverloadState::MethodHead(head)) => Some(head.repr(&mut phox.ctx)),
+                _ => None,
+            };
+            let ty = expr.ty.as_ref().expect("typed indexed reference").repr(&mut phox.ctx);
+            let mut body = phox.apply_indexed_reference(declarations, head.as_ref(), &ty)
+                .map_err(|error| match error {
+                    crate::api::CandidateApplicationError::Type(error) => error,
+                    other => Error::Message(format!("indexed reference application: {other:?}")),
+                })?;
+            apply_trait_impls_expr(phox, module, &mut body)?;
+            expr.body = body.body;
+            expr.overload = None;
+            return Ok(());
+        }
+        Some(OverloadState::TraitRecord) => {
+            let ExprBody::TraitRecord(head) = &expr.body else {
+                panic!("trait record selection on a non-record expression");
+            };
+            let ty = expr.ty.as_ref().expect("typed trait record").repr(&mut phox.ctx);
+            expr.body = phox.apply_trait_record(head, &ty).map_err(|error| match error {
+                crate::api::CandidateApplicationError::Type(error) => error,
+                other => Error::Message(format!("trait record application: {other:?}")),
+            })?;
+            expr.overload = None;
+            apply_trait_impls_expr(phox, module, expr)?;
+            return Ok(());
+        }
+        Some(OverloadState::MethodHead(_)) => panic!("method head on non-reference expression"),
+        None => {}
+    }
+    unreachable!("indexed dispatch requires an overload");
 }

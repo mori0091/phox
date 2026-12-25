@@ -5,145 +5,13 @@ use crate::syntax::ast::*;
 use crate::module::*;
 use super::*;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct StoredImplSelection {
-    pub implementation: ImplHandle,
-    pub substitution: Vec<(Var, Type)>,
-}
-
-impl FreeVars for StoredImplSelection {
-    fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
-        for (_, ty) in &self.substitution { ty.free_vars(ctx, acc); }
-    }
-}
-impl Repr for StoredImplSelection {
-    fn repr(&self, ctx: &mut UnifiedContext) -> Self {
-        let mut result = self.clone();
-        for (_, ty) in &mut result.substitution { *ty = ty.repr(ctx); }
-        result
-    }
-}
-impl ApplySubst for StoredImplSelection {
-    fn apply_subst(&self, subst: &Subst) -> Self {
-        let mut result = self.clone();
-        for (_, ty) in &mut result.substitution { *ty = ty.apply_subst(subst); }
-        result
-    }
-}
-impl RenameForPretty for StoredImplSelection {
-    fn rename_var(&self, map: &mut VarNameMap) -> Self {
-        let mut result = self.clone();
-        for (_, ty) in &mut result.substitution { *ty = ty.rename_var(map); }
-        result
-    }
-}
-
+/// Inference-time information for a resolved reference. No implementation
+/// identity or template substitution survives inference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverloadSelection {
     pub site: OverloadSiteId,
     pub declaration: DeclarationId,
-    pub implementation: Option<ImplHandle>,
-    /// Maps the original template's quantified variables to variables in
-    /// the real inference context. Resolve after subsequent unification.
-    pub substitution: Subst,
-}
-
-/// Selection saved in a typed expression. Keys belong to the selected
-/// template; only the values participate in outer type substitutions.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct StoredOverloadSelection {
-    pub declaration: DeclarationId,
-    pub implementation: Option<ImplHandle>,
-    pub substitution: Vec<(Var, Type)>,
-}
-
-impl StoredOverloadSelection {
-    pub fn substitution(&self) -> Subst {
-        self.substitution.iter().cloned().collect()
-    }
-}
-
-impl FreeVars for StoredOverloadSelection {
-    fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
-        for (_, ty) in &self.substitution { ty.free_vars(ctx, acc); }
-    }
-}
-
-impl Repr for StoredOverloadSelection {
-    fn repr(&self, ctx: &mut UnifiedContext) -> Self {
-        let mut result = self.clone();
-        for (_, ty) in &mut result.substitution { *ty = ty.repr(ctx); }
-        result
-    }
-}
-
-impl ApplySubst for StoredOverloadSelection {
-    fn apply_subst(&self, subst: &Subst) -> Self {
-        let mut result = self.clone();
-        for (_, ty) in &mut result.substitution { *ty = ty.apply_subst(subst); }
-        result
-    }
-}
-
-impl RenameForPretty for StoredOverloadSelection {
-    fn rename_var(&self, map: &mut VarNameMap) -> Self {
-        let mut result = self.clone();
-        for (_, ty) in &mut result.substitution { *ty = ty.rename_var(map); }
-        result
-    }
-}
-
-impl OverloadSelection {
-    pub fn resolved_substitution(&self, ctx: &mut UnifiedContext) -> Subst {
-        self.substitution.iter().map(|(var, ty)| (*var, ty.repr(ctx))).collect()
-    }
-
-    pub fn store(&self, ctx: &mut UnifiedContext) -> StoredOverloadSelection {
-        let mut substitution: Vec<_> = self.resolved_substitution(ctx).into_iter().collect();
-        substitution.sort_by_key(|(var, _)| *var);
-        StoredOverloadSelection {
-            declaration: self.declaration.clone(),
-            implementation: self.implementation.clone(),
-            substitution,
-        }
-    }
-}
-
-#[cfg(test)]
-mod stored_selection_tests {
-    use super::*;
-    use crate::module::Path;
-
-    #[test]
-    fn selection_substitution_keeps_template_keys_and_freshens_only_outer_variables() {
-        let mut ctx = UnifiedContext::new();
-        let key = Var::Ty(ctx.ty.fresh_var_id());
-        let quantified = ctx.ty.fresh_var_id();
-        let shared = ctx.ty.fresh_var_id();
-        let selection = StoredOverloadSelection {
-            declaration: DeclarationId { module: Path::absolute(vec!["test"]), occurrence: 0 },
-            implementation: None,
-            substitution: vec![(key, Type::Tuple(vec![Type::Var(quantified), Type::Var(shared)]))],
-        };
-        let scheme = Scheme::poly(vec![Var::Ty(quantified)], selection.clone());
-        let mut free = IndexSet::new();
-        scheme.target.free_vars(&mut ctx, &mut free);
-        assert!(free.contains(&Var::Ty(quantified)));
-        assert!(free.contains(&Var::Ty(shared)));
-        assert!(!free.contains(&key));
-
-        let (_, first) = scheme.instantiate(&mut ctx);
-        let (_, second) = scheme.instantiate(&mut ctx);
-        assert_eq!(first.substitution[0].0, key);
-        assert_eq!(second.substitution[0].0, key);
-        let Type::Tuple(second_types) = &second.substitution[0].1 else { unreachable!() };
-        let second_var = second_types[0].clone();
-        ctx.ty.unify(&first.substitution[0].1, &Type::Tuple(vec![Type::int(), Type::bool_()])).unwrap();
-        assert_eq!(first.repr(&mut ctx).substitution[0].1, Type::Tuple(vec![Type::int(), Type::bool_()]));
-        assert_eq!(second.repr(&mut ctx).substitution[0].1, Type::Tuple(vec![second_var, Type::bool_()]));
-        assert_eq!(Type::Var(quantified).repr(&mut ctx), Type::Var(quantified));
-        assert_eq!(scheme.target, selection);
-    }
+    pub method_head: Option<TraitHead>,
 }
 
 pub fn solve(
@@ -311,7 +179,7 @@ impl Solver for TypeConstraint {
                     let mut dummy_ctx = phox.ctx.clone();
                     let cands = candidates.iter().map(
                         |tmpl| {
-                            let sch = tmpl.template().fresh_copy(&mut dummy_ctx);
+                            let sch = tmpl.fresh_copy(&mut dummy_ctx);
                             Scheme {
                                 vars: vec![],
                                 constraints: sch.constraints.clone(),
@@ -362,9 +230,8 @@ fn solve_trait_bound(
         0 => Err(Error::MissingImpl(head.clone())),
         1 => {
             let tmpl = &candidates[0];
-            let (subst, constraints, typed_impl) =
-                tmpl.template().scheme_ref().instantiate_with_subst(&mut phox.ctx);
-            phox.record_trait_selection(head.clone(), tmpl.clone(), subst);
+            let (constraints, typed_impl) =
+                tmpl.scheme_ref().instantiate(&mut phox.ctx);
             let mut cs = head.params
                              .iter()
                              .zip(typed_impl.head.params.iter())
@@ -378,7 +245,7 @@ fn solve_trait_bound(
             let mut dummy_ctx = phox.ctx.clone();
             let cands = candidates.iter().map(
                 |tmpl| {
-                    let sch = tmpl.template().fresh_copy(&mut dummy_ctx);
+                    let sch = tmpl.fresh_copy(&mut dummy_ctx);
                     Scheme {
                         vars: vec![],
                         constraints: sch.constraints.clone(),
@@ -397,15 +264,15 @@ fn solve_trait_bound(
 fn lookup_impls_by_trait_head(
     phox: &mut PhoxEngine,
     head: &TraitHead
-) -> Vec<ImplHandle> {
+) -> Vec<ImplTemplate> {
     let mut candidates = Vec::new();
-    for tmpl in phox.impl_env.handles_by_name(&head.name) {
-        let sch = tmpl.template().scheme_ref();
+    for tmpl in phox.impl_env.get_by_name(&head.name) {
+        let sch = tmpl.scheme_ref();
         if head.name == sch.target.head.name
             && head.params.len() == sch.target.head.params.len()
         {
             let mut try_ctx = phox.ctx.clone();
-            let sch = tmpl.template().fresh_copy(&mut try_ctx);
+            let sch = tmpl.fresh_copy(&mut try_ctx);
             let (_, typed_impl) = sch.instantiate(&mut try_ctx);
             let ok = head.params
                 .iter()
@@ -500,15 +367,14 @@ fn solve_resolved_overloaded(
     // Preserve infer_expr's singleton vs overloaded constraint handling.
     // Instantiate the original scheme in the real context. Its quantified
     // variables are also those of the full impl or Starlet template.
-    let (substitution, constraints, ty_inst) =
-        candidate.scheme.scheme_ref().instantiate_with_subst(&mut phox.ctx);
+    let (constraints, ty_inst) = candidate.scheme.scheme_ref().instantiate(&mut phox.ctx);
     phox.ctx.ty.unify(&repr_ty, &ty_inst)?;
+    let method_head = constraints.primary.as_deref().cloned();
     let constraints = if single { constraints.into_vec() } else { constraints.into_vec_for_trait_record() };
     let selection = OverloadSelection {
         site,
         declaration: candidate.declaration.clone(),
-        implementation: candidate.implementation.clone(),
-        substitution,
+        method_head,
     };
     Ok((Response::Progressed(constraints), Some(selection)))
 }

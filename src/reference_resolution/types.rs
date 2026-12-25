@@ -2,7 +2,7 @@
 use indexmap::IndexMap;
 use std::cell::RefCell;
 
-use super::lexical::{resolve_expression_with_providers, resolve_global_pattern_with_providers};
+use super::lexical::{resolve_expression_with_providers, resolve_global_pattern_with_providers, resolve_impl_expression_with_providers};
 use super::{lookup_path, resolve_expression, ReferenceLookup, ResolutionError};
 use crate::api::DeclarationId;
 use crate::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
@@ -228,13 +228,16 @@ impl<'a> TypeResolver<'a> {
         let mut members = Vec::new();
         for member in &raw.members {
             let expr = if collect {
-                let (mut expr, providers) = resolve_expression_with_providers(
-                    self.declarations, self.imports, self.module, &member.expr)?;
+                let (mut expr, providers) = resolve_impl_expression_with_providers(
+                    self.declarations, self.imports, self.module, &head.name, &member.expr)?;
                 self.expression_types(&mut expr, &mut params)?;
                 self.additional_providers.borrow_mut().extend(providers);
                 expr
             } else {
-                self.resolve_expression(&member.expr, &mut params)?
+                let (mut expr, _) = resolve_impl_expression_with_providers(
+                    self.declarations, self.imports, self.module, &head.name, &member.expr)?;
+                self.expression_types(&mut expr, &mut params)?;
+                expr
             };
             members.push((Symbol::Method(member.name.clone()), expr));
         }

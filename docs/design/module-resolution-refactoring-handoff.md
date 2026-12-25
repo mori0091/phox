@@ -8,8 +8,8 @@ is still the default; indexed compilation is opt-in. Historical notes below
 describe the state at each earlier step.
 
 The original Stage 5 type-environment integration is covered by E1–E4:
-provider kinds/schemes, candidate constraints, stored selections, direct
-specialization and cache. Original Stage 6 activation/removal is assigned to
+provider kinds/schemes and candidate constraints. E5a revises the earlier
+selection-retention and indexed cache design. Original Stage 6 activation/removal is assigned to
 E5/E6. No original goal is dropped. See the
 [roadmap](module-resolution-refactoring-plan.md) for substeps and exit gates.
 
@@ -45,7 +45,77 @@ E5/E6. No original goal is dropped. See the
   repeats full verification. Shared type/solver and runtime code stays.
 
 E4e-4 passed 27 integration and 12 indexed unit tests. Full-suite validation
-remains an E5 gate. No E5 product implementation has started.
+remains an E5 gate.
+
+### E5a — entry-point verification and revised application
+
+The indexed boot probe now exercises core, prelude, std, the user root,
+child modules, and switching back to the legacy path. The default remains
+legacy. The probe originally exposed missing deferred record evidence in
+core::iter::collect. Retaining impl selections across templates was removed
+in favor of selecting at application time within the resolved candidate set.
+
+Indexed references retain declaration candidates and, for methods, the
+inferred trait head (including parameters absent from the member type).
+This is type information, substituted with the surrounding template.
+Starlets are selected within the attached declarations. Trait records select
+one impl for the complete head and build all fields from it. No impl handle,
+template substitution or indexed specialization cache is stored. The
+legacy cache and its behavior remain separate.
+
+The subsequent indexed boot failure for `pp` was a name-resolution gap.
+The legacy resolver exposes members when importing their trait; indexed
+lookup had only looked for separately imported member names. This affected
+`core::parser::ptoken` through the re-export of Pretty. The indexed lookup
+now includes members of imported traits, including re-exports, and supports
+the owner of an impl body. This gap predates the application redesign in
+the indexed resolver; it was not caused by builtin registration.
+
+The temporary solver site map carries inferred method heads to the typed
+expression, not impl identities or specialization substitutions. It is
+scoped to the compilation. Residual filtering and generalization rules
+remain unchanged. Indexed boot and focused regression results are recorded
+in the E5a verification entry below. No default switch or E5b work has begun.
+
+E5a verification:
+
+- `cargo test --lib indexed_boot_and_entry_points` passed with indexed
+  boot enabled for core, prelude, std and the user root, including child
+  modules and switching back to legacy.
+- The focused candidate application, indexed selected application, indexed
+  trait record, multi-parameter application and resolved overload solver
+  suites passed (7 tests). They cover restricted candidates, hidden MPTC
+  parameters, independent polymorphic uses and multi-stage templates.
+  The indexed application test also poisons the legacy cache and verifies
+  that indexed application ignores and preserves the entry.
+- The method-head type variables remain subject to the existing type
+  substitution operations. Residual admissibility is tested separately.
+- `cargo test --no-run`, `cargo check` and `git diff HEAD --check` passed.
+- Full regression execution remains an E5b/E5 activation gate.
+
+### E5a review follow-up — trait member polymorphism
+
+The impl resolver includes the impl head's own member alongside visible
+overloads, deduplicates IDs, and resolves lexical bindings first. Structural
+tests cover qualified impl heads, explicit imports, wildcard re-exports and
+shadowing.
+
+Trait heads must have all their parameters appear in the union of member
+types. Member-local polymorphic variables are allowed, including in
+Functor, Applicative and Monad. The attempted stricter equality check was
+withdrawn. Each registered member scheme quantifies its own variables as
+well as the head variables.
+
+Indexed method application selects the impl by the inferred trait head and
+passes both head and expected member-type equalities to the same impl
+specialization. This preserves member-local type information without
+sharing instantiations. No selection persistence or indexed cache is used.
+
+Verification passed: indexed boot and entry points, legacy startup and trait
+well-formedness, impl-owner scope tests, candidate restriction regression,
+and HigherE5 evaluation in both paths. The HigherE5 test also checks the
+specialized member expression against two distinct expected types.
+`cargo check` and `git diff HEAD --check` passed. E5b has not started.
 
 ## Current state
 

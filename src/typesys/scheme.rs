@@ -85,12 +85,6 @@ impl <T: ApplySubst> Scheme<T> {
 
 impl <T: ApplySubst> Scheme<T> {
     pub fn instantiate(&self, ctx: &mut UnifiedContext) -> (ConstraintSet, T) {
-        let (_, constraints, target) = self.instantiate_with_subst(ctx);
-        (constraints, target)
-    }
-
-    /// Instantiate all parts of the scheme with the same fresh variables.
-    pub fn instantiate_with_subst(&self, ctx: &mut UnifiedContext) -> (Subst, ConstraintSet, T) {
         let mut subst: Subst = Subst::new();
         for v in self.vars.iter() {
             match v {
@@ -99,10 +93,9 @@ impl <T: ApplySubst> Scheme<T> {
                 }
             }
         }
-        let constraints = self.constraints.apply_subst(&subst);
-        let target = self.target.apply_subst(&subst);
-        (subst, constraints, target)
+        (self.constraints.apply_subst(&subst), self.target.apply_subst(&subst))
     }
+
 }
 
 impl <T: fmt::Display> fmt::Display for Scheme<T> {
@@ -138,16 +131,12 @@ mod tests {
         }, Type::fun(Type::Var(quantified), Type::Var(shared)));
         let original = scheme.clone();
 
-        let (subst1, constraints1, ty1) = scheme.instantiate_with_subst(&mut ctx);
-        let (subst2, constraints2, ty2) = scheme.instantiate_with_subst(&mut ctx);
+        let (constraints1, ty1) = scheme.instantiate(&mut ctx);
+        let (constraints2, ty2) = scheme.instantiate(&mut ctx);
         let old = scheme.fresh_copy(&mut ctx);
         let (old_constraints, old_ty) = old.instantiate(&mut ctx);
-        assert_ne!(subst1[&Var::Ty(quantified)], subst2[&Var::Ty(quantified)]);
-        assert!(!subst1.contains_key(&Var::Ty(shared)));
-        assert!(!subst2.contains_key(&Var::Ty(shared)));
-        ctx.ty.unify(&subst1[&Var::Ty(quantified)], &Type::int()).unwrap();
-        ctx.ty.unify(&subst2[&Var::Ty(quantified)], &Type::bool_()).unwrap();
-        ctx.ty.unify(&Type::Var(shared), &Type::unit()).unwrap();
+        ctx.ty.unify(&ty1, &Type::fun(Type::int(), Type::unit())).unwrap();
+        ctx.ty.unify(&ty2, &Type::fun(Type::bool_(), Type::unit())).unwrap();
         assert_eq!(ty1.repr(&mut ctx), Type::fun(Type::int(), Type::unit()));
         assert_eq!(ty2.repr(&mut ctx), Type::fun(Type::bool_(), Type::unit()));
         let Type::Fun(_, result) = old_ty else { panic!("expected function") };

@@ -28,6 +28,7 @@ fn instantiate_impl(
     template: &ImplTemplate,
     head: &TraitHead,
     record_type: Option<&Type>,
+    member_type: Option<(&Symbol, &Type)>,
 ) -> Result<TypedImpl, CandidateApplicationError> {
     let implementation = specialize_impl(engine, template, |implementation| {
         let mut constraints = implementation.head.params.iter().zip(&head.params)
@@ -35,6 +36,12 @@ fn instantiate_impl(
             .collect::<Vec<_>>();
         if let Some(ty) = record_type {
             constraints.push(crate::typesys::Constraint::type_eq(&impl_record_type(implementation), ty));
+        }
+        if let Some((member, ty)) = member_type {
+            let (_, _, actual) = implementation.members.iter()
+                .find(|(name, _, _)| name == member)
+                .expect("selected impl contains the declared member");
+            constraints.push(Constraint::type_eq(actual, ty));
         }
         constraints
     }).map_err(CandidateApplicationError::Type)?;
@@ -45,6 +52,7 @@ fn select_impl(
     engine: &mut PhoxEngine,
     head: &TraitHead,
     record_type: Option<&Type>,
+    member_type: Option<(&Symbol, &Type)>,
 ) -> Result<TypedImpl, CandidateApplicationError> {
     let candidates = engine.impl_env.get_by_name(&head.name);
     let matches = matching_impls(engine, candidates, |ctx, implementation| {
@@ -57,7 +65,7 @@ fn select_impl(
         [] => Err(CandidateApplicationError::MissingImplementation(
             head.clone(),
         )),
-        [template] => instantiate_impl(engine, template, head, record_type),
+        [template] => instantiate_impl(engine, template, head, record_type, member_type),
         _ => Err(CandidateApplicationError::AmbiguousImplementation(
             head.clone(),
         )),
@@ -127,7 +135,6 @@ fn apply_one(
                 .map_err(CandidateApplicationError::Type)?;
             solve(engine, constraints.into_vec()).map_err(CandidateApplicationError::Type)?;
             let head = head.repr(&mut engine.ctx);
-            let implementation = select_impl(engine, &head, None)?;
             let name = engine
                 .declaration_index()
                 .get(id)
@@ -136,6 +143,7 @@ fn apply_one(
                 .name
                 .clone();
             let member = Symbol::trait_member(name);
+            let implementation = select_impl(engine, &head, None, Some((&member, expected)))?;
             let (_, expression, _) = implementation
                 .members
                 .into_iter()
@@ -209,6 +217,31 @@ impl PhoxEngine {
         apply_one(self, candidate, expected)
     }
 
+    /// Apply a reference within its resolved declaration set. The method
+    /// head is inferred type information, including parameters absent from
+    /// the member type. Impl identity is deliberately reconstructed here.
+    pub(crate) fn apply_indexed_reference(
+        &mut self,
+        ids: &[DeclarationId],
+        method_head: Option<&TraitHead>,
+        expected: &Type,
+    ) -> Result<Expr, CandidateApplicationError> {
+        if let Some(head) = method_head {
+            let declaration = ids.iter().filter_map(|id| self.declaration_index().get(id))
+                .find(|d| d.namespace == DeclarationNamespace::TraitMember && d.owner.as_ref() == Some(&head.name))
+                .ok_or(CandidateApplicationError::NoMatchingCandidate)?;
+            let member = Symbol::trait_member(&declaration.name);
+            let implementation = select_impl(self, head, None, Some((&member, expected)))?;
+            return implementation.members.into_iter().find(|(name, _, _)| *name == member)
+                .map(|(_, expr, _)| expr).ok_or(CandidateApplicationError::NoMatchingCandidate);
+        }
+        let starlets: Vec<_> = ids.iter().filter(|id| self.declaration_index().get(id)
+            .is_some_and(|d| d.namespace == DeclarationNamespace::Starlet)).cloned().collect();
+        let candidates = self.overload_candidates(&starlets, &self.indexed_starlet_candidates)
+            .map_err(|_| CandidateApplicationError::NoMatchingCandidate)?;
+        self.apply_overload_candidates(&candidates, expected).map(|applied| applied.expression)
+    }
+
     /// Select one complete implementation for a trait record. All fields
     /// come from that same instantiated implementation.
     pub fn apply_trait_record(
@@ -216,7 +249,7 @@ impl PhoxEngine {
         head: &TraitHead,
         expected: &Type,
     ) -> Result<ExprBody, CandidateApplicationError> {
-        let implementation = select_impl(self, head, Some(expected))?;
+        let implementation = select_impl(self, head, Some(expected), None)?;
         Ok(ExprBody::Record(
             implementation
                 .members
