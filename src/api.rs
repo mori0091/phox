@@ -11,7 +11,6 @@ use crate::syntax::lexer::*;
 use crate::syntax::token::*;
 
 use crate::module::*;
-use crate::resolve::*;
 use crate::typesys::*;
 pub use crate::typesys::Pretty;
 
@@ -22,32 +21,30 @@ use crate::vm;
 mod bootstrap;
 use bootstrap::*;
 
+mod discovery;
+mod candidate_application;
+mod overload_candidates;
+mod provider_types;
+mod compilation;
+pub(crate) mod module_compilation;
+#[cfg(feature = "test-fixtures")]
+mod boot_fixture;
+pub use discovery::{
+    validate_module_declarations, Declaration, DeclarationConflict, DeclarationConflictKind,
+    DeclarationId, DeclarationIndex, DeclarationNamespace, DeclarationOrigin, DeclarationSite,
+    ImportBinding, ImportBindingId, ImportConflict, ImportIndex, ImportIssue, ImportIssueKind,
+    ImportRoute, ImportTarget, ModuleImportRoute,
+};
+pub use provider_types::{ProviderTypeError, ProviderTypeInfo};
+pub use candidate_application::{AppliedOverload, CandidateApplicationError};
+pub use overload_candidates::{
+    OverloadCandidate, OverloadCandidateError, StarletCandidates,
+};
+
 pub mod loader;
 use loader::*;
 
 pub const DEFAULT_USER_ROOT_MODULE_NAME: &str = "__main__";
-
-pub struct SpecializedCache {
-    cache: HashMap<String, ExprBody>,
-}
-
-impl SpecializedCache {
-    pub fn new() -> Self {
-        Self { cache: HashMap::new() }
-    }
-
-    pub fn make_key(name: &Symbol, ty: &Type) -> String {
-        format!("{} : {}", name.qual(), ty.qual())
-    }
-
-    pub fn query(&self, key: &String) -> Option<&ExprBody> {
-        self.cache.get(key)
-    }
-
-    pub fn register(&mut self, key: String, expr: ExprBody) {
-        self.cache.insert(key, expr);
-    }
-}
 
 pub struct PhoxEngine {
     pub ctx: UnifiedContext,
@@ -58,23 +55,38 @@ pub struct PhoxEngine {
     pub starlet_env: StarletEnv,                      // starlet_env ; the set of `SchemeTeamplate<TypedStarlet>`s for each defined `*let`.
     pub impl_env: ImplEnv,                            // impl_env ; the set of `SchemeTeamplate<TypedImpl>`s for each defined `impl`.
     pub globals: vm::GlobalEnv,
-    pub cache: SpecializedCache,
+    pub(crate) discovered_module_items: HashMap<Path, Vec<Item>>,
+    declaration_index: DeclarationIndex,
+    import_index: ImportIndex,
+    starlet_candidates: StarletCandidates,
+    inference_overloads: Option<compilation::InferenceOverloads>,
+    pending_type_kinds: HashMap<DeclarationId, Kind>,
+    // None while compiling a declaration-bearing submission with item-local caches.
+    pub(crate) specialization_cache: Option<SpecializationCache>,
 }
 
 impl PhoxEngine {
+    /// Construct an engine by booting the standard library.
     pub fn new() -> Self {
-        let mut phox = PhoxEngine {
-            ctx: UnifiedContext::new(),
-            roots: RootModules::new(),
-            extern_symbol_envs: IndexMap::new(),
-            module_symbol_envs: IndexMap::new(),
-            module_infer_ctxs: IndexMap::new(),
-            starlet_env: StarletEnv::new(),
-            impl_env: ImplEnv::new(),
-            globals: vm::GlobalEnv::new(),
-            cache: SpecializedCache::new(),
-        };
+        Self::boot_real()
+    }
 
+    /// Restore an independent engine from the shared regression-test boot fixture.
+    #[cfg(feature = "test-fixtures")]
+    pub fn with_boot_fixture() -> Self {
+        boot_fixture::engine()
+    }
+
+    /// Infer a parser-equivalent expression using this engine's environment.
+    pub fn infer_expr_scheme(&mut self, ast: &Expr) -> Result<TypeScheme, Error> {
+        let module = self.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let item = Item::expr(ast.clone());
+        let (_, scheme) = self.run_items(&module, &mut vec![item])?;
+        Ok(scheme)
+    }
+
+    fn boot_real() -> Self {
+        let mut phox = Self::unbooted();
         match phox.boot() {
             Ok(_) => {}
             Err(e) => {
@@ -83,8 +95,27 @@ impl PhoxEngine {
                 std::process::exit(1);
             }
         }
-
         phox
+    }
+
+    fn unbooted() -> Self {
+        PhoxEngine {
+            ctx: UnifiedContext::new(),
+            roots: RootModules::new(),
+            extern_symbol_envs: IndexMap::new(),
+            module_symbol_envs: IndexMap::new(),
+            module_infer_ctxs: IndexMap::new(),
+            starlet_env: StarletEnv::new(),
+            impl_env: ImplEnv::new(),
+            globals: vm::GlobalEnv::new(),
+            discovered_module_items: HashMap::new(),
+            declaration_index: DeclarationIndex::default(),
+            import_index: ImportIndex::default(),
+            starlet_candidates: StarletCandidates::default(),
+            inference_overloads: None,
+            pending_type_kinds: HashMap::new(),
+            specialization_cache: Some(SpecializationCache::new()),
+        }
     }
 
     fn boot(&mut self) -> Result<(), Error> {
@@ -99,6 +130,7 @@ impl PhoxEngine {
         // self.new_root(DEFAULT_USER_ROOT_MODULE_NAME, "use ::prelude::*;")?;
         self.new_root(DEFAULT_USER_ROOT_MODULE_NAME,
                       "use ::prelude::*; use ::std::*;")?;
+        self.import_index.mark_implicit(&Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]));
 
         Ok(())
     }
@@ -141,6 +173,18 @@ pub fn eval(src: &str) -> Result<(vm::Term, TypeScheme), Error> {
 }
 
 impl PhoxEngine {
+    /// Number of retained specializations, for development measurements.
+    #[cfg(any(test, feature = "performance-tools"))]
+    pub fn specialization_cache_entries(&self) -> usize {
+        self.specialization_cache.as_ref().map_or(0, SpecializationCache::len)
+    }
+
+    /// Discard specialized expressions. Call this before modifying the public
+    /// low-level environments directly. Source compilation handles this itself.
+    pub fn clear_specialization_cache(&mut self) {
+        if let Some(cache) = &mut self.specialization_cache { cache.clear(); }
+    }
+
     /// Get "extern" SymbolEnv of the module.
     pub fn get_extern_symbol_env(&mut self, module: &RefModule) -> SymbolEnv {
         let path = module.borrow().path();
@@ -168,59 +212,24 @@ impl PhoxEngine {
 }
 
 impl PhoxEngine {
-    /// Resolve an item.
-    pub fn resolve_item(&mut self, module: &RefModule, item: &mut Item) -> Result<(), Error> {
-        let symbol_env = &mut self.get_symbol_env(module);
-        let param_map = &mut IndexMap::new();
-        resolve_item(self, module, symbol_env, param_map, item)
-    }
-
-    /// Infer type scheme of an item.
-    pub fn infer_item(&mut self, module: &RefModule, item: &mut Item) -> Result<Type, Error> {
+    // Internal phases receive resolved or indexed input from the submission pipeline.
+    fn infer_item(&mut self, module: &RefModule, item: &mut Item) -> Result<Type, Error> {
         let icx = &mut self.get_infer_ctx(module);
         let (ty, cs) = infer_item(self, module, icx, item)?;
         item.constraints = cs;
         Ok(ty)
     }
 
-    pub fn apply_item(&mut self, module: &RefModule, item: &mut Item) -> Result<(), Error> {
-        apply_trait_impls_item(self, module, item)
-    }
-
-    // ---------------------------------------------------------
-
-    /// Infer type scheme for each items.
-    pub fn infer_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<Type, Error> {
-        let mut last = None;
-        for item in items {
-            self.resolve_item(module, item)?;
-
-            let ty = self
-                .infer_item(module, item)
-                .map_err(|e| Error::Message(format!("infer error: {e}")))?;
-            last = Some(ty);
-
-            register_item(self, module, item)?;
-        }
-        last.ok_or_else(|| Error::Message(format!("program contained no item")))
-    }
-
-    pub fn solve_items(&mut self, _module: &RefModule, items: &mut Vec<Item>) -> Result<(), Error> {
-        for item in items {
-            solve_item(self, item)?;
-        }
+    fn solve_items(&mut self, items: &mut [Item]) -> Result<(), Error> {
+        for item in items { solve_item(self, item)?; }
         Ok(())
     }
 
-    pub fn apply_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<(), Error> {
-        for item in items {
-            self.apply_item(module, item)?;
-        }
-        Ok(())
+    fn apply_items(&mut self, module: &RefModule, items: &mut [Item]) -> Result<(), Error> {
+        apply_items_cached(self, module, items)
     }
 
-    /// Resolve and infer type scheme for each items.
-    pub fn compile_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<TypeScheme, Error> {
+    fn compile_prepared_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<TypeScheme, Error> {
         #[cfg(feature = "debug-log")]
         {
             let mod_path = module.borrow().path();
@@ -238,7 +247,7 @@ impl PhoxEngine {
 
         // -------------------------------------------------------------------
         // === resolve, infer, register ===
-        let ty = self.infer_items(module, items)?;
+        let ty = self.infer_module_items(module, items)?;
 
         // -------------------------------------------------------------------
         #[cfg(feature = "debug-log")]
@@ -246,7 +255,14 @@ impl PhoxEngine {
 
         // -------------------------------------------------------------------
         // === solve ===
-        self.solve_items(module, items)?;
+        self.solve_items(items)?;
+        self.freeze_overload_items(items)?;
+
+        #[cfg(test)]
+        if self.inference_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
+            let icx = &mut self.get_infer_ctx(module);
+            return Ok(generalize(&mut self.ctx, icx, &ty));
+        }
 
         // -------------------------------------------------------------------
         #[cfg(feature = "debug-log")]
@@ -281,7 +297,7 @@ impl PhoxEngine {
     }
 
     /// Lower (compiled) items into VM code.
-    pub fn lower_items(&mut self, items: &mut Vec<Item>) -> Result<vm::Code, Error> {
+    fn lower_items(&mut self, items: &mut Vec<Item>) -> Result<vm::Code, Error> {
         let mut core = CoreIR::new();
         core.lower(items)?;
         let mut vmir = VMIR::new();
@@ -291,24 +307,130 @@ impl PhoxEngine {
     }
 
     /// Evaluate VM code.
-    pub fn eval_code(&mut self, code: &vm::Code) -> Result<vm::Term, vm::RuntimeError> {
+    fn eval_code(&mut self, code: &vm::Code) -> Result<vm::Term, vm::RuntimeError> {
         vm::VM::run(&self.globals, code.clone())
     }
 
-    /// Resolve and infer type scheme for each items, then evaluate them.
-    pub fn run_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<(vm::Term, TypeScheme), Error> {
-        let sch = self.compile_items(module, items)?;
+    pub(crate) fn run_prepared_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<(vm::Term, TypeScheme), Error> {
+        let sch = self.compile_prepared_items(module, items)?;
+        #[cfg(test)]
+        if self.inference_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
+            return Ok((vm::Term::Val(vm::Value::Unit), sch));
+        }
         let code = self.lower_items(items)?;
         let val = self.eval_code(&code)
                       .map_err(|e| Error::Message(format!("runtime error: {e}")))?;
         Ok((val, sch))
     }
 
-    /// Parse, resolve, infer type scheme, and evaluate a program source code.
+    /// Parse, compile and evaluate a source submission.
     pub fn run_mod(&mut self, module: &RefModule, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
-        let mut items = parse(src)
-            .map_err(|e| Error::Message(format!("parse error: {e:?}")))?;
+        let mut items = parse(src).map_err(|e| Error::Message(format!("parse error: {e:?}")))?;
         self.run_items(module, &mut items)
+    }
+
+    /// Resolve, compile and evaluate parser-equivalent items.
+    pub fn run_items(
+        &mut self,
+        module: &RefModule,
+        items: &mut Vec<Item>,
+    ) -> Result<(vm::Term, TypeScheme), Error> {
+        // Discovery and validation do not change the engine. Errors here leave
+        // the retained specialization cache untouched.
+        self.validate_new_declarations(module, items)?;
+        let root_path = module.borrow().path();
+        let discovered = discovery::discover_module_items(&root_path, items)?;
+        let local_cache = items.iter().any(Self::invalidates_specializations);
+        let submit = |engine: &mut Self| {
+            if local_cache { engine.clear_specialization_cache(); }
+            // A declaration-bearing submission uses temporary caches throughout,
+            // including recursively compiled modules.
+            let retained = if local_cache { engine.specialization_cache.take() } else { None };
+            let result = (|| {
+                engine.discovered_module_items = discovered;
+                for path in engine.discovered_module_items.keys() {
+                    engine.declaration_index.retire_module_tree(path);
+                }
+                engine.declaration_index.index_source_items(&root_path, items);
+                for (path, module_items) in &engine.discovered_module_items {
+                    engine.declaration_index.index_source_items(path, module_items);
+                }
+                let mut known_modules = engine.roots.module_paths();
+                known_modules.extend(engine.discovered_module_items.keys().cloned());
+                known_modules.push(root_path.clone());
+                known_modules.sort();
+                known_modules.dedup();
+                engine.import_index = discovery::build_import_index(
+                    &root_path, items, &engine.discovered_module_items, &known_modules,
+                    &engine.declaration_index, &engine.import_index,
+                )?;
+                // Record kinds before compiling any module, including forward references.
+                for (path, source) in std::iter::once((&root_path, &*items))
+                    .chain(engine.discovered_module_items.iter())
+                {
+                    for item in source {
+                        if let ItemBody::Decl(Decl::RawType(raw)) = &item.body {
+                            let ids = engine.declaration_index.ids_in_namespace(
+                                path, DeclarationNamespace::TypeConstructor, &raw.name);
+                            if let [id] = ids.as_slice() {
+                                engine.pending_type_kinds.insert(
+                                    id.clone(), Kind::for_type_parameters(raw.params.len()));
+                            }
+                        }
+                    }
+                }
+                engine.run_prepared_items(module, items)
+            })();
+            engine.discovered_module_items.clear();
+            if local_cache { engine.specialization_cache = retained; }
+            // From indexing onward, even an error may have changed the environment.
+            if result.is_err() { engine.clear_specialization_cache(); }
+            result
+        };
+        if self.inference_overloads.is_none() {
+            self.with_compilation_state(submit)
+        } else {
+            submit(self)
+        }
+    }
+
+    fn validate_new_declarations(&self, module: &RefModule, items: &[Item]) -> Result<(), Error> {
+        let path = module.borrow().path();
+        for item in items {
+            if let ItemBody::Decl(Decl::Mod(name, _)) = &item.body {
+                if module.get_submod(name).is_some() {
+                    return Err(Error::Message(format!("duplicate module `{}`", path.concat_str(&[name]))));
+                }
+            }
+            if let Some(conflict) = self.declaration_index.existing_conflict(&path, item) {
+                return Err(Error::Message(conflict));
+            }
+        }
+        Ok(())
+    }
+
+    fn invalidates_specializations(item: &Item) -> bool {
+        matches!(item.body, ItemBody::Decl(Decl::Mod(..) | Decl::RawType(_) |
+            Decl::NamedType(_) | Decl::Trait(_) | Decl::RawImpl(_) |
+            Decl::NamedImpl(_) | Decl::SchImpl(_) | Decl::RawStarlet(_) |
+            Decl::NamedStarlet(_) | Decl::SchStarlet(_)))
+    }
+
+    pub fn declaration_index(&self) -> &DeclarationIndex {
+        &self.declaration_index
+    }
+
+    pub fn import_index(&self) -> &ImportIndex {
+        &self.import_index
+    }
+
+    fn with_compilation_state<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        let previous_overloads = self.inference_overloads.replace(Default::default());
+        let previous_kinds = std::mem::take(&mut self.pending_type_kinds);
+        let result = compile(self);
+        self.pending_type_kinds = previous_kinds;
+        self.inference_overloads = previous_overloads;
+        result
     }
 
     /// Parse, resolve, infer type scheme, and evaluate a program source code in "::__main__" module.
@@ -336,16 +458,14 @@ pub fn parse_type(src: &str) -> Result<RawType, Error> {
 }
 
 // -------------------------------------------------------------
-/// Infer type scheme of Expr AST. (for test)
+/// Infer the type scheme of an expression with parser-equivalent AST invariants.
+/// The input is expected to be untyped and suitable for name resolution.
 pub fn infer_expr_scheme(ast: &mut Expr) -> Result<TypeScheme, Error> {
-    let mut phox = PhoxEngine::new();
-    let mut module = phox.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
-    let item = Item::expr(ast.clone());
-    let (_val, sch) = phox.run_items(&mut module, &mut vec![item])?;
-    Ok(sch)
+    PhoxEngine::new().infer_expr_scheme(ast)
 }
 
-/// Infer type of Expr AST. (for test)
+/// Infer the type of an expression under the same input contract as
+/// `infer_expr_scheme`.
 pub fn infer_expr_type(ast: &mut Expr) -> Result<Type, Error> {
     let sch = infer_expr_scheme(ast)?;
     Ok(sch.target)
@@ -361,4 +481,100 @@ pub fn check_expr_scheme(src: &str) -> Result<TypeScheme, Error> {
 pub fn check_expr_type(src: &str) -> Result<Type, Error> {
     let sch = check_expr_scheme(src)?;
     Ok(sch.target)
+}
+
+#[cfg(test)]
+fn test_engine() -> PhoxEngine {
+    #[cfg(feature = "test-fixtures")]
+    return PhoxEngine::with_boot_fixture();
+    #[cfg(not(feature = "test-fixtures"))]
+    PhoxEngine::new()
+}
+
+#[cfg(test)]
+mod compilation_boot_tests {
+    use super::*;
+
+    #[cfg(not(feature = "test-fixtures"))]
+    #[test]
+    fn default_public_api_compiles_modules() {
+        let mut engine = PhoxEngine::new();
+        for root in ["core", "prelude", "std", DEFAULT_USER_ROOT_MODULE_NAME] {
+            assert!(engine.roots.get(root).is_some());
+        }
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let (value, ty) = engine.run_mod(&root, "mod child_e6c { let x = 41; }; child_e6c::x").unwrap();
+        assert_eq!(value.to_string(), "41");
+        assert_eq!(ty.to_string(), "Int");
+        assert!(engine.run("unknown_e6c").is_err());
+        assert!(engine.inference_overloads.is_none());
+        assert_eq!(engine.run("child_e6c::x + 1").unwrap().0.to_string(), "42");
+        assert_eq!(eval("1 + 2").unwrap().0.to_string(), "3");
+        assert_eq!(check_expr_type("1 + 2").unwrap().to_string(), "Int");
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn regression_fixture_isolates_submissions() {
+        let mut first = test_engine();
+        let mut second = test_engine();
+        first.run("*let fixture_id = \\x. x; let fixture_value = fixture_id 7; 0").unwrap();
+        assert_eq!(first.run("fixture_id true").unwrap().0.to_string(), "true");
+        assert!(second.run("fixture_value").is_err());
+        assert!(first.run("unknown_fixture_name").is_err());
+        assert_eq!(first.run("fixture_value").unwrap().0.to_string(), "7");
+    }
+}
+
+#[cfg(test)]
+mod trait_scope_review_tests {
+    use super::*;
+    use crate::reference_resolution::TypeResolver;
+
+    #[test]
+    fn impl_owner_is_visible_alongside_imports_and_shadowed_by_locals() {
+        let root = Path::absolute(vec!["__main__"]);
+        let items = parse_items(r#"
+            mod aa { trait Own a { same : a -> a; }; };
+            mod bb { trait Other a { same : a -> a; }; };
+            mod bridge { use ::__main__::bb::Other; };
+            mod direct { use ::__main__::bb::Other; };
+            mod indirect { use ::__main__::bridge::*; };
+            mod both { use ::__main__::aa::Own; use ::__main__::bb::Other; };
+        "#).unwrap();
+        let modules = discovery::discover_module_items(&root, &items).unwrap();
+        let mut declarations = DeclarationIndex::default();
+        declarations.index_source_items(&root, &items);
+        for (path, items) in &modules { declarations.index_source_items(path, items); }
+        let mut known: Vec<_> = modules.keys().cloned().collect();
+        known.push(root.clone());
+        let imports = discovery::build_import_index(
+            &root, &items, &modules, &known, &declarations, &ImportIndex::default(),
+        ).unwrap();
+
+        for (module, expected_count) in [("direct", 2), ("indirect", 2), ("both", 2)] {
+            let module = root.concat_str(&[module]);
+            for (source, shadow) in [
+                (r"impl ::__main__::aa::Own a { same = \x. same x; };", false),
+                (r"impl ::__main__::aa::Own a { same = \same. same; };", true),
+            ] {
+                let items = parse_items(source).unwrap();
+                let ItemBody::Decl(Decl::RawImpl(raw)) = &items[0].body else { panic!() };
+                let mut ctx = TypeContext::new();
+                let mut resolver = TypeResolver::new(&declarations, &imports, &module, &mut ctx);
+                let implementation = resolver.resolve_impl(raw).unwrap();
+                let ExprBody::Abs(_, body) = &implementation.members[0].1.body else { panic!() };
+                if shadow {
+                    assert!(matches!(&body.body, ExprBody::Var(Symbol::Local(name)) if name == "same"));
+                } else {
+                    let ExprBody::App(function, _) = &body.body else { panic!() };
+                    let ExprBody::Var(Symbol::WithCandidates { declarations: ids, .. }) = &function.body else { panic!() };
+                    assert_eq!(ids.len(), expected_count);
+                    assert!(ids.iter().any(|id| id.module == root.concat_str(&["aa"])));
+                    assert!(ids.iter().any(|id| id.module == root.concat_str(&["bb"])));
+                }
+            }
+        }
+    }
+
 }

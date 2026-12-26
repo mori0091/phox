@@ -37,9 +37,9 @@ pub fn repl() {
             }
         }
         match api::parse(&buffer) {
-            Ok(mut items) => {
-                let mut module = phox.roots.get(api::DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
-                match phox.run_items(&mut module, &mut items) {
+            Ok(_) => {
+                let module = phox.roots.get(api::DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+                match phox.run_mod(&module, &buffer) {
                     Err(e)         => println!("{}", e),
                     Ok((val, sch)) => println!("=> {}: {}", val, sch.pretty()),
                 }

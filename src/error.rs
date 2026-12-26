@@ -9,8 +9,11 @@ pub enum Error {
 
     // ---- from `resolve_*`
     UnknownPath(Path),
+    ModuleDependencyCycle(Vec<Path>),
     UnknownTrait(Symbol),
     UnknownTraitMember(String),
+    UnusedTraitParameters { trait_name: String, parameters: Vec<String> },
+    InvalidImpl { trait_name: Symbol, reason: ImplValidationError },
 
     ConflictAlias { name: String, other: Path },
 
@@ -20,6 +23,7 @@ pub enum Error {
     // ---- from `infer_*`
     TypeMismatch(Type, Type),
     NoMatchingOverload(Expr),
+    UntrackedOverloadSelection(OverloadSiteId),
     RecursiveType,
 
     UnboundVariable(Symbol),
@@ -27,6 +31,7 @@ pub enum Error {
 
     // ---- from `register`
     ConflictImpl { it: TraitHead },
+    OverlappingImpl { it: TraitHead, existing: TraitHead },
     ConflictStarlet { it: Scheme<TypedStarlet> },
 
     // ---- from `apply_trait_impls_*`
@@ -41,6 +46,7 @@ pub enum Error {
     EmptyMatch,
     // --- let rec ---
     UnsupportedLetRecPattern(Pat),
+    DuplicatePatternBinding(String),
 
     // --- arrays ---
     ExpectedArray(Type),
@@ -77,11 +83,25 @@ impl fmt::Display for Error {
             Error::UnknownPath(path) => {
                 write!(f, "cannot resolve path `{}`", path.pretty())
             }
+            Error::ModuleDependencyCycle(cycle) => {
+                let path = cycle
+                    .iter()
+                    .map(Path::pretty)
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+                write!(f, "module dependency cycle: {}", path)
+            }
             Error::UnknownTrait(symbol) => {
                 write!(f, "unknown trait `{}`", symbol.pretty())
             }
             Error::UnknownTraitMember(name) => {
                 write!(f, "unknown trait member `{}`", name)
+            }
+            Error::UnusedTraitParameters { trait_name, parameters } => {
+                write!(f, "trait `{}` has parameters absent from member types: {}", trait_name, parameters.join(", "))
+            }
+            Error::InvalidImpl { trait_name, reason } => {
+                write!(f, "invalid impl of `{}`: {}", trait_name.pretty(), reason)
             }
             Error::ConflictAlias { name, other } => {
                 write!(f, "name `{}` is already used as `{}`", name, other.pretty())
@@ -99,6 +119,9 @@ impl fmt::Display for Error {
             }
             Error::NoMatchingOverload(expr) => {
                 write!(f, "no matching overload for `{}`", expr)
+            }
+            Error::UntrackedOverloadSelection(site) => {
+                write!(f, "overload site {} requires a selection-aware solver", site.0)
             }
             Error::RecursiveType => {
                 write!(f, "recursive type")
@@ -150,6 +173,9 @@ impl fmt::Display for Error {
             Error::ConflictImpl { it } => {
                 write!(f, "impl `{}` conflicts with previously defined", it.pretty())
             }
+            Error::OverlappingImpl { it, existing } => {
+                write!(f, "impl `{}` overlaps with `{}`", it.pretty(), existing.pretty())
+            }
             Error::ConflictStarlet { it } => {
                 write!(f, "*let `{}` conflicts with previously defined", it.pretty())
             }
@@ -167,6 +193,9 @@ impl fmt::Display for Error {
             }
             Error::UnsupportedLetRecPattern(pat) => {
                 write!(f, "pattern `{}` not supported for `let rec` statements", pat)
+            }
+            Error::DuplicatePatternBinding(name) => {
+                write!(f, "duplicate binding `{name}` in pattern")
             }
 
             // --- arrays

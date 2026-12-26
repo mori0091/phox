@@ -19,7 +19,8 @@ jobs:
           toolchain: stable
           override: true
       - run: cargo build -r --verbose
-      - run: cargo test -r --verbose
+      - run: cargo test -r --features test-fixtures --lib --test regression-suite --no-fail-fast
+      - run: cargo test -r --doc
 
   run-examples:
     runs-on: ubuntu-latest

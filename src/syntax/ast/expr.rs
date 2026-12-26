@@ -13,11 +13,59 @@ pub enum TypeAnnotation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OverloadState {
+    Pending(OverloadSiteId),
+    MethodHead(TraitHead),
+    TraitRecord,
+}
+
+impl FreeVars for OverloadState {
+    fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
+        match self {
+            Self::MethodHead(head) => head.free_vars(ctx, acc),
+            _ => {}
+        }
+    }
+}
+
+impl Repr for OverloadState {
+    fn repr(&self, ctx: &mut UnifiedContext) -> Self {
+        match self {
+            Self::Pending(site) => Self::Pending(*site),
+            Self::MethodHead(head) => Self::MethodHead(head.repr(ctx)),
+            Self::TraitRecord => Self::TraitRecord,
+        }
+    }
+}
+
+impl ApplySubst for OverloadState {
+    fn apply_subst(&self, subst: &Subst) -> Self {
+        match self {
+            Self::Pending(site) => Self::Pending(*site),
+            Self::MethodHead(head) => Self::MethodHead(head.apply_subst(subst)),
+            Self::TraitRecord => Self::TraitRecord,
+        }
+    }
+}
+
+impl RenameForPretty for OverloadState {
+    fn rename_var(&self, map: &mut VarNameMap) -> Self {
+        match self {
+            Self::Pending(site) => Self::Pending(*site),
+            Self::MethodHead(head) => Self::MethodHead(head.rename_var(map)),
+            Self::TraitRecord => Self::TraitRecord,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Expr {
     pub span: (usize, usize),
     pub body: ExprBody,
     pub ty: Option<Type>,
     pub ty_annotated: Option<TypeAnnotation>,
+    /// Temporary inference site, inferred method head, or trait-record marker.
+    pub overload: Option<OverloadState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -100,7 +148,7 @@ impl Expr {
     }
 
     pub fn expr(e: ExprBody) -> Self {
-        Expr { span:(0,0), body: e, ty: None, ty_annotated: None, }
+        Expr { span:(0,0), body: e, ty: None, ty_annotated: None, overload: None }
     }
     pub fn local_var<S: Into<String>>(s: S) -> Self {
         Expr::expr(ExprBody::Var(Symbol::local(s)))
@@ -167,6 +215,7 @@ impl Expr {
 // FreeTypeVars
 impl FreeVars for Expr {
     fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
+        if let Some(overload) = &self.overload { overload.free_vars(ctx, acc); }
         match &self.ty {
             Some(ty) => {
                 ty.free_vars(ctx, acc);
@@ -323,7 +372,7 @@ impl Repr for Expr {
                 Expr::field_access(base, field_label)
             }
         };
-        Expr { span, body, ty, ty_annotated  }
+        Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.repr(ctx)) }
     }
 }
 
@@ -406,7 +455,7 @@ impl ApplySubst for Expr {
                 Expr::field_access(base, field_label)
             }
         };
-        Expr { span, body, ty, ty_annotated }
+        Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.apply_subst(subst)) }
     }
 }
 
@@ -603,6 +652,6 @@ impl RenameForPretty for Expr {
                 Expr::field_access(base, field_label)
             }
         };
-        Expr { span, body, ty, ty_annotated }
+        Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.rename_var(map)) }
     }
 }

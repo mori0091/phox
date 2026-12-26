@@ -81,6 +81,8 @@ pub use infer_ctx::{
     TraitMemberEnv,
     InferCtx,
 };
+#[cfg(feature = "test-fixtures")]
+pub(crate) use infer_ctx::InferSnapshot;
 
 // ----
 mod impl_env;
@@ -101,5 +103,10 @@ pub use infer::{
 mod register;
 pub use register::*;
 
+mod specialization_cache;
+pub(crate) use specialization_cache::{CacheKey, SpecializationCache};
+#[cfg(any(test, feature = "performance-tools"))]
+pub use specialization_cache::{measure_specializations, measure_specializations_mode, CacheMode, CacheCounters, SpecializationStats};
+
 mod apply_trait_impls;
-pub use apply_trait_impls::*;
+pub(crate) use apply_trait_impls::{apply_items_cached, impl_record_type, matching_impls, specialize_impl};

@@ -1,0 +1,492 @@
+//! Specialized expressions owned by one engine, cleared when declarations change.
+use std::collections::{HashMap, HashSet};
+use crate::module::Symbol;
+use crate::syntax::ast::{Expr, ExprBody, ItemBody, Pat, Stmt, TypeAnnotation};
+use crate::typesys::{FreeVars, Repr, TraitHead, Type, UnifiedContext};
+
+#[cfg(any(test, feature = "performance-tools"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CacheKind { Starlet, Method, Record }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CacheKey {
+    Starlet(crate::module::DeclarationId, Type),
+    Method(crate::module::DeclarationId, TraitHead, Type),
+    Record(TraitHead, Type),
+}
+
+impl CacheKey {
+    #[cfg(any(test, feature = "performance-tools"))]
+    fn kind(&self) -> CacheKind {
+        match self {
+            Self::Starlet(..) => CacheKind::Starlet,
+            Self::Method(..) => CacheKind::Method,
+            Self::Record(..) => CacheKind::Record,
+        }
+    }
+
+    fn ground(&self) -> bool {
+        match self {
+            Self::Starlet(_, ty) => !ty.contains_type_var(),
+            Self::Method(_, head, ty) | Self::Record(head, ty) =>
+                !ty.contains_type_var() && head.params.iter().all(|t| !t.contains_type_var()),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "performance-tools"))]
+#[derive(Clone, Debug, Default)]
+pub struct CacheCounters {
+    pub searches: u64,
+    pub hits: u64,
+    pub misses: u64,
+    pub open_key: u64,
+    pub open_template: u64,
+    pub open_result: u64,
+    pub lexical: u64,
+    pub peak: usize,
+}
+
+#[cfg(any(test, feature = "performance-tools"))]
+#[derive(Clone, Debug, Default)]
+pub struct SpecializationStats {
+    pub starlet: CacheCounters,
+    pub method: CacheCounters,
+    pub record: CacheCounters,
+}
+
+#[cfg(any(test, feature = "performance-tools"))]
+impl SpecializationStats {
+    fn counters(&mut self, kind: CacheKind) -> &mut CacheCounters {
+        match kind {
+            CacheKind::Starlet => &mut self.starlet,
+            CacheKind::Method => &mut self.method,
+            CacheKind::Record => &mut self.record,
+        }
+    }
+
+
+}
+
+#[cfg(any(test, feature = "performance-tools"))]
+thread_local! {
+    static MEASUREMENT: std::cell::RefCell<Option<(CacheMode, bool, SpecializationStats)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Development-only cache modes for independent timing and statistics runs.
+#[cfg(any(test, feature = "performance-tools"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheMode { Off, Items, Engine }
+
+#[cfg(any(test, feature = "performance-tools"))]
+pub fn measure_specializations<R>(
+    enabled: bool, collect: bool, run: impl FnOnce() -> R,
+) -> (R, SpecializationStats) {
+    measure_specializations_mode(if enabled { CacheMode::Engine } else { CacheMode::Off }, collect, run)
+}
+
+#[cfg(any(test, feature = "performance-tools"))]
+pub fn measure_specializations_mode<R>(
+    mode: CacheMode, collect: bool, run: impl FnOnce() -> R,
+) -> (R, SpecializationStats) {
+    struct Restore(Option<(CacheMode, bool, SpecializationStats)>);
+    impl Drop for Restore {
+        fn drop(&mut self) { MEASUREMENT.with(|m| { m.replace(self.0.take()); }); }
+    }
+    let guard = Restore(MEASUREMENT.with(|m| m.replace(Some((mode, collect, Default::default())))));
+    let result = run();
+    let stats = MEASUREMENT.with(|m| m.borrow_mut().as_mut().unwrap().2.clone());
+    drop(guard);
+    (result, stats)
+}
+
+#[derive(Default)]
+pub(crate) struct SpecializationCache {
+    entries: HashMap<CacheKey, Expr>,
+    disabled: bool,
+}
+
+impl SpecializationCache {
+    pub(crate) fn new() -> Self { Self::default() }
+
+    pub(crate) fn clear(&mut self) { self.entries.clear(); }
+
+    #[cfg(any(test, feature = "performance-tools"))]
+    pub(crate) fn disabled() -> Self { Self { disabled: true, ..Self::default() } }
+
+    #[cfg(any(test, feature = "performance-tools"))]
+    pub(crate) fn len(&self) -> usize { self.entries.len() }
+
+    pub(crate) fn can_store(&self, key: &CacheKey) -> bool { !self.disabled && key.ground() }
+
+    pub(crate) fn get(&mut self, key: &CacheKey) -> Option<Expr> {
+        if self.disabled { return None; }
+        if !key.ground() {
+            self.count(key, |s| s.open_key += 1);
+            return None;
+        }
+        let result = self.entries.get(key).cloned();
+        self.count(key, |s| {
+            s.searches += 1;
+            if result.is_some() { s.hits += 1; } else { s.misses += 1; }
+        });
+        result
+    }
+
+    fn count(&mut self, _key: &CacheKey, _update: impl FnOnce(&mut CounterShim)) {
+        #[cfg(any(test, feature = "performance-tools"))]
+        MEASUREMENT.with(|m| {
+            if let Some((_, true, stats)) = m.borrow_mut().as_mut() {
+                _update(stats.counters(_key.kind()));
+            }
+        });
+    }
+
+    pub(crate) fn insert(
+        &mut self, key: CacheKey, expression: &Expr, ctx: &mut UnifiedContext, template_closed: bool,
+    ) {
+        if self.disabled || !key.ground() { return; }
+        if !template_closed {
+            self.count(&key, |s| s.open_template += 1);
+            return;
+        }
+        let mut vars = indexmap::IndexSet::new();
+        expression.free_vars(ctx, &mut vars);
+        if !vars.is_empty() {
+            self.count(&key, |s| s.open_result += 1);
+            return;
+        }
+        let expression = expression.repr(ctx);
+        let mut open_metadata = false;
+        if !closed_expr(&expression, &HashSet::new(), &mut open_metadata) {
+            if open_metadata { self.count(&key, |s| s.open_result += 1); }
+            else { self.count(&key, |s| s.lexical += 1); }
+            return;
+        }
+        self.entries.insert(key.clone(), expression);
+        #[cfg(any(test, feature = "performance-tools"))]
+        if MEASUREMENT.with(|m| m.borrow().as_ref().is_some_and(|(_, collect, _)| *collect)) {
+            let peak = self.entries.keys().filter(|entry| entry.kind() == key.kind()).count();
+            self.count(&key, |s| s.peak = s.peak.max(peak));
+        }
+    }
+}
+
+// The counter type is only used in callbacks compiled out of normal builds.
+#[cfg(any(test, feature = "performance-tools"))]
+type CounterShim = CacheCounters;
+#[cfg(not(any(test, feature = "performance-tools")))]
+#[derive(Default)]
+#[allow(dead_code)]
+struct CounterShim {
+    searches: u64, hits: u64, misses: u64, open_key: u64, open_template: u64,
+    open_result: u64, lexical: u64, peak: usize,
+}
+
+#[cfg(any(test, feature = "performance-tools"))]
+pub(crate) fn cache_mode() -> CacheMode {
+    MEASUREMENT.with(|m| m.borrow().as_ref().map(|(mode, _, _)| *mode).unwrap_or(CacheMode::Engine))
+}
+
+// A cached expression can be inserted under any caller's lexical scope.
+// Only references bound within the expression or canonical globals are safe.
+fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -> bool {
+    // FreeVars follows inferred types, while Expr::repr preserves annotations.
+    // Never retain an annotation with unnormalized type variables.
+    if match &expr.ty_annotated {
+        Some(TypeAnnotation::Named(ty)) => ty.contains_type_var(),
+        Some(TypeAnnotation::Raw(_)) => true,
+        None => false,
+    } {
+        *open_metadata = true;
+        return false;
+    }
+    fn bind(pat: &Pat, bound: &mut HashSet<Symbol>) {
+        pat.visit_bindings(&mut |s| { bound.insert(s.clone()); });
+    }
+    match &expr.body {
+        ExprBody::Var(s) => match s {
+            Symbol::Unique(_) => true,
+            Symbol::Local(_) => bound.contains(s),
+            _ => false,
+        },
+        ExprBody::Abs(p, body) => {
+            let mut inner = bound.clone();
+            bind(p, &mut inner);
+            closed_expr(body, &inner, open_metadata)
+        }
+        ExprBody::Block(items) => {
+            let mut inner = bound.clone();
+            for item in items {
+                // Resolved-overload constraints retain candidate templates,
+                // which can still contain inference-local variable IDs.
+                if item.constraints.iter().any(|c| matches!(c,
+                    crate::typesys::Constraint::Ty(crate::typesys::TypeConstraint::ResolvedOverloaded(..))
+                )) {
+                    *open_metadata = true;
+                    return false;
+                }
+                match &item.body {
+                    ItemBody::Stmt(Stmt::Let(p, e)) => {
+                        if !closed_expr(e, &inner, open_metadata) { return false; }
+                        bind(p, &mut inner);
+                    }
+                    ItemBody::Stmt(Stmt::LetRec(p, e)) => {
+                        bind(p, &mut inner);
+                        if !closed_expr(e, &inner, open_metadata) { return false; }
+                    }
+                    ItemBody::Expr(e) if closed_expr(e, &inner, open_metadata) => {}
+                    _ => return false,
+                }
+            }
+            true
+        }
+        ExprBody::Match(e, arms) => closed_expr(e, bound, open_metadata) && arms.iter().all(|(p, body)| {
+            let mut inner = bound.clone();
+            bind(p, &mut inner);
+            closed_expr(body, &inner, open_metadata)
+        }),
+        ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) =>
+            closed_expr(a, bound, open_metadata) && closed_expr(b, bound, open_metadata),
+        ExprBody::If(a, b, c) => closed_expr(a, bound, open_metadata) && closed_expr(b, bound, open_metadata) && closed_expr(c, bound, open_metadata),
+        ExprBody::Con(s, es) => matches!(s, Symbol::Unique(_)) && es.iter().all(|e| closed_expr(e, bound, open_metadata)),
+        ExprBody::Array(es) | ExprBody::Tuple(es) => es.iter().all(|e| closed_expr(e, bound, open_metadata)),
+        ExprBody::Record(fields) => fields.iter().all(|(_, e)| closed_expr(e, bound, open_metadata)),
+        ExprBody::TupleAccess(e, _) | ExprBody::FieldAccess(e, _) => closed_expr(e, bound, open_metadata),
+        ExprBody::Lit(_) | ExprBody::Builtin(_) => true,
+        ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => false,
+    }
+}
+
+#[cfg(all(test, feature = "test-fixtures"))]
+mod tests {
+    use super::*;
+    use crate::api::PhoxEngine;
+
+    #[test]
+    fn cache_hits_preserve_selected_types_and_owners() {
+        let mut engine = PhoxEngine::with_boot_fixture();
+        engine.run(r#"
+            trait CachePair a b { cache_first : a -> Int; cache_second : b -> Int; };
+            impl CachePair Int Bool { cache_first = \x. 11; cache_second = \x. 12; };
+            impl CachePair Bool Int { cache_first = \x. 21; cache_second = \x. 22; };
+            *let cache_id = \x. x;
+            *let cache_outer = \x. cache_id x;
+            0
+        "#).unwrap();
+        let source = r#"
+            (cache_outer 1, cache_outer 2, cache_outer true, cache_outer false,
+             cache_first 1, cache_first 2, cache_first true, cache_first false,
+             (@{CachePair Int Bool}).cache_second true,
+             (@{CachePair Int Bool}).cache_second false,
+             (@{CachePair Bool Int}).cache_second 0,
+             (@{CachePair Bool Int}).cache_second 1)
+        "#;
+        let (on, stats) = measure_specializations(true, true, || engine.run(source));
+        let (off, off_stats) = measure_specializations(false, true, || engine.run(source));
+        let (on_value, on_type) = on.unwrap();
+        let (off_value, off_type) = off.unwrap();
+        assert_eq!(on_value.to_string(), "(1, 2, true, false, 11, 11, 21, 21, 12, 12, 22, 22)");
+        assert_eq!(on_value.to_string(), off_value.to_string());
+        assert_eq!(on_type.to_string(), off_type.to_string());
+        assert!(stats.starlet.hits > 0, "{stats:?}");
+        assert!(stats.method.hits > 0, "{stats:?}");
+        assert!(stats.record.hits > 0, "{stats:?}");
+        assert_eq!(off_stats.starlet.hits + off_stats.method.hits + off_stats.record.hits, 0);
+    }
+
+    #[test]
+    fn cache_preserves_candidate_restrictions_and_errors() {
+        let mut engine = PhoxEngine::with_boot_fixture();
+        engine.run(r#"
+            mod cache_left {
+                trait A a { shared_cache : a -> Int; };
+                impl A Int { shared_cache = \x. 1; };
+                *let left_star = \x. { let y = (x) : Int; 31 };
+            };
+            mod cache_right {
+                trait B a { shared_cache : a -> Int; };
+                impl B Int { shared_cache = \x. 2; };
+                *let right_star = \x. { let y = (x) : Int; 42 };
+            };
+            0
+        "#).unwrap();
+        let mut errors = Vec::new();
+        for enabled in [true, false] {
+            let (result, _) = measure_specializations(enabled, true, || engine.run(
+                "(cache_left::shared_cache 1, cache_right::shared_cache 1, cache_left::left_star 1, cache_right::right_star 1, cache_left::left_star 2, cache_right::right_star 2)"
+            ));
+            assert_eq!(result.unwrap().0.to_string(), "(1, 2, 31, 42, 31, 42)");
+            let (bad, _) = measure_specializations(enabled, true, || engine.run("@{cache_left::A Bool}"));
+            assert!(matches!(bad, Err(crate::error::Error::MissingImpl(_))), "{bad:?}");
+            errors.push(bad.unwrap_err());
+            let (good, _) = measure_specializations(enabled, true, || engine.run("cache_left::shared_cache 1"));
+            assert_eq!(good.unwrap().0.to_string(), "1");
+        }
+        assert_eq!(errors[0], errors[1]);
+    }
+
+    #[test]
+    fn engine_cache_lifetime_and_invalidation() {
+        let mut engine = PhoxEngine::with_boot_fixture();
+        let other = PhoxEngine::with_boot_fixture();
+        assert_eq!(other.specialization_cache_entries(), 0);
+        engine.run(r"*let lifetime_id = \x. x; 0").unwrap();
+        engine.clear_specialization_cache();
+        let (_, first) = measure_specializations_mode(CacheMode::Engine, true, ||
+            engine.run("lifetime_id 1").unwrap());
+        let (_, second) = measure_specializations_mode(CacheMode::Engine, true, ||
+            engine.run("lifetime_id 2").unwrap());
+        assert!(first.starlet.misses > 0 && second.starlet.hits > 0, "{first:?} {second:?}");
+        let count = engine.specialization_cache_entries();
+        engine.run("let lifetime_value = 1; lifetime_value").unwrap();
+        engine.run(r"let rec lifetime_rec = \x. x; lifetime_rec 1").unwrap();
+        engine.run("use ::core::fmt::*; 0").unwrap();
+        assert!(engine.specialization_cache_entries() >= count);
+        for source in [
+            "type LifetimeType = LifetimeCtor; 0",
+            "trait LifetimeTrait a { lifetime_member : a -> Int; }; 0",
+            r"impl LifetimeTrait Int { lifetime_member = \x. 1; }; 0",
+            r"*let lifetime_other = \x. x; 0",
+            "mod lifetime_module { let lifetime_inner = 1; }; 0",
+        ] {
+            engine.run(source).unwrap();
+            assert_eq!(engine.specialization_cache_entries(), 0, "{source}");
+            engine.run("lifetime_id 1").unwrap();
+            assert!(engine.specialization_cache_entries() > 0);
+        }
+        let retained = engine.specialization_cache_entries();
+        assert!(engine.run("let lifetime_value = true; 0").is_err());
+        assert_eq!(engine.specialization_cache_entries(), retained);
+        assert!(engine.run("(").is_err());
+        assert_eq!(engine.specialization_cache_entries(), retained);
+        let (_, after_preflight) = measure_specializations_mode(CacheMode::Engine, true, ||
+            engine.run("lifetime_id 3").unwrap());
+        assert!(after_preflight.starlet.hits > 0, "{after_preflight:?}");
+        // Resolution occurs after indexing and can leave the environment changed.
+        assert!(engine.run("let failed_lifetime = unknown_lifetime; 0").is_err());
+        assert_eq!(engine.specialization_cache_entries(), 0);
+        assert_eq!(other.specialization_cache_entries(), 0);
+        engine.run("lifetime_id 4").unwrap();
+    }
+
+    #[test]
+    fn conflicting_submissions_preserve_cache_before_mutation() {
+        let mut engine = PhoxEngine::with_boot_fixture();
+        engine.run(r"*let conflict_id = \x. x; let preserved = 41; 0").unwrap();
+        engine.run("conflict_id 1").unwrap();
+        let entries = engine.specialization_cache_entries();
+        assert!(entries > 0);
+        for source in [
+            "let x = 1; let x = true; 0",
+            "type T = A; type T = B; 0",
+            "trait T a { f : a; }; trait T a { g : a; }; 0",
+            "mod repeated {}; mod repeated {}; 0",
+            "mod outer { mod inner { let x = 1; let x = 2; }; }; 0",
+        ] {
+            assert!(engine.run(source).is_err(), "{source}");
+            assert_eq!(engine.specialization_cache_entries(), entries, "{source}");
+            let ((value, _), stats) = measure_specializations_mode(CacheMode::Engine, true, ||
+                engine.run("conflict_id preserved").unwrap());
+            assert_eq!(value.to_string(), "41");
+            assert!(stats.starlet.hits > 0, "{source}: {stats:?}");
+        }
+    }
+
+    #[test]
+    fn file_backed_nested_conflicts_leave_submission_state_untouched() {
+        use crate::module::{Module, ModuleExt};
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let name = format!("e6e5_conflict_fixture_{}", std::process::id());
+        let dir = std::path::PathBuf::from(&name);
+        std::fs::create_dir(&dir).unwrap();
+        let _fixture = Fixture(dir.clone());
+        std::fs::write(
+            dir.join("outer.phx"),
+            "mod inner { type First = Shared; type Second = Shared; }; 0",
+        ).unwrap();
+
+        let mut engine = PhoxEngine::with_boot_fixture();
+        engine.run(r"*let file_conflict_id = \x. x; let before_file_conflict = 7; 0").unwrap();
+        engine.run("file_conflict_id 1").unwrap();
+        let module = Module::new_root(&name);
+        engine.roots.add(module.clone());
+        let error = engine.run_mod(&module, "mod outer; 0").unwrap_err().to_string();
+        assert!(error.contains("duplicate Declaration(ValueConstructor)") && error.contains("inner"), "{error}");
+        assert!(module.get_submod("outer").is_none());
+        let nested = module.borrow().path().concat_str(&["outer", "inner"]);
+        assert!(engine.declaration_index().declarations_in(&nested).is_empty());
+        let ((value, _), stats) = measure_specializations_mode(CacheMode::Engine, true, ||
+            engine.run("file_conflict_id before_file_conflict").unwrap());
+        assert_eq!(value.to_string(), "7");
+        assert!(stats.starlet.hits > 0, "{stats:?}");
+    }
+
+    #[test]
+    fn nested_registration_clears_after_child_application() {
+        let mut engine = PhoxEngine::with_boot_fixture();
+        engine.run(r"*let nested_id = \x. x; 0").unwrap();
+        engine.clear_specialization_cache();
+        engine.run(r#"
+            mod nested_cache_child { let value = ::__main__::nested_id 1; };
+            *let nested_after = \x. x;
+            0
+        "#).unwrap();
+        assert_eq!(engine.specialization_cache_entries(), 0);
+        assert_eq!(engine.run("nested_cache_child::value").unwrap().0.to_string(), "1");
+    }
+
+    #[test]
+    fn prior_globals_and_cache_modes_remain_independent() {
+        let mut engine = PhoxEngine::with_boot_fixture();
+        engine.run(r"let cache_global = 7; *let cache_read = \x. cache_global; 0").unwrap();
+        let mut results = Vec::new();
+        for mode in [CacheMode::Off, CacheMode::Items, CacheMode::Engine] {
+            let ((value, ty), _) = measure_specializations_mode(mode, true, ||
+                engine.run("cache_read 1").unwrap());
+            results.push((value.to_string(), ty.to_string()));
+        }
+        assert!(results.iter().all(|result| result == &results[0]));
+        assert!(engine.run("let cache_global = true; 0").is_err());
+        assert_eq!(engine.run("cache_read 2").unwrap().0.to_string(), "7");
+    }
+
+    #[test]
+    fn identical_member_types_do_not_conflate_mptc_heads() {
+        let mut engine = PhoxEngine::with_boot_fixture();
+        engine.run(r#"
+            trait CacheMptc a b { same_first : a -> Int; same_second : b -> Int; };
+            impl CacheMptc Int Bool { same_first = \x. 51; same_second = \x. 52; };
+            impl CacheMptc Int Int { same_first = \x. 61; same_second = \x. 62; };
+            0
+        "#).unwrap();
+        let source = r#"
+            ((@{CacheMptc Int Bool}).same_first 1,
+             (@{CacheMptc Int Int}).same_first 1,
+             (@{CacheMptc Int Bool}).same_first 2,
+             (@{CacheMptc Int Int}).same_first 2)
+        "#;
+        for enabled in [true, false] {
+            let (result, stats) = measure_specializations(enabled, true, || engine.run(source));
+            let (value, ty) = result.unwrap();
+            assert_eq!(value.to_string(), "(51, 61, 51, 61)");
+            assert_eq!(ty.to_string(), "(Int, Int, Int, Int)");
+            if enabled { assert!(stats.record.hits >= 2, "{stats:?}"); }
+        }
+    }
+
+    #[test]
+    fn lexical_check_rejects_free_locals() {
+        let free = Expr::local_var("x");
+        let closed = Expr::abs(Pat::local_var("x"), free.clone());
+        assert!(!closed_expr(&free, &HashSet::new(), &mut false));
+        assert!(closed_expr(&closed, &HashSet::new(), &mut false));
+    }
+}

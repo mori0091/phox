@@ -1,5 +1,6 @@
 use crate::module::Symbol;
 use crate::syntax::ast::Expr;
+use std::collections::HashSet;
 
 // ----------------------------------------------
 /// パース直後の型定義（まだ型変数は名前のまま）
@@ -54,6 +55,35 @@ pub struct RawTrait {
     pub members: Vec<RawTraitMember>,
 }
 
+impl RawTrait {
+    /// Head parameters must occur somewhere in the collection of member types.
+    pub fn missing_parameters(&self) -> Vec<String> {
+        fn collect(ty: &RawType, names: &mut HashSet<String>) {
+            match ty {
+                RawType::VarName(name) => { names.insert(name.clone()); }
+                RawType::ConName(_) => {}
+                RawType::App(a, b) | RawType::Fun(a, b) => {
+                    collect(a, names);
+                    collect(b, names);
+                }
+                RawType::Array(ty) => collect(ty, names),
+                RawType::Tuple(types) => {
+                    for ty in types { collect(ty, names); }
+                }
+                RawType::Record(fields) => {
+                    for (_, ty) in fields { collect(ty, names); }
+                }
+            }
+        }
+
+        let mut used = HashSet::new();
+        for member in &self.members {
+            collect(&member.ty, &mut used);
+        }
+        self.params.iter().filter(|name| !used.contains(*name)).cloned().collect()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RawTraitMember{
     pub name: String,
@@ -74,7 +104,53 @@ pub struct RawImplMember {
     pub expr: Box<Expr>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ImplValidationError {
+    Arity { expected: usize, actual: usize },
+    UnknownMember(String),
+    DuplicateMember(String),
+    MissingMembers(Vec<String>),
+}
+
+impl std::fmt::Display for ImplValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Arity { expected, actual } => write!(f, "expected {expected} type arguments, got {actual}"),
+            Self::UnknownMember(name) => write!(f, "unknown member `{name}`"),
+            Self::DuplicateMember(name) => write!(f, "duplicate member `{name}`"),
+            Self::MissingMembers(names) => write!(f, "missing members: {}", names.join(", ")),
+        }
+    }
+}
+
 impl RawImpl {
+    pub fn validate_signature(
+        &self,
+        arity: usize,
+        members: &[String],
+    ) -> Result<(), ImplValidationError> {
+        if self.params.len() != arity {
+            return Err(ImplValidationError::Arity { expected: arity, actual: self.params.len() });
+        }
+        let mut seen = HashSet::new();
+        for member in &self.members {
+            if !seen.insert(member.name.as_str()) {
+                return Err(ImplValidationError::DuplicateMember(member.name.clone()));
+            }
+            if !members.contains(&member.name) {
+                return Err(ImplValidationError::UnknownMember(member.name.clone()));
+            }
+        }
+        let missing: Vec<_> = members.iter()
+            .filter(|name| !seen.contains(name.as_str()))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            return Err(ImplValidationError::MissingMembers(missing));
+        }
+        Ok(())
+    }
+
     pub fn head(&self) -> RawTraitHead {
         RawTraitHead {
             name: self.name.clone(),

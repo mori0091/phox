@@ -10,15 +10,58 @@ pub type WeakRefModule = Weak<RefCell<Module>>;
 pub struct Module {
     pub name: String,
     pub trait_members: HashMap<String, Vec<String>>, // ex. `{"Eq": ["==", "!="]}`
+    pub(crate) trait_arities: HashMap<String, usize>,
     submods: HashMap<String, RefModule>,
     _exports: HashSet<String>,     // for `pub ...`
     pub using: HashMap<String, Path>, // for `use ... [as ...]`
     parent: Option<WeakRefModule>,
 }
 
+// Detached boot fixture for the regression suite. Parent links are
+// rebuilt when restoring, so submissions never share mutable module trees.
+#[cfg(feature = "test-fixtures")]
+#[derive(Clone)]
+pub(crate) struct ModuleSnapshot {
+    name: String,
+    trait_members: HashMap<String, Vec<String>>,
+    trait_arities: HashMap<String, usize>,
+    exports: HashSet<String>,
+    using: HashMap<String, Path>,
+    children: Vec<ModuleSnapshot>,
+}
+
+#[cfg(feature = "test-fixtures")]
+impl ModuleSnapshot {
+    pub(crate) fn capture(module: &RefModule) -> Self {
+        let m = module.borrow();
+        Self {
+            name: m.name.clone(), trait_members: m.trait_members.clone(),
+            trait_arities: m.trait_arities.clone(), exports: m._exports.clone(),
+            using: m.using.clone(), children: m.submods.values().map(Self::capture).collect(),
+        }
+    }
+
+    pub(crate) fn restore(&self, parent: Option<&RefModule>) -> RefModule {
+        let module = match parent {
+            Some(parent) => parent.add_submod(&self.name),
+            None => Module::new_root(&self.name),
+        };
+        {
+            let mut m = module.borrow_mut();
+            m.trait_members = self.trait_members.clone();
+            m.trait_arities = self.trait_arities.clone();
+            m._exports = self.exports.clone();
+            m.using = self.using.clone();
+        }
+        for child in &self.children { child.restore(Some(&module)); }
+        module
+    }
+}
+
 pub trait ModuleExt {
     fn add_submod(&self, name: &str) -> RefModule;
     fn get_submod(&self, name: &str) -> Option<RefModule>;
+    fn submods(&self) -> Vec<RefModule>;
 }
 
 impl ModuleExt for RefModule {
@@ -26,6 +69,7 @@ impl ModuleExt for RefModule {
         let child = Rc::new(RefCell::new(Module {
             name: name.to_string(),
             trait_members: HashMap::new(),
+            trait_arities: HashMap::new(),
             submods: HashMap::new(),
             _exports: HashSet::new(),
             using: HashMap::new(),
@@ -37,6 +81,9 @@ impl ModuleExt for RefModule {
     fn get_submod(&self, name: &str) -> Option<RefModule> {
         self.borrow().submods.get(name).cloned()
     }
+    fn submods(&self) -> Vec<RefModule> {
+        self.borrow().submods.values().cloned().collect()
+    }
 }
 
 impl Module {
@@ -44,6 +91,7 @@ impl Module {
         Rc::new(RefCell::new(Module {
             name: name.to_string(),
             trait_members: HashMap::new(),
+            trait_arities: HashMap::new(),
             submods: HashMap::new(),
             _exports: HashSet::new(),
             using: HashMap::new(),
