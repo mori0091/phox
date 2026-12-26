@@ -99,21 +99,10 @@ fn indexed_ordinary_values_reach_inference_and_vm() {
         phox::module::Path::absolute(vec!["__main__", "retired_provider_e4", "old_e4"]);
     let old = engine.declaration_index().ids_at_path(&provider_path);
     assert_eq!(old.len(), 1);
-    engine
-        .run("mod retired_provider_e4 { let old_e4 = true; }; 0")
-        .unwrap();
-    let active = engine.declaration_index().ids_at_path(&provider_path);
-    assert_eq!(active.len(), 1);
-    assert_ne!(old, active);
-    assert!(matches!(
-        engine.provider_type_info(&old[0]),
-        Err(phox::api::ProviderTypeError::InactiveDeclaration(_))
-    ));
-    let error = engine.run("saved_e4").unwrap_err();
-    assert!(
-        error.to_string().contains("inactive indexed provider"),
-        "{error}"
-    );
+    let error = engine.run("mod retired_provider_e4 { let old_e4 = true; }; 0").unwrap_err();
+    assert!(error.to_string().contains("duplicate module"), "{error}");
+    assert_eq!(engine.declaration_index().ids_at_path(&provider_path), old);
+    assert_eq!(engine.run("saved_e4").unwrap().0.to_string(), "5");
     // Nonrecursive bindings do not acquire a type before their initializer.
     // Name resolution can see indexed forward declarations, but inference
     // still rejects references whose schemes have not been registered.
@@ -139,7 +128,7 @@ fn indexed_ordinary_values_reach_inference_and_vm() {
     let error = engine
         .run("let early_e4 = previous_e4; let previous_e4 = true; 0")
         .unwrap_err();
-    assert!(error.to_string().contains("unbound variable"), "{error}");
+    assert!(error.to_string().contains("duplicate Value"), "{error}");
 }
 
 #[test]
@@ -206,7 +195,7 @@ fn indexed_global_destructuring_matches_and_registers_each_binding() {
     let (value, _) = engine.run("let (unused_e4b, 0) = (1, 2); 7").unwrap();
     assert_eq!(value.to_string(), "7");
 
-    let error = engine.run("let (x_e4b, 0) = (1, 2); x_e4b").unwrap_err();
+    let error = engine.run("let (bad_x_e4b, 0) = (1, 2); bad_x_e4b").unwrap_err();
     assert!(error.to_string().contains("non-exhaustive match"), "{error}");
 
     let error = engine.run("let 0 = 1; 7").unwrap_err();
@@ -244,27 +233,30 @@ fn forward_type_kinds_and_top_level_destructuring() {
     let error = engine.run("let (bad_pattern_e4b, 0) = (1, 2); bad_pattern_e4b").unwrap_err();
     assert!(error.to_string().contains("non-exhaustive match"), "{error}");
 
-    // A previous submission has a different kind for the same canonical name.
+    // Existing type declarations cannot be replaced by a later submission.
     engine.run("type FutureE4b = OldFutureE4b; 0").unwrap();
     let root = engine.roots.get("__main__").unwrap();
     let symbol = Symbol::Unique(Path::absolute(vec!["__main__", "FutureE4b"]));
     assert_eq!(engine.get_infer_ctx(&root).get_kind(&symbol), Some(Kind::Type));
+    assert!(engine.run("type FutureE4b a = NewFutureE4b a; 0").is_err());
+    assert_eq!(engine.get_infer_ctx(&root).get_kind(&symbol), Some(Kind::Type));
     engine.run(r#"
         mod early_kind_e4b {
-            type HolderE4b = HoldE4b (::__main__::FutureE4b Int);
+            type HolderE4b = HoldE4b (::__main__::LaterFutureE4b Int);
         };
-        type ForwardE4b = ForwardWrapE4b (FutureE4b Int);
-        type FutureE4b a = NewFutureE4b a;
+        type ForwardE4b = ForwardWrapE4b (LaterFutureE4b Int);
+        type LaterFutureE4b a = NewFutureE4b a;
         0
     "#).unwrap();
 
     let child = root.get_submod("early_kind_e4b").unwrap();
+    let later = Symbol::Unique(Path::absolute(vec!["__main__", "LaterFutureE4b"]));
     let expected = Kind::Fun(Box::new(Kind::Type), Box::new(Kind::Type));
-    assert_eq!(engine.get_infer_ctx(&root).get_kind(&symbol), Some(expected.clone()));
-    assert_eq!(engine.get_infer_ctx(&child).get_kind(&symbol), Some(expected));
+    assert_eq!(engine.get_infer_ctx(&root).get_kind(&later), Some(expected.clone()));
+    assert_eq!(engine.get_infer_ctx(&child).get_kind(&later), Some(expected));
     let wrap = Symbol::Unique(Path::absolute(vec!["__main__", "ForwardWrapE4b"]));
     let forward = Symbol::Unique(Path::absolute(vec!["__main__", "ForwardE4b"]));
-    let argument = Type::app(TypeExpr::Ty(Type::Con(symbol)), TypeExpr::Ty(Type::int()));
+    let argument = Type::app(TypeExpr::Ty(Type::Con(later)), TypeExpr::Ty(Type::int()));
     assert_eq!(engine.get_infer_ctx(&root).get_type_scheme(&wrap).unwrap().target,
         Type::fun(argument, Type::Con(forward)));
 

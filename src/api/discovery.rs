@@ -118,6 +118,21 @@ pub struct DeclarationIndex {
 }
 
 impl DeclarationIndex {
+    /// Check new source declarations against earlier submissions before the
+    /// active index can replace them. Starlets and impls have their own checks.
+    pub(super) fn existing_conflict(&self, module: &Path, item: &Item) -> Option<String> {
+        let mut conflict = None;
+        visit_source_declarations(module, item, |decl, _| {
+            if conflict.is_some() || decl.namespace == DeclarationNamespace::Starlet { return; }
+            if self.ids_in_namespace(module, decl.namespace, &decl.name).iter().any(|id|
+                self.get(id).is_some_and(|old| old.owner == decl.owner))
+            {
+                conflict = Some(format!("duplicate {:?} `{}` in {}", decl.namespace, decl.name, module));
+            }
+        });
+        conflict
+    }
+
     pub(crate) fn trait_signature(&self, symbol: &Symbol) -> Option<(usize, &[String])> {
         let Symbol::Unique(path) = symbol else { return None };
         self.at_path(path).into_iter()

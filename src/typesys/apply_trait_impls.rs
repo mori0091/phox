@@ -38,32 +38,71 @@ pub(crate) fn specialize_impl(
     Ok(implementation)
 }
 
-pub fn apply_trait_impls_item(
+fn with_specialization_cache<T>(
+    phox: &mut PhoxEngine,
+    apply: impl FnOnce(&mut PhoxEngine, &mut SpecializationCache) -> Result<T, Error>,
+) -> Result<T, Error> {
+    #[cfg(any(test, feature = "performance-tools"))]
+    let mode = crate::typesys::specialization_cache::cache_mode();
+    #[cfg(not(any(test, feature = "performance-tools")))]
+    let use_engine = true;
+    #[cfg(any(test, feature = "performance-tools"))]
+    let use_engine = mode == crate::typesys::CacheMode::Engine;
+    let retain = use_engine && phox.specialization_cache.is_some();
+    let mut cache = if use_engine {
+        phox.specialization_cache.take().unwrap_or_else(SpecializationCache::new)
+    } else {
+        #[cfg(any(test, feature = "performance-tools"))]
+        if mode == crate::typesys::CacheMode::Off { SpecializationCache::disabled() }
+        else { SpecializationCache::new() }
+        #[cfg(not(any(test, feature = "performance-tools")))]
+        unreachable!()
+    };
+    // No declarations are registered during application.
+    let result = apply(phox, &mut cache);
+    if use_engine {
+        // A declaration-bearing submission has no retained cache.
+        if retain {
+            phox.specialization_cache = Some(cache);
+        }
+    }
+    result
+}
+
+pub(crate) fn apply_items_cached(phox: &mut PhoxEngine, module: &RefModule, items: &mut [Item]) -> Result<(), Error> {
+    with_specialization_cache(phox, |phox, cache|
+        items.iter_mut().try_for_each(|item| apply_item_cached(phox, module, cache, item)))
+}
+
+fn apply_item_cached(
     phox: &mut PhoxEngine,
     module: &RefModule,
+    cache: &mut SpecializationCache,
     item: &mut Item,
 ) -> Result<(), Error> {
     match &mut item.body {
         ItemBody::Decl(_) => Ok(()), // no need to apply trait impls
-        ItemBody::Stmt(stmt) => apply_trait_impls_stmt(phox, module, stmt),
-        ItemBody::Expr(expr) => apply_trait_impls_expr(phox, module, expr),
+        ItemBody::Stmt(stmt) => apply_stmt_cached(phox, module, cache, stmt),
+        ItemBody::Expr(expr) => apply_expr_cached(phox, module, cache, expr),
     }
 }
 
-pub fn apply_trait_impls_stmt(
+fn apply_stmt_cached(
     phox: &mut PhoxEngine,
     module: &RefModule,
+    cache: &mut SpecializationCache,
     stmt: &mut Stmt,
 ) -> Result<(), Error> {
     match stmt {
-        Stmt::Let(_pat, expr)    => apply_trait_impls_expr(phox, module, expr),
-        Stmt::LetRec(_pat, expr) => apply_trait_impls_expr(phox, module, expr),
+        Stmt::Let(_pat, expr)    => apply_expr_cached(phox, module, cache, expr),
+        Stmt::LetRec(_pat, expr) => apply_expr_cached(phox, module, cache, expr),
     }
 }
 
-pub fn apply_trait_impls_expr(
+fn apply_expr_cached(
     phox: &mut PhoxEngine,
     module: &RefModule,
+    cache: &mut SpecializationCache,
     expr: &mut Expr,
 ) -> Result<(), Error> {
     let ty = {
@@ -78,70 +117,70 @@ pub fn apply_trait_impls_expr(
     // 再帰的に子ノードを処理
     match &mut expr.body {
         ExprBody::App(f, a) => {
-            apply_trait_impls_expr(phox, module, f)?;
-            apply_trait_impls_expr(phox, module, a)?;
+            apply_expr_cached(phox, module, cache, f)?;
+            apply_expr_cached(phox, module, cache, a)?;
         }
         ExprBody::Abs(_, body) => {
-            apply_trait_impls_expr(phox, module, body)?;
+            apply_expr_cached(phox, module, cache, body)?;
         }
         ExprBody::If(cond, then_, else_) => {
-            apply_trait_impls_expr(phox, module, cond)?;
-            apply_trait_impls_expr(phox, module, then_)?;
-            apply_trait_impls_expr(phox, module, else_)?;
+            apply_expr_cached(phox, module, cache, cond)?;
+            apply_expr_cached(phox, module, cache, then_)?;
+            apply_expr_cached(phox, module, cache, else_)?;
         }
         ExprBody::Match(scrutinee, arms) => {
-            apply_trait_impls_expr(phox, module, scrutinee)?;
+            apply_expr_cached(phox, module, cache, scrutinee)?;
             for (_, arm_expr) in arms.iter_mut() {
-                apply_trait_impls_expr(phox, module, arm_expr)?;
+                apply_expr_cached(phox, module, cache, arm_expr)?;
             }
         }
         ExprBody::Builtin(_) => {
         }
         ExprBody::Con(_, es) => {
             for e in es.iter_mut() {
-                apply_trait_impls_expr(phox, module, e)?;
+                apply_expr_cached(phox, module, cache, e)?;
             }
         }
         ExprBody::Array(es) => {
             for e in es.iter_mut() {
-                apply_trait_impls_expr(phox, module, e)?;
+                apply_expr_cached(phox, module, cache, e)?;
             }
         }
         ExprBody::Tuple(es) => {
             for e in es.iter_mut() {
-                apply_trait_impls_expr(phox, module, e)?;
+                apply_expr_cached(phox, module, cache, e)?;
             }
         }
         ExprBody::Record(fields) => {
             for (_, e) in fields.iter_mut() {
-                apply_trait_impls_expr(phox, module, e)?;
+                apply_expr_cached(phox, module, cache, e)?;
             }
         }
         ExprBody::IndexAccess(e, i) => {
-            apply_trait_impls_expr(phox, module, e)?;
-            apply_trait_impls_expr(phox, module, i)?;
+            apply_expr_cached(phox, module, cache, e)?;
+            apply_expr_cached(phox, module, cache, i)?;
         }
         ExprBody::TupleAccess(e, _) | ExprBody::FieldAccess(e, _) => {
-            apply_trait_impls_expr(phox, module, e)?;
+            apply_expr_cached(phox, module, cache, e)?;
         }
         ExprBody::Block(items) => {
             for item in items.iter_mut() {
-                apply_trait_impls_item(phox, module, item)?;
+                apply_item_cached(phox, module, cache, item)?;
             }
         }
         ExprBody::Var(Symbol::WithCandidates { .. }) => {
-            return apply_overloaded_expr(phox, module, expr);
+            return apply_overloaded_expr(phox, module, cache, expr);
         }
         ExprBody::Var(_) => {}
         ExprBody::RawTraitRecord(_) => {
             unreachable!()
         }
         ExprBody::TraitRecord(_) => {
-            return apply_overloaded_expr(phox, module, expr);
+            return apply_overloaded_expr(phox, module, cache, expr);
         }
         ExprBody::Lit(_) => {}
     }
-    // eprintln!("apply_trait_impls_expr (done)");
+    // eprintln!("apply_expr_cached (done)");
 
     Ok(())
 }
@@ -150,9 +189,11 @@ pub fn apply_trait_impls_expr(
 fn apply_overloaded_expr(
     phox: &mut PhoxEngine,
     module: &RefModule,
+    cache: &mut SpecializationCache,
     expr: &mut Expr,
 ) -> Result<(), Error> {
-    match &expr.overload {
+    let ty = expr.ty.as_ref().expect("typed overload reference").repr(&mut phox.ctx);
+    let (key, prepared, record) = match &expr.overload {
         Some(OverloadState::Pending(_)) => panic!("pending overload after type checking"),
         Some(OverloadState::MethodHead(_)) | None
             if matches!(expr.body, ExprBody::Var(Symbol::WithCandidates { .. })) => {
@@ -161,32 +202,45 @@ fn apply_overloaded_expr(
                 Some(OverloadState::MethodHead(head)) => Some(head.repr(&mut phox.ctx)),
                 _ => None,
             };
-            let ty = expr.ty.as_ref().expect("typed resolved reference").repr(&mut phox.ctx);
-            let mut body = phox.apply_resolved_reference(declarations, head.as_ref(), &ty)
-                .map_err(|error| match error {
-                    crate::api::CandidateApplicationError::Type(error) => error,
-                    other => Error::Message(format!("resolved reference application: {other:?}")),
-                })?;
-            apply_trait_impls_expr(phox, module, &mut body)?;
-            expr.body = body.body;
-            expr.overload = None;
-            return Ok(());
+            let (id, prepared) = phox.prepare_reference(declarations, head.as_ref(), &ty)
+                .map_err(application_error)?;
+            let ty = ty.repr(&mut phox.ctx);
+            let key = match head {
+                Some(head) => CacheKey::Method(id, head.repr(&mut phox.ctx), ty),
+                None => CacheKey::Starlet(id, ty),
+            };
+            (key, prepared, false)
         }
         Some(OverloadState::TraitRecord) => {
             let ExprBody::TraitRecord(head) = &expr.body else {
                 panic!("trait record selection on a non-record expression");
             };
-            let ty = expr.ty.as_ref().expect("typed trait record").repr(&mut phox.ctx);
-            expr.body = phox.apply_trait_record(head, &ty).map_err(|error| match error {
-                crate::api::CandidateApplicationError::Type(error) => error,
-                other => Error::Message(format!("trait record application: {other:?}")),
-            })?;
-            expr.overload = None;
-            apply_trait_impls_expr(phox, module, expr)?;
-            return Ok(());
+            let head = head.repr(&mut phox.ctx);
+            let prepared = phox.prepare_record(&head, &ty).map_err(application_error)?;
+            (CacheKey::Record(head.repr(&mut phox.ctx), ty.repr(&mut phox.ctx)), prepared, true)
         }
         Some(OverloadState::MethodHead(_)) => panic!("method head on non-reference expression"),
-        None => {}
+        None => unreachable!("overload application requires an overload"),
+    };
+    if let Some(cached) = cache.get(&key) {
+        prepared.validate(phox).map_err(application_error)?;
+        expr.body = cached.body;
+        expr.overload = None;
+        return Ok(());
     }
-    unreachable!("overload application requires an overload");
+    let closed = cache.can_store(&key) && prepared.closed(&mut phox.ctx);
+    let mut body = prepared.specialize(phox).map_err(application_error)?;
+    if record { body.ty = Some(ty); }
+    apply_expr_cached(phox, module, cache, &mut body)?;
+    expr.body = body.body;
+    expr.overload = None;
+    cache.insert(key, expr, &mut phox.ctx, closed);
+    Ok(())
+}
+
+fn application_error(error: crate::api::CandidateApplicationError) -> Error {
+    match error {
+        crate::api::CandidateApplicationError::Type(error) => error,
+        other => Error::Message(format!("resolved application: {other:?}")),
+    }
 }

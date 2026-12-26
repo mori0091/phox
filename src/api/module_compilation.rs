@@ -76,7 +76,7 @@ fn register_import_symbol(
 }
 
 /// Execute a module declaration in source order. Child items use the active
-/// compilation path through run_items, including for discovered file modules.
+/// compilation path with already indexed items, including for discovered file modules.
 pub(crate) fn compile_module(
     phox: &mut PhoxEngine,
     module: &RefModule,
@@ -87,15 +87,9 @@ pub(crate) fn compile_module(
     if is_prelude_required_by(&sub) {
         register_synthetic_use(phox, &sub, "use ::prelude::*;")?;
     }
-    let mut items = if let Some(items) = phox.take_discovered_module_items(&sub.borrow().path()) {
-        items
-    } else if let Some(items) = children {
-        items.clone()
-    } else {
-        let (file, src) = loader::load_module_src(&sub.borrow().path())?;
-        parse(&src).map_err(|e| Error::Message(format!("parse error `{}` {:?}", file.display(), e)))?
-    };
-    phox.run_items(&sub, &mut items)?;
+    let mut items = phox.discovered_module_items.remove(&sub.borrow().path())
+        .expect("module was discovered before compilation");
+    phox.run_prepared_items(&sub, &mut items)?;
     register_synthetic_use(phox, module, &format!("use {name};"))?;
     *children = Some(items);
     Ok(())

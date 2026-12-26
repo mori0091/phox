@@ -178,7 +178,7 @@ fn indexes_destructuring_bindings_and_preserves_duplicate_occurrences() {
 }
 
 #[test]
-fn run_mod_keeps_previous_declarations_and_updates_redefined_bindings() {
+fn run_mod_keeps_previous_declarations_and_rejects_redefinition() {
     let mut engine = test_support::engine();
     engine.run("let previous = 1; previous").unwrap();
     engine.run("let current = 2; current").unwrap();
@@ -198,12 +198,11 @@ fn run_mod_keeps_previous_declarations_and_updates_redefined_bindings() {
         1
     );
     let previous_id = declarations.ids_named(&root, "previous")[0].clone();
-    engine.run("let previous = 3; previous").unwrap();
-    let declarations = engine.declaration_index();
-    let active = declarations.ids_named(&root, "previous");
-    assert_eq!(active.len(), 1);
-    assert_ne!(active[0], previous_id);
-    assert!(declarations.get(&previous_id).is_some());
+    let error = engine.run("let previous = 3; previous").unwrap_err();
+    assert!(error.to_string().contains("duplicate Value"), "{error}");
+    let active = engine.declaration_index().ids_named(&root, "previous");
+    assert_eq!(active, vec![previous_id]);
+    assert_eq!(engine.run("previous").unwrap().0.to_string(), "1");
 }
 
 mod test_support {

@@ -146,67 +146,13 @@ fn resolves_repl_submissions_with_redefinitions_and_frozen_reexports() {
     );
     drop(resolver);
 
-    let third = r#"
-        mod provider { let value = 7; };
-        mod replacement { let value = 8; };
-        mod facade { use ::__main__::replacement::value as answer; };
-        use facade::answer as newly_imported;
-        let previous = 99;
-        let old_copy = imported;
-        let new_copy = newly_imported;
-        let current_copy = previous;
-        current_copy
-    "#;
-    // This test inspects the historical import routes. Using the retired
-    // provider in an indexed expression is separately rejected.
-    let error = engine.run(third).unwrap_err();
-    assert!(error.to_string().contains("inactive indexed provider"), "{error}");
-    let declarations = engine.declaration_index();
-    let imports = engine.import_index();
-    let find = |name: &str| match lookup(declarations, imports, &root, name, Ns::Value) {
-        ReferenceLookup::Declaration(id) => id,
-        other => panic!("unexpected lookup for {name}: {other:?}"),
-    };
-    let old = find("imported");
-    let new = find("newly_imported");
-    assert_eq!(old, original);
-    assert_ne!(old, new);
-    assert!(declarations.get(&old).is_some());
-    for (name, provider) in [("imported", &old), ("newly_imported", &new)] {
-        let occurrence = imports
-            .bindings_in(&root)
-            .iter()
-            .position(|b| b.local_name.as_deref() == Some(name))
-            .unwrap();
-        let binding = imports.binding_id(&root, occurrence).unwrap();
-        let routes = imports.routes_named(&binding, name);
-        assert!(routes
-            .iter()
-            .any(|route| &route.declaration == provider && route.bindings.len() == 2));
-    }
-    let current_provider = lookup(
-        declarations,
-        imports,
-        &root.concat_str(&["provider"]),
-        "value",
-        Ns::Value,
-    );
-    assert!(matches!(current_provider, ReferenceLookup::Declaration(ref id) if *id != old));
-    assert_ne!(find("previous"), previous);
-
-    let mut resolver = TypeResolver::new(declarations, imports, &root, &mut context);
-    let resolved = resolver
-        .resolve_module_tree(&parse_items(third).unwrap(), &HashMap::new())
-        .unwrap();
-    for (index, id) in [(5, &old), (6, &new), (7, &find("previous"))] {
-        let Body::Stmt(Stmt::Let(_, value)) = &resolved[index].body else {
-            panic!("let")
-        };
-        let Symbol::Unique(expected) = &declarations.get(id).unwrap().symbol else {
-            panic!("symbol")
-        };
-        assert!(matches!(&value.body, ExprBody::Var(Symbol::Unique(path)) if path == expected));
-    }
+    // Previously resolved imports remain usable when a conflicting submission
+    // is rejected before it can replace the active declaration.
+    let error = engine.run("mod provider { let value = 7; }; 0").unwrap_err();
+    assert!(error.to_string().contains("duplicate module"), "{error}");
+    assert_eq!(engine.run("imported").unwrap().0.to_string(), "41");
+    assert_eq!(engine.declaration_index().ids_named(&root, "previous"), vec![previous]);
+    assert!(engine.declaration_index().get(&original).is_some());
 }
 
 mod test_support {

@@ -7,7 +7,7 @@ Steps A–D and E1–E4 are complete. E5a is complete and E5b has passed
 indexed regression verification. E5c is complete and approved.
 E5d and E6a–E6b are complete and approved.
 E6c and E6d are complete and approved.
-E6e is complete and approved. E6e.5 is the specialization-cache design and implementation step before E6f. Indexed compilation is the sole compilation path.
+E6e is complete and approved. E6e.5 is implemented pending review; E6f has not started. Indexed compilation is the sole compilation path.
 Historical notes below describe the state at each earlier step.
 
 The original Stage 5 type-environment integration is covered by E1–E4:
@@ -51,9 +51,164 @@ The release performance tool completed two independent real boots and all
 workloads, checking result/type consistency. Both cargo checks and the
 diff check passed. E5c data remains historical. The former comparison target
 and performance feature were removed; examples/ remains for Phox samples.
-E6e.5 will evaluate a compile-scoped specialization cache. E6f remains
-responsible for final performance evaluation, document consistency and
-completion review. Keep BootFixture as a permanent test facility.
+### E6e.5 — engine-scoped specialization cache (pending review)
+
+The engine owns the cache. Source and parser-equivalent AST submissions share
+one entry point. Validation and recursive discovery precede engine mutation.
+A submission containing type, trait, impl, Starlet or module declarations clears
+the retained cache and uses temporary application caches throughout, including
+child modules. Expressions, ordinary let/let rec and use retain the cache.
+Failures after indexing begins clear the retained cache. Parse and preflight
+failures leave it intact. Direct users of the public low-level environments
+must call `clear_specialization_cache()` before mutation. BootFixture
+restoration starts with an empty, independent cache.
+
+Separately, submissions reject existing declarations in the same module and
+namespace before updating the index. Module replacement is rejected. Starlet
+overloads, distinct namespaces and trait owners, nonconflicting impls and
+lexical shadowing remain permitted. This is a language rule independent of
+cache lifetime.
+
+Compilation is not transactional. For example, `let x = unknown;` can index
+`x` before resolution fails, so a later `let x = 42;` may be rejected as a
+duplicate. This is a known defect, not intended language behavior. The ignored
+`corrected_declaration_after_failed_submission` test records the desired
+behavior. A complete rollback or reset remains a separate task.
+
+Keys, closed-expression checks, candidate matching and constraint validation
+are unchanged. Hits still validate the outer application. No inference-time
+selection information is retained.
+
+The performance tool compares off, items and engine modes using real boots.
+The following historical measurements precede the submission-entry cleanup.
+Use `python3 scripts/resolution_performance.py --samples 2 --stats` for
+separate timing and counter passes. The parser workload imports
+`::core::fmt::*` before calling `parse_test`. Process RSS and high-water RSS
+are sampled outside timed sections. Results and adoption decision follow below.
+
+#### E6e.5 verification and performance
+
+All 22 library and 334 integration tests passed (0 failures). The fixture
+suite took 111.92 s wall time including build. The feature-free real-boot
+public API test passed (138.20 s wall time). Both cargo checks and the diff
+checks passed. Tests cover cross-submission hits, invalidation including
+nested modules and failures, independent fixtures, and cache-mode agreement.
+The earlier run exposed eight tests expecting redefinition; they now check
+rejection while retaining forward-reference, import and type checks.
+
+Release timings below use two independent real boots per mode, alternating
+order. Values are medians of process medians in ms. For repeats, each process
+uses five samples except parse_test, which uses one repeat. Raw per-process
+ranges and result/type checks are available in target/resolution-performance/.
+Engine/items below 1 indicates a faster Engine cache.
+
+| Workload | Phase | Off | Items | Engine | Engine/items |
+|---|---|---:|---:|---:|---:|
+| boot | first | 32326.41 | 27958.94 | 27922.21 | 0.999 |
+| expression | first | 173.28 | 189.66 | 181.42 | 0.957 |
+| expression | repeat | 172.62 | 180.36 | 181.20 | 1.005 |
+| definitions | first | 173.22 | 173.84 | 177.77 | 1.023 |
+| repl8 | first | 1094.10 | 1140.81 | 1128.41 | 0.989 |
+| repl8 | repeat | 1124.81 | 1151.09 | 1135.11 | 0.986 |
+| trait_member | first | 180.08 | 179.17 | 177.50 | 0.991 |
+| trait_member | repeat | 176.25 | 181.55 | 156.88 | 0.864 |
+| starlet | first | 162.61 | 166.53 | 157.26 | 0.944 |
+| starlet | repeat | 157.00 | 159.79 | 153.59 | 0.961 |
+| trait_record | first | 174.50 | 181.39 | 170.23 | 0.938 |
+| trait_record | repeat | 172.94 | 178.04 | 151.96 | 0.854 |
+| parser | first | 154.66 | 160.22 | 152.83 | 0.954 |
+| parser | repeat | 154.99 | 158.14 | 154.11 | 0.975 |
+| parse_test | first | 35185.13 | 20616.31 | 20432.51 | 0.991 |
+| parse_test | repeat | 37206.72 | 21517.97 | 6429.57 | 0.299 |
+
+The parse_test workload first imports `use ::core::fmt::*;` and evaluates
+`::core::parser::parse_test ::core::parser::text_parser::digit
+(::core::stream::text "7")`. It returns ScalarString in every mode.
+The first invocation is similar for items and engine; the repeat falls
+from 21.52 s to 6.43 s (0.299x). The short eight-submission workload changes
+from 1.151 s to 1.135 s on repeats. Two process samples provide limited
+precision for small differences.
+
+Separate statistics passes cover boot and all workloads. Searches count
+ground keys only. Open keys are reported separately. Peak is per kind.
+
+| Mode | Kind | Searches | Hits | Misses | Hit rate | Open key | Peak |
+|---|---|---:|---:|---:|---:|---:|---:|
+| off | starlet | 0 | 0 | 0 | 0.0% | 0 | 0 |
+| off | method | 0 | 0 | 0 | 0.0% | 0 | 0 |
+| off | record | 0 | 0 | 0 | 0.0% | 0 | 0 |
+| items | starlet | 143 | 57 | 86 | 39.9% | 8 | 29 |
+| items | method | 226 | 135 | 91 | 59.7% | 0 | 20 |
+| items | record | 106 | 25 | 81 | 23.6% | 10 | 26 |
+| engine | starlet | 109 | 60 | 49 | 55.0% | 8 | 29 |
+| engine | method | 203 | 143 | 60 | 70.4% | 0 | 20 |
+| engine | record | 79 | 25 | 54 | 31.6% | 10 | 26 |
+
+The separate Engine pass retained 2 entries after boot, 46 after parse_test,
+and 54 after the first five distinct-type inputs. The second pass over the
+same inputs stayed at 54. Final process RSS was 101260–101276 KiB for Engine,
+93892–93908 KiB for items, and 94180–94192 KiB for off. RSS includes
+the entire process and allocator retention. Engine high-water RSS was
+101584–101696 KiB. This bounded workload does not establish a long-session
+memory bound.
+
+The repeat-heavy parser workload supports adopting the Engine lifetime.
+Short submissions show little benefit and the cache retains more memory.
+Candidate matching and constraint validation still run on hits. No eviction,
+selective invalidation or changes to solver semantics were introduced.
+E6f remains pending review.
+
+
+### E6e.5 submission-entry cleanup — verification
+
+Source and parser-equivalent AST inputs now share preflight, discovery, indexing,
+compilation state, evaluation and failure handling. Child modules consume the
+already discovered and indexed items. Internal phase methods no longer manage
+the cache or expose a separate public inference/solve/application pipeline.
+The retained public entry points are `run`, `run_mod`, `run_items` and
+`infer_expr_scheme`, alongside the documented low-level environments.
+
+Release comparison used the pre-cleanup E6e.5 executable and the cleaned-up
+executable, four real processes each in alternating order. Each value below is
+the median of process medians in milliseconds. Ranges are the minimum and
+maximum process medians. Both executables returned matching values and types.
+The tool was built with `cargo build --release --features performance-tools
+--bin resolution_performance` and run with `--cache=engine`. Raw logs are
+`/tmp/phox-e65-{before,after}-{1,2,3,4}.log`.
+
+| Workload | Before | After | After/before |
+| --- | ---: | ---: | ---: |
+| Cold boot | 32510.77 [31860.55–32864.30] | 32904.65 [30915.42–35121.46] | 1.012 |
+| Expression repeat | 207.06 | 205.10 | 0.991 |
+| REPL 8 repeat | 1291.04 | 1265.09 | 0.980 |
+| Method repeat | 174.65 | 172.88 | 0.990 |
+| Starlet repeat | 173.29 | 165.39 | 0.954 |
+| Record repeat | 172.64 | 169.70 | 0.983 |
+| Parser repeat | 173.59 | 179.68 | 1.035 |
+| parse_test first | 26956.34 [26102.63–27509.76] | 26469.61 [24102.24–27811.90] | 0.982 |
+| parse_test repeat | 7969.23 [7389.43–7988.92] | 8746.31 [7340.61–9507.47] | 1.098 |
+
+Final verification used `CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --features
+test-fixtures --lib --test regression-suite --no-fail-fast -- --test-threads=8`.
+The library passed 23 tests and the suite passed 337, with one ignored known
+issue and no failures. Wall time was 115.37 s including build. The feature-free
+`default_public_api_compiles_modules` test passed with a real boot in 152.53 s
+including build. `cargo check`, `cargo check --all-targets --all-features` and
+the diff check passed.
+
+The repeat parse_test sample is slower at the median, with overlapping
+process ranges. This comparison does not isolate a cause; no optimization was
+added. Cold boot and short submissions show no clear material change. Carry this difference
+forward to E6f for final performance review.
+
+Declaration conflicts within a submission are checked by
+`validate_module_declarations()` during discovery, before index or cache
+mutation. Discovery also checks parsed file-backed children and nested modules.
+The existing-submission check runs at the same entry boundary. Regression tests
+cover duplicate values, type constructors, data constructors, traits and modules,
+legal overloads, distinct owners and lexical shadowing. They verify retained
+values and a real cache hit after rejected submissions, including a file-backed
+nested conflict. The single-use generic submission callback was removed.
 
 ### E6d — AST preflight follow-up
 

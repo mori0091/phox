@@ -57,6 +57,7 @@ impl BootFixture {
             starlet_candidates: self.starlet_candidates.clone(),
             inference_overloads: None,
             pending_type_kinds: HashMap::new(),
+            specialization_cache: Some(SpecializationCache::new()),
         }
     }
 }

@@ -167,7 +167,7 @@ fn module_alias_reexports_keep_the_full_binding_route() {
             .iter()
             .all(|id| imports.binding(id).is_some()));
     }
-    engine.run("mod facade { let other = 0; }; 0").unwrap();
+    assert!(engine.run("mod facade { let other = 0; }; 0").is_err());
     let imports = engine.import_index();
     assert_eq!(imports.module_alias_target(&root, "p"), Some(&provider));
     assert_eq!(imports.module_alias_target(&root, "q"), Some(&provider));
@@ -701,18 +701,15 @@ fn imports_and_provider_ids_survive_multiple_runs() {
         .run(
             r#"
         mod other { let value = 1; };
-        mod facade { use ::__main__::other::value as answer; };
-        use facade::answer as newly_imported;
+        mod new_facade { use ::__main__::other::value as answer; };
+        use new_facade::answer as newly_imported;
         let current = previous + imported + newly_imported;
         current
     "#,
         )
         .unwrap();
     assert_eq!(binding(&engine), id);
-    assert!(engine
-        .declaration_index()
-        .ids_named(&facade, "old_only")
-        .is_empty());
+    assert_eq!(engine.declaration_index().ids_named(&facade, "old_only"), vec![old_only.clone()]);
     assert!(engine.declaration_index().get(&old_only).is_some());
     assert_eq!(engine.import_index().providers(&id), &[provider.clone()]);
     assert_eq!(

@@ -82,14 +82,10 @@ fn imported_types_are_read_from_the_final_provider() {
         Err(ProviderTypeError::UnknownDeclaration(missing))
     );
 
-    // A replaced module's old ID must not read the new symbol's scheme.
-    engine
-        .run("mod e2_origin { let e2_number = true; }; 0")
-        .unwrap();
-    assert_eq!(
-        engine.provider_type_info(&old_number),
-        Err(ProviderTypeError::InactiveDeclaration(old_number))
-    );
+    // A module cannot be replaced in a later submission.
+    let error = engine.run("mod e2_origin { let e2_number = true; }; 0").unwrap_err();
+    assert!(error.to_string().contains("duplicate module"), "{error}");
+    assert!(engine.provider_type_info(&old_number).is_ok());
 }
 
 mod test_support {
