@@ -406,8 +406,6 @@ impl PhoxEngine {
         items: &mut Vec<Item>,
     ) -> Result<Type, Error> {
         let path = module.borrow().path();
-        #[cfg(any(test, feature = "indexed-regression"))]
-        self.compiled_modules.push(path.clone());
         // Track all value declarations in this submission, including destructuring.
         let mut pending = std::collections::HashSet::new();
         let mut bindings = Vec::new();
@@ -506,7 +504,7 @@ impl PhoxEngine {
 mod tests {
     #[test]
     fn probe_e4d3_requires_chain() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = crate::api::test_engine();
         engine.run(r#"
             trait ProbeNeed a { probe_need : a -> Bool; };
             impl ProbeNeed (Option a) {
@@ -535,7 +533,7 @@ mod tests {
 
     #[test]
     fn starlet_registry_covers_boot_and_later_submissions() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = crate::api::test_engine();
         engine.run(r"*let choice_e4c = \x. (x) : Int; *let choice_e4c = \x. (x) : Bool; 0").unwrap();
         let root = Path::absolute(vec!["__main__"]);
         let first = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, "choice_e4c");
@@ -564,7 +562,7 @@ mod tests {
 
     #[test]
     fn indexed_templates_keep_independent_types_across_submissions() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = crate::api::test_engine();
         engine.run(r#"
             trait BaseE4d2 a { base_member_e4d2 : a -> a; };
             impl BaseE4d2 a { base_member_e4d2 = \x. x; };
@@ -582,7 +580,7 @@ mod tests {
 
     #[test]
     fn indexed_solver_tracks_restricted_candidates_across_modules() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = crate::api::test_engine();
         engine.run(r#"
             trait E4cInt a { e4c_member : a -> Int; };
             trait E4cBool a { e4c_member : a -> Int; };
@@ -629,7 +627,7 @@ mod tests {
 
     #[test]
     fn indexed_solver_reports_ambiguity_mismatch_and_generalization() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = crate::api::test_engine();
         engine.run(r"*let e4c_amb = \x. x; *let e4c_amb = \x. (x) : Int; *let e4c_only_int = \x. (x) : Int; 0").unwrap();
         let (ambiguous, state) = inspect_indexed(&mut engine, "e4c_amb 1");
         assert!(ambiguous.is_err());
@@ -648,7 +646,7 @@ mod tests {
 
     #[test]
     fn ordinary_let_and_let_rec_propagate_overload_residuals() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = crate::api::test_engine();
         engine.run(r#"
             *let pick_e4d2 = \x. (x) : Int;
             *let pick_e4d2 = \x. (x) : Bool;
@@ -678,7 +676,7 @@ mod tests {
 
     #[test]
     fn indexed_failure_restores_compilation_state() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = crate::api::test_engine();
         engine.run(r"*let e4c_only = \x. (x) : Int; 0").unwrap();
         assert!(engine.run("type E4cTemporary = E4cTemporary; e4c_only true").is_err());
         assert!(engine.inference_overloads.is_none());
@@ -751,7 +749,7 @@ mod tests {
 
     #[test]
     fn starlet_templates_follow_declaration_occurrences_across_submissions() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = crate::api::test_engine();
         assert_starlet_registry(&engine);
         let module = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
         let path = module.borrow().path();

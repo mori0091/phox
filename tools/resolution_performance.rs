@@ -1,4 +1,4 @@
-//! Real-boot comparison. Run via scripts/resolution_performance.py.
+//! Real-boot performance measurement. Run via scripts/resolution_performance.py.
 use phox::api::PhoxEngine;
 use std::time::Instant;
 
@@ -21,7 +21,7 @@ fn measure(engine: &mut PhoxEngine, label: &str, source: &str, repeats: usize) {
 
 fn main() {
     let start = Instant::now();
-    let mut engine = PhoxEngine::new_real_for_performance();
+    let mut engine = PhoxEngine::new();
     println!("MEASURE\tboot\tfirst\t{}", start.elapsed().as_micros());
 
     measure(&mut engine, "expression", "1 + 2", 5);

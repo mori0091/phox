@@ -1,10 +1,10 @@
-use phox::api::{DeclarationNamespace as Ns, PhoxEngine};
+use phox::api::{DeclarationNamespace as Ns};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, lookup_path, ReferenceLookup};
 
 #[test]
 fn local_declarations_shadow_implicit_prelude_names() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let (value, _) = engine.run(r#"
         mod facade_e5b {
             let id = 2;
@@ -17,7 +17,7 @@ fn local_declarations_shadow_implicit_prelude_names() {
 
 #[test]
 fn explicit_import_precedes_implicit_prelude_names() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let (value, _) = engine.run(r#"
         mod provider_e5b { let id = 9; };
         use provider_e5b::id;
@@ -28,7 +28,7 @@ fn explicit_import_precedes_implicit_prelude_names() {
 
 #[test]
 fn looks_up_namespaces_imports_and_qualified_paths() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     // Index construction precedes compilation, which may reject the
     // deliberately conflicting import in `bad`.
     let _ = engine.run(
@@ -141,4 +141,9 @@ fn looks_up_namespaces_imports_and_qualified_paths() {
     assert_eq!(first_member.symbol, Symbol::Method("shared".into()));
     assert_ne!(first_member.owner, second_member.owner);
     assert_ne!(first_member.symbol, Symbol::Local("shared".into()));
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

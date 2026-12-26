@@ -7,7 +7,7 @@ Steps A–D and E1–E4 are complete. E5a is complete and E5b has passed
 indexed regression verification. E5c is complete and approved.
 E5d and E6a–E6b are complete and approved.
 E6c and E6d are complete and approved.
-E6e–E6f have not started. Indexed compilation is the sole compilation path.
+E6e is complete and approved. E6e.5 is the specialization-cache design and implementation step before E6f. Indexed compilation is the sole compilation path.
 Historical notes below describe the state at each earlier step.
 
 The original Stage 5 type-environment integration is covered by E1–E4:
@@ -15,6 +15,45 @@ provider kinds/schemes and candidate constraints. E5a revises the earlier
 selection-retention and indexed cache design. Original Stage 6 activation/removal is assigned to
 E5/E6. No original goal is dropped. See the
 [roadmap](module-resolution-refactoring-plan.md) for substeps and exit gates.
+
+### E6e — permanent regression and performance tools (approved)
+
+The `test-fixtures` feature exposes explicit fixture construction; it does not
+change `PhoxEngine::new()` or normal boot. The regression suite uses detached
+restorations of one real boot. The feature-free public API test still boots
+normally. The fixture retains independent mutable module and inference state.
+
+Run the full fixture suite and the real-boot smoke test from the repository root.
+
+```sh
+CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --features test-fixtures --lib --test regression-suite --no-fail-fast -- --test-threads=8
+CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --lib default_public_api_compiles_modules
+cargo check
+cargo check --all-targets --all-features
+python3 scripts/resolution_performance.py --samples 3
+```
+
+The performance tool is a Cargo binary in `tools/`, gated by the
+`performance-tools` feature. Normal builds and installs exclude it. Each sample starts a
+fresh process and performs a real boot. It measures the current compiler
+alone. Historical E5c comparisons below describe the former tool and are
+retained as results of that work.
+
+Verification for E6e: 15 library tests and 333 integration tests passed,
+zero failures (82.51 s and 86.66 s test time respectively). The fixture
+is initialized once per test binary and restores independent engines.
+The feature-free real boot/public API test passed (234.71 s). These runs
+overlapped with release performance smoke testing, so their times are not
+a controlled before/after speed comparison. The suite still avoids a real
+boot for each individual test.
+
+The release performance tool completed two independent real boots and all
+workloads, checking result/type consistency. Both cargo checks and the
+diff check passed. E5c data remains historical. The former comparison target
+and performance feature were removed; examples/ remains for Phox samples.
+E6e.5 will evaluate a compile-scoped specialization cache. E6f remains
+responsible for final performance evaluation, document consistency and
+completion review. Keep BootFixture as a permanent test facility.
 
 ### E6d — AST preflight follow-up
 
@@ -312,7 +351,10 @@ and HigherE5 evaluation in both paths. The HigherE5 test also checks the
 specialized member expression against two distinct expected types.
 `cargo check` and `git diff HEAD --check` passed.
 
-### E5b — indexed regression verification
+### E5b — indexed regression verification (historical)
+
+The commands and feature names in this historical section describe the former setup.
+Use the E6e commands above for current regression testing.
 
 The `indexed-regression` feature is opt-in. It boots core, prelude, std and
 the user root through indexed compilation and asserts the recorded paths.

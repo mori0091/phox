@@ -1,9 +1,8 @@
-use phox::api::PhoxEngine;
 use phox::error::Error;
 
 #[test]
 fn checks_declarations_before_discovery_and_compilation() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
 
     for (source, diagnostic) in [
         ("let x = 1; let x = true;", "duplicate Declaration(Value)"),
@@ -48,4 +47,9 @@ fn checks_declarations_before_discovery_and_compilation() {
     engine
         .run("trait First a { shared : a -> a; }; trait Second a { shared : a -> a; };")
         .unwrap();
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

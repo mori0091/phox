@@ -1,4 +1,4 @@
-use phox::api::{parse_items, PhoxEngine};
+use phox::api::{parse_items};
 use phox::error::Error;
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeResolver};
@@ -66,7 +66,7 @@ fn new_resolver_checks_trait_parameters_before_resolving() {
 
 #[test]
 fn rejects_unused_trait_parameters_but_accepts_phantom_adt() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run("type PhantomE3 a = PhantomE3; trait SplitE3 a b { first_e3 : a -> a; second_e3 : b -> b; }; 0")
         .unwrap();
@@ -76,4 +76,9 @@ fn rejects_unused_trait_parameters_but_accepts_phantom_adt() {
         Err(Error::UnusedTraitParameters { trait_name, parameters })
             if trait_name == "BadE3" && parameters == ["a", "b"]
     ));
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

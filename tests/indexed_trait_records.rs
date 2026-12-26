@@ -1,8 +1,6 @@
-use phox::api::PhoxEngine;
-
 #[test]
 fn indexed_records_specialize_one_impl_across_templates() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let definitions = r#"
         trait RecordE4d a { rp : a -> Int; rq : a -> Int; };
         impl RecordE4d Int { rp = \x. 1; rq = \x. 2; };
@@ -48,4 +46,9 @@ fn indexed_records_specialize_one_impl_across_templates() {
         let error = engine.run(source).unwrap_err();
         assert!(matches!(error, phox::error::Error::MissingImpl(_)), "{source}: {error:?}");
     }
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn indexed_declarations_without_registered_types_are_reported() {
-        let mut engine = PhoxEngine::new();
+        let mut engine = crate::api::test_engine();
         let module = engine.roots.get("__main__").unwrap();
         let path = module.borrow().path();
         let context = engine.get_infer_ctx(&module);

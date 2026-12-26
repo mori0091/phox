@@ -2,6 +2,7 @@
 name = "phox"
 version = "0.1.0"
 edition = "2021"
+default-run = "phox"
 
 [dependencies]
 indexmap = "2.13.0"
@@ -15,17 +16,18 @@ lalrpop = "0.22"
 [features]
 default = []
 debug-log = []
-# Run the existing test suites through indexed boot and compilation.
-indexed-regression = []
-# Real boot and compilation measurements, without regression fixtures.
-performance-probe = []
+# Enable explicit boot-fixture construction for the regression suite.
+test-fixtures = []
+# Enable the development performance tool target.
+performance-tools = []
 
-[[example]]
+[[bin]]
 name = "resolution_performance"
-path = "examples/resolution_performance.rs"
-required-features = ["performance-probe"]
+path = "tools/resolution_performance.rs"
+required-features = ["performance-tools"]
+test = false
 
 [[test]]
-name = "indexed-regression-suite"
-path = "tests-support/indexed_suite.rs"
-required-features = ["indexed-regression"]
+name = "regression-suite"
+path = "tests-support/regression_suite.rs"
+required-features = ["test-fixtures"]

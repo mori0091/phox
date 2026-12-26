@@ -27,8 +27,8 @@ mod overload_candidates;
 mod provider_types;
 mod compilation;
 pub(crate) mod module_compilation;
-#[cfg(feature = "indexed-regression")]
-mod indexed_regression;
+#[cfg(feature = "test-fixtures")]
+mod boot_fixture;
 pub use discovery::{
     validate_module_declarations, Declaration, DeclarationConflict, DeclarationConflictKind,
     DeclarationId, DeclarationIndex, DeclarationNamespace, DeclarationOrigin, DeclarationSite,
@@ -61,21 +61,28 @@ pub struct PhoxEngine {
     starlet_candidates: StarletCandidates,
     inference_overloads: Option<compilation::InferenceOverloads>,
     pending_type_kinds: HashMap<DeclarationId, Kind>,
-    #[cfg(any(test, feature = "indexed-regression"))]
-    compiled_modules: Vec<Path>,
 }
 
 impl PhoxEngine {
+    /// Construct an engine by booting the standard library.
     pub fn new() -> Self {
-        #[cfg(feature = "indexed-regression")]
-        return indexed_regression::engine();
-        #[cfg(not(feature = "indexed-regression"))]
         Self::boot_real()
     }
 
-    #[cfg(feature = "performance-probe")]
-    pub fn new_real_for_performance() -> Self {
-        Self::boot_real()
+    /// Restore an independent engine from the shared regression-test boot fixture.
+    #[cfg(feature = "test-fixtures")]
+    pub fn with_boot_fixture() -> Self {
+        boot_fixture::engine()
+    }
+
+    /// Infer a parser-equivalent expression using this engine's environment.
+    pub fn infer_expr_scheme(&mut self, ast: &Expr) -> Result<TypeScheme, Error> {
+        let module = self.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let item = Item::expr(ast.clone());
+        let (_, scheme) = self.with_compilation_state(|engine|
+            engine.run_items(&module, &mut vec![item])
+        )?;
+        Ok(scheme)
     }
 
     fn boot_real() -> Self {
@@ -86,13 +93,6 @@ impl PhoxEngine {
                 eprintln!("error occurred during starting up Phox...");
                 eprintln!("{}", e);
                 std::process::exit(1);
-            }
-        }
-        #[cfg(feature = "indexed-regression")]
-        {
-            for root in ["core", "prelude", "std", DEFAULT_USER_ROOT_MODULE_NAME] {
-                assert!(phox.compiled_modules.contains(&Path::absolute(vec![root])),
-                    "root {root} was not compiled");
             }
         }
         phox
@@ -114,8 +114,6 @@ impl PhoxEngine {
             starlet_candidates: StarletCandidates::default(),
             inference_overloads: None,
             pending_type_kinds: HashMap::new(),
-            #[cfg(any(test, feature = "indexed-regression"))]
-            compiled_modules: Vec::new(),
         }
     }
 
@@ -439,12 +437,7 @@ pub fn parse_type(src: &str) -> Result<RawType, Error> {
 /// Infer the type scheme of an expression with parser-equivalent AST invariants.
 /// The input is expected to be untyped and suitable for name resolution.
 pub fn infer_expr_scheme(ast: &mut Expr) -> Result<TypeScheme, Error> {
-    let mut phox = PhoxEngine::new();
-    let module = phox.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
-    let item = Item::expr(ast.clone());
-    let run = |engine: &mut PhoxEngine| engine.run_items(&module, &mut vec![item]);
-    let (_val, sch) = phox.with_compilation_state(run)?;
-    Ok(sch)
+    PhoxEngine::new().infer_expr_scheme(ast)
 }
 
 /// Infer the type of an expression under the same input contract as
@@ -467,14 +460,23 @@ pub fn check_expr_type(src: &str) -> Result<Type, Error> {
 }
 
 #[cfg(test)]
+fn test_engine() -> PhoxEngine {
+    #[cfg(feature = "test-fixtures")]
+    return PhoxEngine::with_boot_fixture();
+    #[cfg(not(feature = "test-fixtures"))]
+    PhoxEngine::new()
+}
+
+#[cfg(test)]
 mod compilation_boot_tests {
     use super::*;
 
+    #[cfg(not(feature = "test-fixtures"))]
     #[test]
     fn default_public_api_compiles_modules() {
         let mut engine = PhoxEngine::new();
         for root in ["core", "prelude", "std", DEFAULT_USER_ROOT_MODULE_NAME] {
-            assert!(engine.compiled_modules.contains(&Path::absolute(vec![root])));
+            assert!(engine.roots.get(root).is_some());
         }
         let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
         let (value, ty) = engine.run_mod(&root, "mod child_e6c { let x = 41; }; child_e6c::x").unwrap();
@@ -487,11 +489,11 @@ mod compilation_boot_tests {
         assert_eq!(check_expr_type("1 + 2").unwrap().to_string(), "Int");
     }
 
-    #[cfg(feature = "indexed-regression")]
+    #[cfg(feature = "test-fixtures")]
     #[test]
     fn regression_fixture_isolates_submissions() {
-        let mut first = PhoxEngine::new();
-        let mut second = PhoxEngine::new();
+        let mut first = test_engine();
+        let mut second = test_engine();
         first.run("*let fixture_id = \\x. x; let fixture_value = fixture_id 7; 0").unwrap();
         assert_eq!(first.run("fixture_id true").unwrap().0.to_string(), "true");
         assert!(second.run("fixture_value").is_err());

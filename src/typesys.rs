@@ -81,7 +81,7 @@ pub use infer_ctx::{
     TraitMemberEnv,
     InferCtx,
 };
-#[cfg(feature = "indexed-regression")]
+#[cfg(feature = "test-fixtures")]
 pub(crate) use infer_ctx::InferSnapshot;
 
 // ----

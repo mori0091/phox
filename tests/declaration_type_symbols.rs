@@ -1,4 +1,4 @@
-use phox::api::{parse_expr, parse_type, DeclarationNamespace as Ns, PhoxEngine};
+use phox::api::{parse_expr, parse_type, DeclarationNamespace as Ns};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{resolve_expression, TypeParameters, TypeResolver};
 use phox::syntax::ast::{ExprBody, RawTraitHead, RawType};
@@ -6,7 +6,7 @@ use phox::typesys::{Kind, Type, TypeContext};
 
 #[test]
 fn ordinary_declarations_use_existing_type_environment_symbols() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run("type Boxed a = WrapBox a; let boxed = WrapBox 1; trait EchoBox a { echo : a -> a; };")
         .unwrap();
@@ -147,4 +147,9 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
     assert_eq!(type_symbol, constructor_symbol);
     assert!(context.get_kind(&type_symbol).is_some());
     assert!(context.get_type_scheme(&constructor_symbol).is_some());
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

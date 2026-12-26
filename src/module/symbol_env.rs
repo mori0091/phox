@@ -17,12 +17,12 @@ impl SymbolEnv {
         self.map.borrow_mut().shift_remove(key);
     }
 
-    #[cfg(feature = "indexed-regression")]
+    #[cfg(feature = "test-fixtures")]
     pub(crate) fn snapshot(&self) -> (Binding, bool) {
         (self.clone_map(), self.local)
     }
 
-    #[cfg(feature = "indexed-regression")]
+    #[cfg(feature = "test-fixtures")]
     pub(crate) fn restore((map, local): &(Binding, bool)) -> Self {
         Self { map: Rc::new(RefCell::new(map.clone())), local: *local }
     }

@@ -1,4 +1,4 @@
-//! Detached boot fixtures used only by the indexed regression feature.
+//! Detached boot fixtures used by explicit regression-test construction.
 //! Each fixture is produced by a real boot. Restoring it creates independent
 //! mutable module trees and inference contexts for every test engine.
 use super::*;
@@ -17,7 +17,6 @@ struct BootFixture {
     declaration_index: DeclarationIndex,
     import_index: ImportIndex,
     starlet_candidates: StarletCandidates,
-    compiled_modules: Vec<Path>,
 }
 
 impl BootFixture {
@@ -38,7 +37,6 @@ impl BootFixture {
             declaration_index: engine.declaration_index.clone(),
             import_index: engine.import_index.clone(),
             starlet_candidates: engine.starlet_candidates.clone(),
-            compiled_modules: engine.compiled_modules.clone(),
         }
     }
 
@@ -59,12 +57,11 @@ impl BootFixture {
             starlet_candidates: self.starlet_candidates.clone(),
             inference_overloads: None,
             pending_type_kinds: HashMap::new(),
-            compiled_modules: self.compiled_modules.clone(),
         }
     }
 }
 
 pub(super) fn engine() -> PhoxEngine {
-    static INDEXED: OnceLock<BootFixture> = OnceLock::new();
-    INDEXED.get_or_init(|| BootFixture::capture(&PhoxEngine::boot_real())).restore()
+    static FIXTURE: OnceLock<BootFixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| BootFixture::capture(&PhoxEngine::boot_real())).restore()
 }

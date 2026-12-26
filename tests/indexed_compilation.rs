@@ -1,8 +1,6 @@
-use phox::api::PhoxEngine;
-
 #[test]
 fn indexed_ordinary_values_reach_inference_and_vm() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             r#"
@@ -146,7 +144,7 @@ fn indexed_ordinary_values_reach_inference_and_vm() {
 
 #[test]
 fn indexed_declarations_modules_and_type_annotations() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let (value, scheme) = engine.run(r#"
         mod model_e4b {
             type BoxE4b a = WrapE4b a;
@@ -194,7 +192,7 @@ fn indexed_declarations_modules_and_type_annotations() {
 
 #[test]
 fn indexed_global_destructuring_matches_and_registers_each_binding() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let (value, scheme) = engine.run(r#"
         type WrapPairE4b a = PairE4b a;
         let (PairE4b (x_e4b, y_e4b), z_e4b) = (PairE4b (11, 12), 13);
@@ -217,7 +215,7 @@ fn indexed_global_destructuring_matches_and_registers_each_binding() {
 
 #[test]
 fn indexed_declarations_preserve_source_order() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let (value, _) = engine.run(r#"
         mod a_e4b { type T = A; let x = A; };
         mod b_e4b { use ::__main__::a_e4b::*; let y = x; };
@@ -235,7 +233,7 @@ fn forward_type_kinds_and_top_level_destructuring() {
     use phox::module::{ModuleExt, Path, Symbol};
     use phox::typesys::{Kind, Type, TypeExpr};
 
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let (value, _) = engine.run(r#"
         type PairE4b a = WrapE4b a;
         let (WrapE4b left_e4b, right_e4b) = (WrapE4b 17, 25);
@@ -296,4 +294,9 @@ fn forward_type_kinds_and_top_level_destructuring() {
     let unary = Kind::Fun(Box::new(Kind::Type), Box::new(Kind::Type));
     assert_eq!(engine.get_infer_ctx(&early).get_kind(&later), Some(unary.clone()));
     assert_eq!(engine.get_infer_ctx(&deep).get_kind(&later_deep), Some(unary));
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

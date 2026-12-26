@@ -1,4 +1,4 @@
-use phox::api::{parse_items, PhoxEngine};
+use phox::api::{parse_items};
 use phox::error::Error;
 use phox::module::Path;
 use phox::reference_resolution::{ResolutionError, TypeResolver};
@@ -23,7 +23,7 @@ fn trait_syntax_requires_at_least_one_member() {
 
 #[test]
 fn signatures_and_head_overlap_follow_the_same_rules() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine.run(r#"
         trait CheckE3 a { check_e3 : a -> a; other_e3 : a -> a; };
         trait ForwardE3 a { forward_e3 : a -> a; };
@@ -95,4 +95,9 @@ fn signatures_and_head_overlap_follow_the_same_rules() {
     assert!(matches!(engine.run(r#"impl PairCheckE3 (PairE3 b b) { pair_e3 = \x. x; }; 0"#),
         Err(Error::OverlappingImpl { .. })));
 
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

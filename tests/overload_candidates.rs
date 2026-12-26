@@ -1,5 +1,5 @@
 use phox::api::{
-    parse_expr, DeclarationNamespace as Ns, OverloadCandidate, OverloadCandidateError, PhoxEngine,
+    parse_expr, DeclarationNamespace as Ns, OverloadCandidate, OverloadCandidateError,
     StarletCandidates,
 };
 use phox::module::{Path, Symbol};
@@ -9,7 +9,7 @@ use phox::typesys::{Constraint, Scheme, SchemeTemplate, Type};
 
 #[test]
 fn candidates_preserve_owner_occurrence_and_typed_starlet_body() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             r#"
@@ -121,4 +121,9 @@ fn candidates_preserve_owner_occurrence_and_typed_starlet_body() {
     let (pending, selected) = phox::typesys::solve_with_residual_and_selections(&mut engine, vec![constraint]).unwrap();
     assert!(pending.is_empty());
     assert_eq!(selected[0].declaration, choices[0]);
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

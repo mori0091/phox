@@ -1,5 +1,5 @@
 use phox::api::{
-    DeclarationId, DeclarationNamespace as Ns, PhoxEngine, ProviderTypeError, ProviderTypeInfo,
+    DeclarationId, DeclarationNamespace as Ns, ProviderTypeError, ProviderTypeInfo,
 };
 use phox::module::Path;
 use phox::reference_resolution::{lookup_path, ReferenceLookup};
@@ -7,7 +7,7 @@ use phox::typesys::Kind;
 
 #[test]
 fn imported_types_are_read_from_the_final_provider() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             r#"
@@ -90,4 +90,9 @@ fn imported_types_are_read_from_the_final_provider() {
         engine.provider_type_info(&old_number),
         Err(ProviderTypeError::InactiveDeclaration(old_number))
     );
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

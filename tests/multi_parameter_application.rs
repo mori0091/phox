@@ -1,9 +1,8 @@
-use phox::api::PhoxEngine;
 use phox::error::Error;
 
 #[test]
 fn member_local_type_variables_are_specialized_independently() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let definitions = r#"
         trait HigherE5 a { higher_e5 : a -> b -> b; };
         impl HigherE5 Int { higher_e5 = \x. \y. y; };
@@ -20,7 +19,7 @@ fn member_local_type_variables_are_specialized_independently() {
 
 #[test]
 fn split_trait_members_and_hidden_head_parameters() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine.run(r#"
         trait SplitApplyE3 a b {
             split_foo_e3 : a -> Int;
@@ -69,7 +68,7 @@ fn specialized_member_expression_has_the_expected_type() {
     use phox::module::Path;
     use phox::typesys::{Repr, Type};
 
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine.run(r#"
         trait HigherE5 a { higher_e5 : a -> b -> b; };
         impl HigherE5 Int { higher_e5 = \x. \y. y; };
@@ -86,4 +85,9 @@ fn specialized_member_expression_has_the_expected_type() {
     let second = engine.apply_overload_candidates(&candidates, &int_ty).unwrap().expression;
     assert_eq!(first.ty.as_ref().unwrap().repr(&mut engine.ctx), bool_ty);
     assert_eq!(second.ty.as_ref().unwrap().repr(&mut engine.ctx), int_ty);
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

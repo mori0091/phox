@@ -1,5 +1,5 @@
 use phox::api::{
-    parse_expr, DeclarationIndex, DeclarationNamespace as Ns, ImportIndex, PhoxEngine,
+    parse_expr, DeclarationIndex, DeclarationNamespace as Ns, ImportIndex,
 };
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, resolve_expression, ReferenceLookup, ResolutionError};
@@ -213,7 +213,7 @@ fn rejects_repeated_bindings_per_pattern_but_allows_shadowing() {
 
 #[test]
 fn globals_constructors_methods_and_shadowing() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let _ = engine.run(
         r#"
         type Boxed a = Boxed a;
@@ -352,7 +352,7 @@ fn parsed_annotations_and_explicit_locals() {
 
 #[test]
 fn public_expression_api_resolves_raw_names_types_and_patterns() {
-    use phox::api::{infer_expr_scheme, parse_items};
+    use phox::api::parse_items;
     use phox::syntax::ast::{RawTraitHead, RawType, TypeAnnotation};
 
     let mut annotation = Expr::int(1);
@@ -374,7 +374,7 @@ fn public_expression_api_resolves_raw_names_types_and_patterns() {
             "UnsupportedBlockDeclaration"),
     ];
     for (mut expr, expected) in cases {
-        let error = infer_expr_scheme(&mut expr).unwrap_err().to_string();
+        let error = test_support::infer_expr_scheme(&mut expr).unwrap_err().to_string();
         assert!(error.contains(expected), "{expected}: {error}");
     }
 }
@@ -386,8 +386,13 @@ fn declaration_bodies_reject_unknown_references() {
         r"trait ScopeE6d a { member_e6d : a -> a; };
           impl ScopeE6d Int { member_e6d = \x. missing_e6d; }; 0",
     ] {
-        let mut engine = PhoxEngine::new();
+        let mut engine = test_support::engine();
         let error = engine.run(source).unwrap_err().to_string();
         assert!(error.contains("missing_e6d"), "{error}");
     }
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

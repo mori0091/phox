@@ -1,7 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
 
-use phox::api::PhoxEngine;
 use phox::module::{Module, ModuleExt, Path, RootModules};
 
 struct FixtureFile {
@@ -39,7 +38,7 @@ fn discovers_file_module_and_nested_inline_module_before_running() {
     )
     .unwrap();
 
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let source = format!("mod {module_name}; ::__main__::{module_name}::nested::answer");
     let (value, _) = engine.run(&source).unwrap();
 
@@ -48,7 +47,7 @@ fn discovers_file_module_and_nested_inline_module_before_running() {
 
 #[test]
 fn discovers_inline_modules_and_preserves_existing_evaluation() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let (value, _) = engine
         .run("mod provider { let answer = 40 + 2; }; ::__main__::provider::answer")
         .unwrap();
@@ -84,4 +83,9 @@ fn root_modules_lists_every_current_module_tree_path() {
         ]
     );
     assert_eq!(core.submods().len(), 2);
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

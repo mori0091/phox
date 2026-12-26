@@ -1,4 +1,4 @@
-use phox::api::{parse_expr, OverloadCandidate, PhoxEngine, StarletCandidates};
+use phox::api::{parse_expr, OverloadCandidate, StarletCandidates};
 use phox::api::DeclarationNamespace as Ns;
 use phox::module::{Path, Symbol};
 use phox::syntax::ast::TypedStarlet;
@@ -10,7 +10,7 @@ use phox::error::Error;
 
 #[test]
 fn resolved_candidates_follow_solver_and_keep_identity() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine.run(r#"
         trait SolverFirstE3 a { solver_member_e3 : a -> a; };
         trait SolverSecondE3 a { solver_member_e3 : a -> Bool; };
@@ -200,4 +200,9 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
         Err(Error::UntrackedOverloadSelection(OverloadSiteId(12)))));
     assert!(matches!(Solver::solve(tracked, &mut engine),
         Err(Error::UntrackedOverloadSelection(OverloadSiteId(12)))));
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

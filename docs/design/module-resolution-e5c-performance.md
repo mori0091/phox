@@ -2,6 +2,11 @@
 
 ## Method
 
+This section records the historical E5c comparison. The former comparison
+flags and example target no longer exist. For current single-path measurements
+run `python3 scripts/resolution_performance.py --samples 3`. The release binary
+is built with `cargo build --release --features performance-tools --bin resolution_performance`.
+
 From the repository root, run
 
 ```sh
@@ -13,7 +18,7 @@ The script builds one release executable with `performance-probe`, without
 legacy/indexed order. The constructor calls the real boot path, including
 core, prelude, std and the user root. No BootFixture is used. OS file caches
 are not flushed. The input programs and setup are in
-[`examples/resolution_performance.rs`](../../examples/resolution_performance.rs).
+[`tools/resolution_performance.rs`](../../tools/resolution_performance.rs).
 Boot is timed separately. Submission times include compilation, lowering,
 evaluation and conversion of the result to text. The eight-submission REPL
 batch includes one import and seven declarations. Later batches use fresh

@@ -23,7 +23,7 @@ pub enum OverloadCandidateError {
 /// Typed Starlet occurrences must be associated while their source identity
 /// is known. StarletEnv does not distinguish declarations by occurrence.
 #[derive(Default)]
-#[cfg_attr(feature = "indexed-regression", derive(Clone))]
+#[cfg_attr(feature = "test-fixtures", derive(Clone))]
 pub struct StarletCandidates {
     templates: HashMap<DeclarationId, SchemeTemplate<TypedStarlet>>,
 }

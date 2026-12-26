@@ -1,9 +1,9 @@
-use phox::api::{DeclarationNamespace as Ns, PhoxEngine};
+use phox::api::{DeclarationNamespace as Ns};
 use phox::module::Path;
 
 #[test]
 fn disjoint_submissions_keep_declarations_and_import_bindings() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             "mod e1_provider { let e1_value = 4; }; \
@@ -50,4 +50,9 @@ fn disjoint_submissions_keep_declarations_and_import_bindings() {
         .unwrap();
     let new_binding = imports.binding_id(&root, occurrence).unwrap();
     assert_eq!(imports.providers(&new_binding), providers);
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

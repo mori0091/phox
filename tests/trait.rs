@@ -13,7 +13,7 @@ fn test_trait_eq_int() {
         };
         eq 1 1
     "#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "true");
     assert_eq!(format!("{}", sch.pretty()), "Bool");
 }
@@ -32,7 +32,7 @@ fn test_trait_record_access() {
         let d = @{Eq2 Int};
         d.eq 1 2
     "#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "false");
     assert_eq!(format!("{}", sch.pretty()), "Bool");
 }
@@ -51,7 +51,7 @@ fn test_trait_record_infix() {
         let d = @{Eq2 Int};
         1 `d.eq` 1
     "#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "true");
     assert_eq!(format!("{}", sch.pretty()), "Bool");
 }
@@ -71,7 +71,7 @@ fn test_trait_record_first_class() {
         let f = \@{eq, neq}.\x.\y. eq x y;  // same as the above
         f @{Eq2 Int} 3 4
     "#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "false");
     assert_eq!(format!("{}", sch.pretty()), "Bool");
 }
@@ -93,7 +93,7 @@ fn test_trait_polymorphism() {
         };
         eq 1 2
     "#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "false");
     assert_eq!(format!("{}", sch.pretty()), "Bool");
 }
@@ -107,11 +107,8 @@ fn test_unimplemented_trait_error() {
         trait Eq2 a { eq : a -> a -> Bool; };
         eq true false
     "#;
-    let err = eval(src).unwrap_err();
-    #[cfg(feature = "indexed-regression")]
+    let err = test_support::eval(src).unwrap_err();
     assert!(matches!(err, phox::error::Error::NoMatchingOverload(_)), "{err:?}");
-    #[cfg(not(feature = "indexed-regression"))]
-    assert!(format!("{}", err).contains("unbound variable"), "{err}");
 }
 
 #[test]
@@ -121,7 +118,7 @@ fn test_unbound_trait_record_error() {
         trait Eq2 a { eq : a -> a -> Bool; };
         @{Eq2 Bool}
     "#;
-    let err = eval(src).unwrap_err();
+    let err = test_support::eval(src).unwrap_err();
     assert!(format!("{}", err).contains("no implementation for `Eq2 Bool`"));
 }
 
@@ -140,7 +137,7 @@ fn test_field_access_on_var_error() {
         let f = \dict.\x.\y. dict.eq x y;
         f @{Eq2 Int} 1 2
     "#;
-    let err = eval(src).unwrap_err();
+    let err = test_support::eval(src).unwrap_err();
     assert!(format!("{}", err).contains("expected a record"));
 }
 
@@ -153,7 +150,7 @@ fn test_trait_member_conflict_ok() {
         impl Foo Int { f = \x. x; };
         impl Bar Int { f = \x. x; };
     "#;
-    eval(src).unwrap();
+    test_support::eval(src).unwrap();
 }
 
 #[test]
@@ -166,7 +163,7 @@ fn test_trait_member_conflict_error() {
         impl Bar Int { f = \x. x; };
         f 100
     "#;
-    let err = eval(src).unwrap_err();
+    let err = test_support::eval(src).unwrap_err();
     assert!(format!("{}", err).contains("ambiguous variable `f`"));
     assert!(format!("{}", err).contains("candidates:"));
     assert!(format!("{}", err).contains("Int -> Int requires Bar Int."));
@@ -186,7 +183,7 @@ fn test_trait_member_non_conflict_1() {
         impl Bar Int { f = \x. x; };
         f 100
     "#;
-    let err = eval(src).unwrap_err();
+    let err = test_support::eval(src).unwrap_err();
     assert!(format!("{}", err).contains("ambiguous variable `f`"));
     assert!(format!("{}", err).contains("candidates:"));
     assert!(format!("{}", err).contains("Int -> Int requires Bar Int."));
@@ -206,7 +203,7 @@ fn test_trait_member_non_conflict_2() {
         impl Bar Int { f = \x. x; };
         @{Bar Int}.f 100
     "#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "100");
     assert_eq!(format!("{}", sch.pretty()), "Int");
 }
@@ -221,7 +218,7 @@ fn test_trait_member_non_conflict_3() {
         impl Bar Int { f = \x. x; };
         @{Foo Int}.f 100
     "#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "true");
     assert_eq!(format!("{}", sch.pretty()), "Bool");
 }
@@ -236,7 +233,7 @@ fn test_trait_member_non_conflict_4() {
         impl Bar Int { f = \x. x; };
         f true
     "#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "1");
     assert_eq!(format!("{}", sch.pretty()), "Int");
 }
@@ -251,7 +248,7 @@ fn test_trait_member_non_conflict_5() {
         impl Bar Int { f = \x. x; };
         f 100
     "#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "100");
     assert_eq!(format!("{}", sch.pretty()), "Int");
 }
@@ -264,7 +261,7 @@ fn test_ambiguous_trait_type() {
         impl Foo Int { f = \x. x; };
         f
     "#;
-    let err = eval(src).unwrap_err();
+    let err = test_support::eval(src).unwrap_err();
     assert!(format!("{}", err).contains("ambiguous variable `f`"));
     assert!(format!("{}", err).contains("candidates:"));
     assert!(format!("{}", err).contains("Bool -> Bool requires Foo Bool."));
@@ -277,7 +274,7 @@ fn test_ambiguous_trait_type() {
 #[test]
 fn test_functor_list() {
     let src =r#"@{Functor List}.fmap (\x. x + 1) (Cons 10 <| Cons 20 <| Nil)"#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "Cons 11 (Cons 21 Nil)");
     assert_eq!(format!("{}", sch.pretty()), "List Int");
 }
@@ -285,7 +282,7 @@ fn test_functor_list() {
 #[test]
 fn test_applicative_list() {
     let src =r#"afmap (Cons ((+) 1) <| Cons ((*) 2) <| Nil) (Cons 10 <| Cons 20 <| Nil)"#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "Cons 11 (Cons 21 (Cons 20 (Cons 40 Nil)))");
     assert_eq!(format!("{}", sch.pretty()), "List Int");
 }
@@ -293,7 +290,12 @@ fn test_applicative_list() {
 #[test]
 fn test_monad_list() {
     let src =r#"(Cons 10 <| Cons 20 <| Nil) ?> (\x. (Cons (x + 1) <| Cons (x * 2) <| Nil))"#;
-    let (val, sch) = eval(src).unwrap();
+    let (val, sch) = test_support::eval(src).unwrap();
     assert_eq!(format!("{}", val), "Cons 11 (Cons 20 (Cons 21 (Cons 40 Nil)))");
     assert_eq!(format!("{}", sch.pretty()), "List Int");
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

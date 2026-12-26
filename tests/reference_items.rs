@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use phox::api::{
-    parse_items, DeclarationIndex, DeclarationNamespace as Ns, ImportIndex, PhoxEngine,
+    parse_items, DeclarationIndex, DeclarationNamespace as Ns, ImportIndex,
 };
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{
@@ -57,7 +57,7 @@ fn resolves_inline_and_discovered_modules_using_the_same_indexes() {
         use child as c;
         c::value
     "#;
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine.run(source).unwrap();
     let items = parse_items(source).unwrap();
     let root = Path::absolute(vec!["__main__"]);
@@ -102,7 +102,7 @@ fn resolves_inline_and_discovered_modules_using_the_same_indexes() {
 
 #[test]
 fn resolves_repl_submissions_with_redefinitions_and_frozen_reexports() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let root = Path::absolute(vec!["__main__"]);
     let first = r#"
         mod provider { let value = 41; };
@@ -207,4 +207,9 @@ fn resolves_repl_submissions_with_redefinitions_and_frozen_reexports() {
         };
         assert!(matches!(&value.body, ExprBody::Var(Symbol::Unique(path)) if path == expected));
     }
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

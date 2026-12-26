@@ -5,7 +5,7 @@
 Stage 0–3 and Stage 4 / Steps A–E4 are complete. E4e-4 is committed
 as `96c7f01`. E5a–E5d are complete, including regression, performance and
 default-activation verification. E6a–E6c are complete and approved. The indexed
-compiler is the sole path. E6d is complete and approved; E6e–E6f have not
+compiler is the sole path. E6d and E6e are complete and approved. E6e.5 is planned; E6f has not
 started.
 
 The original Stage 5 (imported type information) is covered by E1–E4:
@@ -64,9 +64,12 @@ E6c — Complete. Removed the legacy compilation path, implementation
 application, SpecializedCache and resolver. Retained traversal, matching and
 specialization.
 E6d — Complete. Simplified compilation naming and state,
-removed the duplicate candidate-query API and resolved-AST preflight walk. E6e — Adapt the permanent BootFixture, tests,
-features and performance tools. E6f — Run final regression and documentation
-checks. Review and commit each stage separately.
+removed the duplicate candidate-query API and resolved-AST preflight walk.
+E6e — Complete. Explicit test fixtures preserve real default
+boot, and the performance tool lives in tools/ as an opt-in Cargo binary.
+E6e.5 — Reintroduce a compile-scoped specialization cache for Starlet,
+trait member and trait record application. Review the design before implementation.
+E6f — Run final performance and regression checks and reconcile documentation. Review and commit each stage separately.
 
 ### Completion and boundaries
 

@@ -1,7 +1,7 @@
 use phox::api::PhoxEngine;
 
 fn shared_members() -> PhoxEngine {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine.run(r#"
         mod left_apply_e4d {
             trait LeftApplyE4d a { shared_apply_e4d : a -> Int; };
@@ -41,7 +41,7 @@ fn single_wildcard_import_selects_its_owner() {
 
 #[test]
 fn indexed_application_respects_resolved_candidates() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine.run(r#"
         *let pick_apply_e4d = \x. { let ignored = (x) : Int; 11 };
         *let pick_apply_e4d = \x. { let ignored = (x) : Bool; 22 };
@@ -103,4 +103,9 @@ fn indexed_application_respects_resolved_candidates() {
             .scheme_ref().get_member_scheme(&member).unwrap().target
     }).collect();
     assert_eq!(schemes[0], schemes[1]);
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

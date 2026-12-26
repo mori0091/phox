@@ -1,8 +1,6 @@
-use phox::api::PhoxEngine;
-
 #[test]
 fn imports_aliases_grouped_names_and_wildcards_across_modules() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let (value, _) = engine
         .run(
             r#"
@@ -28,7 +26,7 @@ fn imports_aliases_grouped_names_and_wildcards_across_modules() {
 
 #[test]
 fn qualified_absolute_and_module_alias_references_resolve() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let (value, _) = engine
         .run(
             r#"
@@ -44,7 +42,7 @@ fn qualified_absolute_and_module_alias_references_resolve() {
 
 #[test]
 fn starlet_uses_regular_names_and_selects_overloads_by_type() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let (value, _) = engine
         .run(
             r#"
@@ -56,4 +54,9 @@ fn starlet_uses_regular_names_and_selects_overloads_by_type() {
         .unwrap();
 
     assert_eq!(format!("{value}"), "43");
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

@@ -1,11 +1,11 @@
 use phox::api::{
-    parse_items, DeclarationIndex, DeclarationNamespace, DeclarationOrigin, PhoxEngine,
+    parse_items, DeclarationIndex, DeclarationNamespace, DeclarationOrigin,
 };
 use phox::module::{Path, Symbol};
 
 #[test]
 fn indexes_source_and_bootstrap_declarations_by_namespace_and_origin() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             r#"
@@ -179,7 +179,7 @@ fn indexes_destructuring_bindings_and_preserves_duplicate_occurrences() {
 
 #[test]
 fn run_mod_keeps_previous_declarations_and_updates_redefined_bindings() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine.run("let previous = 1; previous").unwrap();
     engine.run("let current = 2; current").unwrap();
 
@@ -204,4 +204,9 @@ fn run_mod_keeps_previous_declarations_and_updates_redefined_bindings() {
     assert_eq!(active.len(), 1);
     assert_ne!(active[0], previous_id);
     assert!(declarations.get(&previous_id).is_some());
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

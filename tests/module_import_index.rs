@@ -6,7 +6,7 @@ use phox::reference_resolution::{lookup_path, ReferenceLookup};
 
 #[test]
 fn records_symbol_module_grouped_wildcard_and_reexport_bindings() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             r#"
@@ -87,7 +87,7 @@ fn records_symbol_module_grouped_wildcard_and_reexport_bindings() {
 
 #[test]
 fn module_aliases_expand_for_qualified_names_but_declaration_aliases_do_not() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             r#"
@@ -126,7 +126,7 @@ fn module_aliases_expand_for_qualified_names_but_declaration_aliases_do_not() {
 
 #[test]
 fn module_alias_reexports_keep_the_full_binding_route() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             r#"
@@ -175,7 +175,7 @@ fn module_alias_reexports_keep_the_full_binding_route() {
 
 #[test]
 fn duplicate_module_aliases_are_retained_without_a_prefix_choice() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let result = engine.run(
         r#"
         mod first { let value = 1; };
@@ -229,7 +229,7 @@ fn duplicate_module_aliases_are_retained_without_a_prefix_choice() {
 
 #[test]
 fn module_and_declaration_aliases_have_separate_namespaces() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let result = engine.run(
         r#"
         mod provider { let value = 1; };
@@ -267,7 +267,7 @@ fn module_and_declaration_aliases_have_separate_namespaces() {
 
 #[test]
 fn equal_provider_aliases_are_retained_as_bindings_but_share_one_provider_identity() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             r#"
@@ -309,7 +309,7 @@ fn equal_provider_aliases_are_retained_as_bindings_but_share_one_provider_identi
 
 #[test]
 fn wildcard_import_conflict_is_recorded() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let result = engine.run(
         r#"
         mod first { let shared = 1; };
@@ -371,7 +371,7 @@ fn wildcard_import_conflict_is_recorded() {
 
 #[test]
 fn import_index_preserves_provider_namespace_owner_and_occurrences() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let result = engine.run(
         r#"
         trait First a { shared : a -> a; };
@@ -413,7 +413,7 @@ fn import_index_preserves_provider_namespace_owner_and_occurrences() {
 
 #[test]
 fn an_alias_is_not_used_to_resolve_a_later_use_path() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let mut items = parse_items(
         r#"
         mod provider { let value = 1; };
@@ -430,7 +430,7 @@ fn an_alias_is_not_used_to_resolve_a_later_use_path() {
 
 #[test]
 fn unresolved_and_cyclic_reexports_are_distinguished_in_the_index() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let result = engine.run(
         r#"
         mod left { use ::__main__::right::looped as looped; };
@@ -461,7 +461,7 @@ fn unresolved_and_cyclic_reexports_are_distinguished_in_the_index() {
 #[test]
 fn cyclic_reexports_preserve_reachable_providers_in_either_order() {
     for reverse in [false, true] {
-        let mut engine = PhoxEngine::new();
+        let mut engine = test_support::engine();
         let (left_imports, join_imports) = if reverse {
             (
                 "use ::__main__::right::*; use ::__main__::origin::value as x;",
@@ -540,7 +540,7 @@ fn cyclic_reexports_preserve_reachable_providers_in_either_order() {
 
 #[test]
 fn module_alias_cycles_are_distinct_from_missing_targets() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let _ = engine.run(
         r#"
         mod origin { let value = 42; };
@@ -580,7 +580,7 @@ fn module_alias_cycles_are_distinct_from_missing_targets() {
 
 #[test]
 fn cyclic_wildcards_preserve_conflicting_provider_sets() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let _ = engine.run(
         r#"
         mod left { let shared = 1; use ::__main__::right::*; };
@@ -617,7 +617,7 @@ fn cyclic_wildcards_preserve_conflicting_provider_sets() {
 
 #[test]
 fn cyclic_explicit_imports_keep_wildcard_precedence_consistent() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let _ = engine.run(
         r#"
         mod seed { let x = 1; };
@@ -669,7 +669,7 @@ fn cyclic_explicit_imports_keep_wildcard_precedence_consistent() {
 
 #[test]
 fn imports_and_provider_ids_survive_multiple_runs() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             r#"
@@ -757,7 +757,7 @@ fn imports_and_provider_ids_survive_multiple_runs() {
 
 #[test]
 fn conflicted_exports_do_not_become_resolved_providers() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     let result = engine.run(
         r#"
         mod other { type Node = Node; };
@@ -822,7 +822,7 @@ fn conflicted_exports_do_not_become_resolved_providers() {
 
 #[test]
 fn trait_member_occurrences_keep_their_owners_without_alias_conflicts() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine.run(
         r#"
         mod trait_owner_first_fixture { trait First a { shared : a -> a; }; };
@@ -863,4 +863,9 @@ fn trait_member_occurrences_keep_their_owners_without_alias_conflicts() {
         .conflicts()
         .iter()
         .any(|c| c.module == consumer && c.local_name == "shared"));
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

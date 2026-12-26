@@ -17,9 +17,9 @@ pub struct Module {
     parent: Option<WeakRefModule>,
 }
 
-// Detached boot fixture for the indexed regression suite. Parent links are
+// Detached boot fixture for the regression suite. Parent links are
 // rebuilt when restoring, so submissions never share mutable module trees.
-#[cfg(feature = "indexed-regression")]
+#[cfg(feature = "test-fixtures")]
 #[derive(Clone)]
 pub(crate) struct ModuleSnapshot {
     name: String,
@@ -30,7 +30,7 @@ pub(crate) struct ModuleSnapshot {
     children: Vec<ModuleSnapshot>,
 }
 
-#[cfg(feature = "indexed-regression")]
+#[cfg(feature = "test-fixtures")]
 impl ModuleSnapshot {
     pub(crate) fn capture(module: &RefModule) -> Self {
         let m = module.borrow();

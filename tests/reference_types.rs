@@ -1,4 +1,4 @@
-use phox::api::{parse_expr, parse_items, parse_type, PhoxEngine};
+use phox::api::{parse_expr, parse_items, parse_type};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeParameters, TypeResolver};
 use phox::syntax::ast::{
@@ -18,7 +18,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
         use library as lib;
         0
     "#;
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine.run(source).unwrap();
     let items = parse_items(source).unwrap();
     let module = Path::absolute(vec!["__main__"]);
@@ -283,4 +283,9 @@ fn independent_starlets_and_expression_scopes_allocate_in_the_supplied_context()
     for id in ids {
         assert_eq!(context.find(id), id);
     }
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

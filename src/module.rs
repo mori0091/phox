@@ -2,7 +2,7 @@ use crate::error::Error;
 
 mod module;
 pub use module::{Module, ModuleExt, RefModule};
-#[cfg(feature = "indexed-regression")]
+#[cfg(feature = "test-fixtures")]
 pub(crate) use module::ModuleSnapshot;
 
 mod rootmodules;

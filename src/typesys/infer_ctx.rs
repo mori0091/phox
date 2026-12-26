@@ -69,14 +69,14 @@ pub struct InferCtx {
     in_template_body: bool,
 }
 
-#[cfg(feature = "indexed-regression")]
+#[cfg(feature = "test-fixtures")]
 pub(crate) struct InferSnapshot {
     inner: InnerInferCtx,
     local: bool,
     in_template_body: bool,
 }
 
-#[cfg(feature = "indexed-regression")]
+#[cfg(feature = "test-fixtures")]
 impl InferCtx {
     pub(crate) fn snapshot(&self) -> InferSnapshot {
         InferSnapshot {

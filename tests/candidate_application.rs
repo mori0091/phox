@@ -1,5 +1,5 @@
 use phox::api::{
-    parse_expr, CandidateApplicationError as ApplyError, DeclarationNamespace as Ns, PhoxEngine,
+    parse_expr, CandidateApplicationError as ApplyError, DeclarationNamespace as Ns,
     StarletCandidates,
 };
 use phox::module::{Path, Symbol};
@@ -18,7 +18,7 @@ fn integer_body(expr: &Expr) -> i64 {
 
 #[test]
 fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     engine
         .run(
             r#"
@@ -154,4 +154,9 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
     assert_eq!(applied.id, choices[1]);
     assert_eq!(applied.expression.body, parse_expr(bodies[1]).unwrap().body);
 
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

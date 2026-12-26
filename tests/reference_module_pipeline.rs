@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use phox::api::{
-    parse_items, DeclarationIndex, DeclarationNamespace as Ns, ImportIndex, PhoxEngine,
+    parse_items, DeclarationIndex, DeclarationNamespace as Ns, ImportIndex,
 };
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{
@@ -238,7 +238,7 @@ fn resolves_complete_module_tree_without_raw_references() {
         let chosen = m::choose 1;
         (result, chosen)
     "#;
-    let mut engine = PhoxEngine::new();
+    let mut engine = test_support::engine();
     // Compilation builds the indexes. Only the standalone result is checked.
     engine.run(source).unwrap();
     let root = Path::absolute(vec!["__main__"]);
@@ -401,4 +401,9 @@ fn reports_unknown_references_in_nested_items() {
         resolver.resolve_module_tree(&source, &HashMap::new()),
         Err(ResolutionError::Unknown(Path::relative(vec!["missing"])))
     );
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }
