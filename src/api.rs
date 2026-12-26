@@ -25,7 +25,7 @@ mod discovery;
 mod candidate_application;
 mod overload_candidates;
 mod provider_types;
-mod indexed_compilation;
+mod compilation;
 pub(crate) mod module_compilation;
 #[cfg(feature = "indexed-regression")]
 mod indexed_regression;
@@ -58,11 +58,11 @@ pub struct PhoxEngine {
     pub(crate) discovered_module_items: HashMap<Path, Vec<Item>>,
     declaration_index: DeclarationIndex,
     import_index: ImportIndex,
-    indexed_starlet_candidates: StarletCandidates,
-    indexed_overloads: Option<indexed_compilation::IndexedOverloads>,
-    indexed_type_kinds: HashMap<DeclarationId, Kind>,
+    starlet_candidates: StarletCandidates,
+    inference_overloads: Option<compilation::InferenceOverloads>,
+    pending_type_kinds: HashMap<DeclarationId, Kind>,
     #[cfg(any(test, feature = "indexed-regression"))]
-    indexed_compilations: Vec<Path>,
+    compiled_modules: Vec<Path>,
 }
 
 impl PhoxEngine {
@@ -91,8 +91,8 @@ impl PhoxEngine {
         #[cfg(feature = "indexed-regression")]
         {
             for root in ["core", "prelude", "std", DEFAULT_USER_ROOT_MODULE_NAME] {
-                assert!(phox.indexed_compilations.contains(&Path::absolute(vec![root])),
-                    "root {root} did not use indexed compilation");
+                assert!(phox.compiled_modules.contains(&Path::absolute(vec![root])),
+                    "root {root} was not compiled");
             }
         }
         phox
@@ -111,11 +111,11 @@ impl PhoxEngine {
             discovered_module_items: HashMap::new(),
             declaration_index: DeclarationIndex::default(),
             import_index: ImportIndex::default(),
-            indexed_starlet_candidates: StarletCandidates::default(),
-            indexed_overloads: None,
-            indexed_type_kinds: HashMap::new(),
+            starlet_candidates: StarletCandidates::default(),
+            inference_overloads: None,
+            pending_type_kinds: HashMap::new(),
             #[cfg(any(test, feature = "indexed-regression"))]
-            indexed_compilations: Vec::new(),
+            compiled_modules: Vec::new(),
         }
     }
 
@@ -201,7 +201,8 @@ impl PhoxEngine {
 }
 
 impl PhoxEngine {
-    /// Infer type scheme of an item.
+    /// Infer an item whose names, annotations and patterns have been resolved.
+    /// The caller must supply the invariants of the inference phase.
     pub fn infer_item(&mut self, module: &RefModule, item: &mut Item) -> Result<Type, Error> {
         let icx = &mut self.get_infer_ctx(module);
         let (ty, cs) = infer_item(self, module, icx, item)?;
@@ -219,7 +220,7 @@ impl PhoxEngine {
     pub fn infer_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<Type, Error> {
         validate_module_declarations(&module.borrow().path(), items)
             .map_err(|conflict| Error::Message(conflict.to_string()))?;
-        self.infer_indexed_items(module, items)
+        self.infer_module_items(module, items)
     }
 
     pub fn solve_items(&mut self, _module: &RefModule, items: &mut Vec<Item>) -> Result<(), Error> {
@@ -267,7 +268,7 @@ impl PhoxEngine {
         self.freeze_overload_items(items)?;
 
         #[cfg(test)]
-        if self.indexed_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
+        if self.inference_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
             let icx = &mut self.get_infer_ctx(module);
             return Ok(generalize(&mut self.ctx, icx, &ty));
         }
@@ -323,7 +324,7 @@ impl PhoxEngine {
     pub fn run_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<(vm::Term, TypeScheme), Error> {
         let sch = self.compile_items(module, items)?;
         #[cfg(test)]
-        if self.indexed_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
+        if self.inference_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
             return Ok((vm::Term::Val(vm::Value::Unit), sch));
         }
         let code = self.lower_items(items)?;
@@ -334,8 +335,8 @@ impl PhoxEngine {
 
     /// Parse, resolve, infer type scheme, and evaluate a program source code.
     pub fn run_mod(&mut self, module: &RefModule, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
-        if self.indexed_overloads.is_none() {
-            return self.with_indexed_resolution(|engine| engine.run_mod_inner(module, src));
+        if self.inference_overloads.is_none() {
+            return self.with_compilation_state(|engine| engine.run_mod_inner(module, src));
         }
         self.run_mod_inner(module, src)
     }
@@ -377,7 +378,7 @@ impl PhoxEngine {
                         let ids = self.declaration_index.ids_in_namespace(
                             path, DeclarationNamespace::TypeConstructor, &raw.name);
                         if let [id] = ids.as_slice() {
-                            self.indexed_type_kinds.insert(
+                            self.pending_type_kinds.insert(
                                 id.clone(), Kind::for_type_parameters(raw.params.len()));
                         }
                     }
@@ -401,41 +402,12 @@ impl PhoxEngine {
         &self.import_index
     }
 
-    /// Return indexed candidates for a global reference in `module`.
-    /// Local bindings remain the responsibility of lexical scope resolution.
-    /// Keeping every candidate lets the resolver retain existing ambiguity
-    /// behavior instead of imposing a selection rule during indexing.
-    pub fn indexed_reference_candidates(&self, module: &Path, path: &Path) -> Vec<&Declaration> {
-        if let Path::Relative(parts) = path {
-            if let [PathComponent::Name(name)] = parts.as_slice() {
-                let imported =
-                    self.import_index
-                        .imported_declarations(module, name, &self.declaration_index);
-                if !imported.is_empty() {
-                    return imported;
-                }
-                return self
-                    .declaration_index
-                    .ids_named(module, name)
-                    .iter()
-                    .filter_map(|id| self.declaration_index.get(id))
-                    .collect();
-            }
-        }
-
-        let canonical = self
-            .import_index
-            .expand_module_alias_prefix(module, path)
-            .unwrap_or_else(|| module.concat_path(path));
-        self.declaration_index.at_path(&canonical)
-    }
-
-    fn with_indexed_resolution<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
-        let previous_overloads = self.indexed_overloads.replace(Default::default());
-        let previous_kinds = std::mem::take(&mut self.indexed_type_kinds);
+    fn with_compilation_state<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        let previous_overloads = self.inference_overloads.replace(Default::default());
+        let previous_kinds = std::mem::take(&mut self.pending_type_kinds);
         let result = compile(self);
-        self.indexed_type_kinds = previous_kinds;
-        self.indexed_overloads = previous_overloads;
+        self.pending_type_kinds = previous_kinds;
+        self.inference_overloads = previous_overloads;
         result
     }
 
@@ -464,17 +436,19 @@ pub fn parse_type(src: &str) -> Result<RawType, Error> {
 }
 
 // -------------------------------------------------------------
-/// Infer type scheme of Expr AST. (for test)
+/// Infer the type scheme of an expression with parser-equivalent AST invariants.
+/// The input is expected to be untyped and suitable for name resolution.
 pub fn infer_expr_scheme(ast: &mut Expr) -> Result<TypeScheme, Error> {
     let mut phox = PhoxEngine::new();
     let module = phox.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let item = Item::expr(ast.clone());
     let run = |engine: &mut PhoxEngine| engine.run_items(&module, &mut vec![item]);
-    let (_val, sch) = phox.with_indexed_resolution(run)?;
+    let (_val, sch) = phox.with_compilation_state(run)?;
     Ok(sch)
 }
 
-/// Infer type of Expr AST. (for test)
+/// Infer the type of an expression under the same input contract as
+/// `infer_expr_scheme`.
 pub fn infer_expr_type(ast: &mut Expr) -> Result<Type, Error> {
     let sch = infer_expr_scheme(ast)?;
     Ok(sch.target)
@@ -493,21 +467,21 @@ pub fn check_expr_type(src: &str) -> Result<Type, Error> {
 }
 
 #[cfg(test)]
-mod indexed_boot_tests {
+mod compilation_boot_tests {
     use super::*;
 
     #[test]
-    fn default_public_api_uses_indexed_compilation() {
+    fn default_public_api_compiles_modules() {
         let mut engine = PhoxEngine::new();
         for root in ["core", "prelude", "std", DEFAULT_USER_ROOT_MODULE_NAME] {
-            assert!(engine.indexed_compilations.contains(&Path::absolute(vec![root])));
+            assert!(engine.compiled_modules.contains(&Path::absolute(vec![root])));
         }
         let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
         let (value, ty) = engine.run_mod(&root, "mod child_e6c { let x = 41; }; child_e6c::x").unwrap();
         assert_eq!(value.to_string(), "41");
         assert_eq!(ty.to_string(), "Int");
         assert!(engine.run("unknown_e6c").is_err());
-        assert!(engine.indexed_overloads.is_none());
+        assert!(engine.inference_overloads.is_none());
         assert_eq!(engine.run("child_e6c::x + 1").unwrap().0.to_string(), "42");
         assert_eq!(eval("1 + 2").unwrap().0.to_string(), "3");
         assert_eq!(check_expr_type("1 + 2").unwrap().to_string(), "Int");

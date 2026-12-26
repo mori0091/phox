@@ -50,6 +50,8 @@ fn filter_template_residual<T: FreeVars>(
 }
 
 // ===== Inference (Algorithm J core) =====
+/// Infer an item after name resolution. The caller supplies resolved
+/// declarations, references, patterns and annotations for this phase.
 pub fn infer_item(
     phox: &mut PhoxEngine,
     module: &RefModule,
@@ -317,6 +319,8 @@ pub fn infer_stmt(
     }
 }
 
+/// Infer a name-resolved expression. The caller supplies valid resolved
+/// symbols, patterns and type annotations, and consistent inference metadata.
 pub fn infer_expr(
     phox: &mut PhoxEngine,
     module: &RefModule,
@@ -330,7 +334,7 @@ pub fn infer_expr(
         ExprBody::Var(Symbol::WithCandidates { symbol, declarations }) => {
             let site = phox.allocate_overload_site()?;
             let ty = Type::Var(phox.ctx.ty.fresh_var_id());
-            let constraint = phox.indexed_overload_constraint(site, symbol, &ty, declarations)?;
+            let constraint = phox.overload_constraint(site, symbol, &ty, declarations)?;
             expr.overload = Some(OverloadState::Pending(site));
             (ty, vec![constraint])
         }

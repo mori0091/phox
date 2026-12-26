@@ -349,3 +349,45 @@ fn parsed_annotations_and_explicit_locals() {
         Err(ResolutionError::Unknown(_))
     ));
 }
+
+#[test]
+fn public_expression_api_resolves_raw_names_types_and_patterns() {
+    use phox::api::{infer_expr_scheme, parse_items};
+    use phox::syntax::ast::{RawTraitHead, RawType, TypeAnnotation};
+
+    let mut annotation = Expr::int(1);
+    annotation.ty_annotated = Some(TypeAnnotation::Raw(RawType::ConName(
+        Symbol::unresolved("MissingTypeE6d"),
+    )));
+    let cases = [
+        (Expr::unresolved_var("missing_e6d"), "missing_e6d"),
+        (annotation, "MissingTypeE6d"),
+        (Expr::raw_trait_record(RawTraitHead {
+            name: Symbol::unresolved("MissingTraitE6d"),
+            params: vec![],
+        }), "MissingTraitE6d"),
+        (Expr::con(Symbol::unresolved("MissingConE6d"), vec![]), "MissingConE6d"),
+        (Expr::match_(Expr::int(1), vec![(
+            Pat::unresolved_con("MissingConE6d", vec![]), Expr::int(2),
+        )]), "MissingConE6d"),
+        (Expr::expr(ExprBody::Block(parse_items("type BadE6d = BadE6d;").unwrap())),
+            "UnsupportedBlockDeclaration"),
+    ];
+    for (mut expr, expected) in cases {
+        let error = infer_expr_scheme(&mut expr).unwrap_err().to_string();
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+}
+
+#[test]
+fn declaration_bodies_reject_unknown_references() {
+    for source in [
+        "*let bad_e6d = missing_e6d; 0",
+        r"trait ScopeE6d a { member_e6d : a -> a; };
+          impl ScopeE6d Int { member_e6d = \x. missing_e6d; }; 0",
+    ] {
+        let mut engine = PhoxEngine::new();
+        let error = engine.run(source).unwrap_err().to_string();
+        assert!(error.contains("missing_e6d"), "{error}");
+    }
+}

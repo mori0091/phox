@@ -6,9 +6,9 @@ E4a–E4e are complete through `96c7f01` (E4e-4). Stage 0–3 and Stage 4
 Steps A–D and E1–E4 are complete. E5a is complete and E5b has passed
 indexed regression verification. E5c is complete and approved.
 E5d and E6a–E6b are complete and approved.
-E6c is implemented, pending review. E6d–E6f have not started. Indexed
-compilation is now the sole compilation path. Historical notes below describe
-the state at each earlier step.
+E6c and E6d are complete and approved.
+E6e–E6f have not started. Indexed compilation is the sole compilation path.
+Historical notes below describe the state at each earlier step.
 
 The original Stage 5 type-environment integration is covered by E1–E4:
 provider kinds/schemes and candidate constraints. E5a revises the earlier
@@ -16,7 +16,54 @@ selection-retention and indexed cache design. Original Stage 6 activation/remova
 E5/E6. No original goal is dropped. See the
 [roadmap](module-resolution-refactoring-plan.md) for substeps and exit gates.
 
-### E6c — legacy compiler removed (pending review)
+### E6d — AST preflight follow-up
+
+The source path uses the provider-aware resolver for ordinary expressions,
+Starlet bodies and impl bodies. Lexical resolution checks raw references and
+constructor namespaces and rejects block declarations. Type resolution
+converts raw annotations and trait records. Regression tests cover these
+rejections through the public expression API and declaration bodies.
+
+The public AST boundary does not establish all of these invariants for
+hand-built ASTs. A local symbol in `ExprBody::Con` or `Pat::Con` is accepted
+by the lexical resolver and can be inferred as a constructor. A raw type
+constructor supplied as an arbitrary `Symbol::Unique` bypasses lookup in
+`TypeResolver::name_in`; already-named annotations and trait records are
+trusted. Inference also trusts a populated `Expr::ty`. For example, a lambda
+binding x with `Expr::con(Symbol::local("x"), vec![])` as its body returns a
+function type. A raw annotation naming a nonexistent unique type on a
+lambda body can also produce a type scheme.
+
+The approved contract assumes parser-equivalent input for public AST entry
+points such as `infer_expr_scheme`. Low-level inference APIs assume resolved
+input with consistent metadata. Each compiler phase trusts the invariants
+of the preceding phase. API comments document these boundaries. Validation
+of arbitrary externally constructed ASTs is a separate possible future task.
+No preflight traversal was restored and product behavior is unchanged.
+The temporary probes were removed. Both targeted regression tests passed;
+`cargo check` and `git diff --check` passed.
+
+### E6d — compilation cleanup (approved)
+
+The compiler bridge is now `api::compilation`. Compilation state, inference
+overloads, pending type kinds and the Starlet registry are named for their
+current responsibilities. Removed the duplicate public index-candidate query;
+import tests now use ReferenceResolution's lookup. Removed the resolved-AST
+preflight traversal because the resolver already validates those constructs.
+The traversal used to freeze inferred overload heads remains.
+
+The compilation-scoped overload state and isolated trial inference still
+preserve site identity and inferred method heads. Pending kinds support forward
+references, and the occurrence-keyed Starlet registry distinguishes overloads.
+The fixture feature, test instrumentation and performance probe remain for E6e.
+No cache or language semantics changes were introduced.
+
+Verification: 16 library and 331 integration tests passed with BootFixture
+(82.73 s and 72.37 s test time). The feature-free real boot and public API
+test passed (153.46 s). `cargo check`, all-target/all-feature check and diff
+checks passed. Removed names have no remaining source references.
+
+### E6c — legacy compiler removed (approved)
 
 Removed the legacy compiler, `src/resolve.rs` and `src/resolve/`, name-based
 overload inference and implementation application, the legacy specialization

@@ -130,14 +130,14 @@ pub fn apply_trait_impls_expr(
             }
         }
         ExprBody::Var(Symbol::WithCandidates { .. }) => {
-            return apply_indexed_or_marked_expr(phox, module, expr);
+            return apply_overloaded_expr(phox, module, expr);
         }
         ExprBody::Var(_) => {}
         ExprBody::RawTraitRecord(_) => {
             unreachable!()
         }
         ExprBody::TraitRecord(_) => {
-            return apply_indexed_or_marked_expr(phox, module, expr);
+            return apply_overloaded_expr(phox, module, expr);
         }
         ExprBody::Lit(_) => {}
     }
@@ -147,7 +147,7 @@ pub fn apply_trait_impls_expr(
 }
 
 #[inline(never)]
-fn apply_indexed_or_marked_expr(
+fn apply_overloaded_expr(
     phox: &mut PhoxEngine,
     module: &RefModule,
     expr: &mut Expr,
@@ -161,11 +161,11 @@ fn apply_indexed_or_marked_expr(
                 Some(OverloadState::MethodHead(head)) => Some(head.repr(&mut phox.ctx)),
                 _ => None,
             };
-            let ty = expr.ty.as_ref().expect("typed indexed reference").repr(&mut phox.ctx);
-            let mut body = phox.apply_indexed_reference(declarations, head.as_ref(), &ty)
+            let ty = expr.ty.as_ref().expect("typed resolved reference").repr(&mut phox.ctx);
+            let mut body = phox.apply_resolved_reference(declarations, head.as_ref(), &ty)
                 .map_err(|error| match error {
                     crate::api::CandidateApplicationError::Type(error) => error,
-                    other => Error::Message(format!("indexed reference application: {other:?}")),
+                    other => Error::Message(format!("resolved reference application: {other:?}")),
                 })?;
             apply_trait_impls_expr(phox, module, &mut body)?;
             expr.body = body.body;
@@ -188,5 +188,5 @@ fn apply_indexed_or_marked_expr(
         Some(OverloadState::MethodHead(_)) => panic!("method head on non-reference expression"),
         None => {}
     }
-    unreachable!("indexed dispatch requires an overload");
+    unreachable!("overload application requires an overload");
 }

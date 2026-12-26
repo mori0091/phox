@@ -16,14 +16,14 @@ struct BootFixture {
     discovered_module_items: HashMap<Path, Vec<Item>>,
     declaration_index: DeclarationIndex,
     import_index: ImportIndex,
-    indexed_starlet_candidates: StarletCandidates,
-    indexed_compilations: Vec<Path>,
+    starlet_candidates: StarletCandidates,
+    compiled_modules: Vec<Path>,
 }
 
 impl BootFixture {
     fn capture(engine: &PhoxEngine) -> Self {
-        assert!(engine.indexed_overloads.is_none());
-        assert!(engine.indexed_type_kinds.is_empty());
+        assert!(engine.inference_overloads.is_none());
+        assert!(engine.pending_type_kinds.is_empty());
         Self {
             ctx: engine.ctx.clone(),
             roots: engine.roots.snapshot(),
@@ -37,8 +37,8 @@ impl BootFixture {
             discovered_module_items: engine.discovered_module_items.clone(),
             declaration_index: engine.declaration_index.clone(),
             import_index: engine.import_index.clone(),
-            indexed_starlet_candidates: engine.indexed_starlet_candidates.clone(),
-            indexed_compilations: engine.indexed_compilations.clone(),
+            starlet_candidates: engine.starlet_candidates.clone(),
+            compiled_modules: engine.compiled_modules.clone(),
         }
     }
 
@@ -56,10 +56,10 @@ impl BootFixture {
             discovered_module_items: self.discovered_module_items.clone(),
             declaration_index: self.declaration_index.clone(),
             import_index: self.import_index.clone(),
-            indexed_starlet_candidates: self.indexed_starlet_candidates.clone(),
-            indexed_overloads: None,
-            indexed_type_kinds: HashMap::new(),
-            indexed_compilations: self.indexed_compilations.clone(),
+            starlet_candidates: self.starlet_candidates.clone(),
+            inference_overloads: None,
+            pending_type_kinds: HashMap::new(),
+            compiled_modules: self.compiled_modules.clone(),
         }
     }
 }

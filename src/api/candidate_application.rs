@@ -220,7 +220,7 @@ impl PhoxEngine {
     /// Apply a reference within its resolved declaration set. The method
     /// head is inferred type information, including parameters absent from
     /// the member type. Impl identity is deliberately reconstructed here.
-    pub(crate) fn apply_indexed_reference(
+    pub(crate) fn apply_resolved_reference(
         &mut self,
         ids: &[DeclarationId],
         method_head: Option<&TraitHead>,
@@ -237,7 +237,7 @@ impl PhoxEngine {
         }
         let starlets: Vec<_> = ids.iter().filter(|id| self.declaration_index().get(id)
             .is_some_and(|d| d.namespace == DeclarationNamespace::Starlet)).cloned().collect();
-        let candidates = self.overload_candidates(&starlets, &self.indexed_starlet_candidates)
+        let candidates = self.overload_candidates(&starlets, &self.starlet_candidates)
             .map_err(|_| CandidateApplicationError::NoMatchingCandidate)?;
         self.apply_overload_candidates(&candidates, expected).map(|applied| applied.expression)
     }

@@ -2,6 +2,7 @@ use phox::api::{
     parse_items, DeclarationNamespace, DeclarationOrigin, ImportIssueKind, ImportTarget, PhoxEngine,
 };
 use phox::module::{Path, Symbol};
+use phox::reference_resolution::{lookup_path, ReferenceLookup};
 
 #[test]
 fn records_symbol_module_grouped_wildcard_and_reexport_bindings() {
@@ -40,11 +41,12 @@ fn records_symbol_module_grouped_wildcard_and_reexport_bindings() {
                     && provider.namespace == DeclarationNamespace::Value
                     && provider.origin == DeclarationOrigin::Source)
     ));
-    let candidates =
-        engine.indexed_reference_candidates(&user, &Path::relative(vec!["grouped_value"]));
-    assert_eq!(candidates.len(), 1);
+    let ReferenceLookup::Declaration(id) = lookup_path(
+        engine.declaration_index(), imports, &user, &Path::relative(vec!["grouped_value"]),
+        DeclarationNamespace::Value,
+    ) else { panic!("expected one value declaration"); };
     assert_eq!(
-        candidates[0].symbol,
+        engine.declaration_index().get(&id).unwrap().symbol,
         Symbol::Unique(Path::absolute(vec!["__main__", "provider", "value"]))
     );
     assert!(imports
@@ -107,11 +109,12 @@ fn module_aliases_expand_for_qualified_names_but_declaration_aliases_do_not() {
         imports.expand_module_alias_prefix(&user, &Path::relative(vec!["p", "value"])),
         Some(Path::absolute(vec!["__main__", "provider", "value"]))
     );
-    let candidates =
-        engine.indexed_reference_candidates(&user, &Path::relative(vec!["p", "value"]));
-    assert_eq!(candidates.len(), 1);
+    let ReferenceLookup::Declaration(id) = lookup_path(
+        engine.declaration_index(), imports, &user, &Path::relative(vec!["p", "value"]),
+        DeclarationNamespace::Value,
+    ) else { panic!("expected one value declaration"); };
     assert_eq!(
-        candidates[0].symbol,
+        engine.declaration_index().get(&id).unwrap().symbol,
         Symbol::Unique(Path::absolute(vec!["__main__", "provider", "value"]))
     );
     assert_eq!(imports.module_alias_target(&user, "v"), None);

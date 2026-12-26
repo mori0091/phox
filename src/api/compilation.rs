@@ -1,4 +1,4 @@
-//! Compiler bridge for indexed name resolution.
+//! Compile modules using resolved declarations and their type information.
 use super::*;
 use crate::reference_resolution::TypeResolver;
 use crate::reference_resolution::ResolutionError;
@@ -15,19 +15,19 @@ fn resolution_error(error: ResolutionError) -> Error {
                 Error::TraitArityMismatch { trait_name, expected, actual },
             reason => Error::InvalidImpl { trait_name, reason },
         },
-        other => Error::Message(format!("indexed resolution: {other:?}")),
+        other => Error::Message(format!("name resolution: {other:?}")),
     }
 }
 /// Selections belong to one compilation, including its child modules.
 #[derive(Default)]
-pub(super) struct IndexedOverloads {
+pub(super) struct InferenceOverloads {
     next_site: u64,
     selections: HashMap<OverloadSiteId, OverloadSelection>,
     #[cfg(test)]
     inspection: Option<Vec<(OverloadSiteId, Vec<DeclarationId>)>>,
 }
 
-impl IndexedOverloads {
+impl InferenceOverloads {
     #[cfg(test)]
     pub(super) fn inspect_only(&self) -> bool {
         self.inspection.is_some()
@@ -35,43 +35,7 @@ impl IndexedOverloads {
 }
 
 fn unsupported(detail: &str) -> Error {
-    Error::Message(format!("indexed resolution does not yet support {detail}"))
-}
-
-fn reference(symbol: &Symbol) -> Result<(), Error> {
-    match symbol {
-        Symbol::Unique(_) => Ok(()),
-        Symbol::Local(_) => Ok(()),
-        Symbol::Method(_) | Symbol::WithCandidates { .. } => {
-            Err(unsupported("overload application"))
-        }
-        Symbol::Unresolved(_) => Err(unsupported("unresolved symbols")),
-    }
-}
-
-fn pattern(pat: &Pat) -> Result<(), Error> {
-    match pat {
-        Pat::Var(_) | Pat::Wildcard | Pat::Lit(_) => Ok(()),
-        Pat::Con(symbol, args) => {
-            reference(symbol)?;
-            for arg in args {
-                pattern(arg)?;
-            }
-            Ok(())
-        }
-        Pat::Tuple(args) | Pat::Array(args, _) => {
-            for arg in args {
-                pattern(arg)?;
-            }
-            Ok(())
-        }
-        Pat::Record(fields) => {
-            for (_, pat) in fields {
-                pattern(pat)?;
-            }
-            Ok(())
-        }
-    }
+    Error::Message(format!("unsupported {detail}"))
 }
 
 // Visit immediate expression children only. Blocks have item-level handling
@@ -106,42 +70,6 @@ fn visit_expression_children(
         | ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => {}
     }
     Ok(())
-}
-
-fn expression(expr: &mut Expr) -> Result<(), Error> {
-    if matches!(expr.ty_annotated, Some(TypeAnnotation::Raw(_))) {
-        return Err(unsupported("unresolved type annotations"));
-    }
-    match &mut expr.body {
-        ExprBody::Var(Symbol::WithCandidates { .. }) => {}
-        ExprBody::Var(symbol) | ExprBody::Con(symbol, _) => reference(symbol)?,
-        ExprBody::Abs(pat, _) => pattern(pat)?,
-        // Keep pattern checks interleaved with their bodies.
-        ExprBody::Match(value, arms) => {
-            expression(value)?;
-            for (pat, body) in arms {
-                pattern(pat)?;
-                expression(body)?;
-            }
-            return Ok(());
-        }
-        ExprBody::Block(items) => {
-            for item in items {
-                match &mut item.body {
-                    ItemBody::Stmt(Stmt::Let(pat, value) | Stmt::LetRec(pat, value)) => {
-                        pattern(pat)?;
-                        expression(value)?;
-                    }
-                    ItemBody::Expr(value) => expression(value)?,
-                    ItemBody::Decl(_) => return Err(unsupported("block declarations")),
-                }
-            }
-            return Ok(());
-        }
-        ExprBody::RawTraitRecord(_) => return Err(unsupported("unresolved trait records")),
-        _ => {}
-    }
-    visit_expression_children(expr, expression)
 }
 
 fn freeze_expression_selections(
@@ -244,7 +172,7 @@ fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol)
 impl PhoxEngine {
     // The module table also receives compiler-installed prelude
     // aliases. Clear an ambient alias when an explicit import supersedes it
-    // so the shared module registration can record the indexed binding.
+    // so the shared module registration can record the resolved binding.
     fn clear_shadowed_prelude_aliases(&mut self, module: &RefModule, glob: &PathGlob) {
         let path = module.borrow().path();
         for (name, _) in glob.flatten() {
@@ -269,14 +197,14 @@ impl PhoxEngine {
     }
 
     pub(crate) fn freeze_overload_expression(&mut self, expr: &mut Expr) -> Result<(), Error> {
-        if let Some(state) = &self.indexed_overloads {
+        if let Some(state) = &self.inference_overloads {
             freeze_expression_selections(expr, &state.selections, &mut self.ctx)?;
         }
         Ok(())
     }
 
     pub(crate) fn freeze_overload_items(&mut self, items: &mut [Item]) -> Result<(), Error> {
-        if let Some(state) = &self.indexed_overloads {
+        if let Some(state) = &self.inference_overloads {
             for item in items { freeze_item_selections(item, &state.selections, &mut self.ctx)?; }
         }
         Ok(())
@@ -287,35 +215,35 @@ impl PhoxEngine {
     pub(crate) fn with_isolated_overload_selections<T>(
         &mut self, f: impl FnOnce(&mut Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        if self.indexed_overloads.is_none() { return f(self); }
-        let previous = self.indexed_overloads.replace(Default::default());
+        if self.inference_overloads.is_none() { return f(self); }
+        let previous = self.inference_overloads.replace(Default::default());
         let result = f(self);
-        self.indexed_overloads = previous;
+        self.inference_overloads = previous;
         result
     }
 
-    pub(crate) fn indexed_overloads_active(&self) -> bool {
-        self.indexed_overloads.is_some()
+    pub(crate) fn has_inference_overloads(&self) -> bool {
+        self.inference_overloads.is_some()
     }
 
     pub(crate) fn allocate_overload_site(&mut self) -> Result<OverloadSiteId, Error> {
-        let state = self.indexed_overloads.as_mut()
-            .ok_or_else(|| Error::Message("indexed overload outside indexed compilation".into()))?;
+        let state = self.inference_overloads.as_mut()
+            .ok_or_else(|| Error::Message("overload outside compilation".into()))?;
         let site = OverloadSiteId(state.next_site);
         state.next_site = state.next_site.checked_add(1)
             .ok_or_else(|| Error::Message("overload site limit reached".into()))?;
         Ok(site)
     }
 
-    pub(crate) fn indexed_overload_constraint(
+    pub(crate) fn overload_constraint(
         &mut self, site: OverloadSiteId, symbol: &Symbol, ty: &Type, ids: &[DeclarationId],
     ) -> Result<Constraint, Error> {
-        let candidates = self.overload_candidates(ids, &self.indexed_starlet_candidates)
-            .map_err(|e| Error::Message(format!("indexed overload: {e:?}")))?;
+        let candidates = self.overload_candidates(ids, &self.starlet_candidates)
+            .map_err(|e| Error::Message(format!("overload: {e:?}")))?;
         let constraint = OverloadCandidate::resolved_constraint(self, site, symbol, ty, &candidates)
-            .map_err(|e| Error::Message(format!("indexed overload: {e:?}")))?;
+            .map_err(|e| Error::Message(format!("overload: {e:?}")))?;
         #[cfg(test)]
-        if let Some(inspection) = self.indexed_overloads.as_mut().and_then(|s| s.inspection.as_mut()) {
+        if let Some(inspection) = self.inference_overloads.as_mut().and_then(|s| s.inspection.as_mut()) {
             let Constraint::Ty(TypeConstraint::ResolvedOverloaded(_, _, _, schemes, _)) = &constraint else {
                 unreachable!()
             };
@@ -325,8 +253,8 @@ impl PhoxEngine {
     }
 
     pub(crate) fn record_overload_selections(&mut self, selections: Vec<OverloadSelection>) -> Result<(), Error> {
-        let state = self.indexed_overloads.as_mut()
-            .ok_or_else(|| Error::Message("indexed overload outside indexed compilation".into()))?;
+        let state = self.inference_overloads.as_mut()
+            .ok_or_else(|| Error::Message("overload outside compilation".into()))?;
         for selection in selections {
             if let Some(previous) = state.selections.get(&selection.site) {
                 if previous.declaration != selection.declaration {
@@ -348,7 +276,7 @@ impl PhoxEngine {
         Ok(())
     }
 
-    // Indexing appends occurrences in source order. Match them before either
+    // Indexing appends occurrences in source order. Match them before the
     // resolver rewrites the source, including multiple same-name Starlets.
     pub(super) fn source_starlet_ids(&self, module: &RefModule, items: &[Item]) -> Result<Vec<Option<DeclarationId>>, Error> {
         let path = module.borrow().path();
@@ -359,7 +287,7 @@ impl PhoxEngine {
                 let offset = counts.entry(raw.name.clone()).or_default();
                 let ids = self.declaration_index.ids_in_namespace(&path, DeclarationNamespace::Starlet, &raw.name);
                 result[position] = Some(ids.iter().rev().nth(*offset).cloned()
-                    .ok_or_else(|| Error::Message(format!("missing indexed Starlet: {}", raw.name)))?);
+                    .ok_or_else(|| Error::Message(format!("missing Starlet declaration: {}", raw.name)))?);
                 *offset += 1;
             }
         }
@@ -370,15 +298,15 @@ impl PhoxEngine {
         let ItemBody::Decl(Decl::SchStarlet(scheme)) = &item.body else {
             return Err(Error::Message("missing inferred Starlet".into()));
         };
-        let mut candidates = std::mem::take(&mut self.indexed_starlet_candidates);
+        let mut candidates = std::mem::take(&mut self.starlet_candidates);
         let result = candidates.register(self, id, SchemeTemplate::new(scheme.clone()));
-        self.indexed_starlet_candidates = candidates;
-        result.map_err(|e| Error::Message(format!("indexed Starlet: {e:?}")))
+        self.starlet_candidates = candidates;
+        result.map_err(|e| Error::Message(format!("Starlet registration: {e:?}")))
     }
 
     // Transfer only the providers selected by resolution. This does not
     // instantiate schemes; local declarations keep their existing environment.
-    fn prepare_indexed_providers(
+    fn prepare_providers(
         &mut self,
         module: &RefModule,
         resolved: &Item,
@@ -424,7 +352,7 @@ impl PhoxEngine {
             if declaration.module != path {
                 let symbol = declaration.symbol.clone();
                 if declaration.namespace == DeclarationNamespace::TypeConstructor {
-                    if let Some(kind) = self.indexed_type_kinds.get(&provider).cloned() {
+                    if let Some(kind) = self.pending_type_kinds.get(&provider).cloned() {
                         self.get_infer_ctx(module).put_kind(symbol, kind);
                         continue;
                     }
@@ -441,7 +369,7 @@ impl PhoxEngine {
 
     // These registrations precede inference, including recursive bindings.
     // Type schemes and kinds are still registered by the shared register_item.
-    fn register_indexed_symbols(
+    fn register_resolved_symbols(
         &mut self,
         module: &RefModule,
         resolved: &Item,
@@ -472,14 +400,14 @@ impl PhoxEngine {
         Ok(())
     }
 
-    pub(super) fn infer_indexed_items(
+    pub(super) fn infer_module_items(
         &mut self,
         module: &RefModule,
         items: &mut Vec<Item>,
     ) -> Result<Type, Error> {
         let path = module.borrow().path();
         #[cfg(any(test, feature = "indexed-regression"))]
-        self.indexed_compilations.push(path.clone());
+        self.compiled_modules.push(path.clone());
         // Track all value declarations in this submission, including destructuring.
         let mut pending = std::collections::HashSet::new();
         let mut bindings = Vec::new();
@@ -538,40 +466,28 @@ impl PhoxEngine {
                     ItemBody::Decl(Decl::RawImpl(raw)) => {
                         let mut named = resolver.resolve_impl_with_providers(raw)
                             .map_err(resolution_error)?;
-                        for (member, expr) in &mut named.members {
-                            expression(expr)?;
+                        for (member, _) in &mut named.members {
                             let Symbol::Method(name) = member else { unreachable!() };
                             *member = Symbol::trait_member(name.clone());
                         }
                         (Item::decl(Decl::NamedImpl(named)), Vec::new())
                     }
                     ItemBody::Decl(Decl::RawStarlet(raw)) => {
-                        let mut named = resolver.resolve_starlet_with_providers(raw)
+                        let named = resolver.resolve_starlet_with_providers(raw)
                             .map_err(resolution_error)?;
-                        expression(&mut named.expr)?;
                         (Item::decl(Decl::NamedStarlet(named)), Vec::new())
                     }
                     ItemBody::Decl(_) => return Err(unsupported("resolved declarations")),
                     _ => {
-                        let (mut resolved, providers) = resolver
-                            .resolve_ordinary_item_with_providers(item)
-                            .map_err(resolution_error)?;
-                        match &mut resolved.body {
-                            ItemBody::Stmt(Stmt::Let(pat, value) | Stmt::LetRec(pat, value)) => {
-                                pattern(pat)?;
-                                expression(value)?;
-                            }
-                            ItemBody::Expr(expr) => expression(expr)?,
-                            _ => unreachable!(),
-                        }
-                        (resolved, providers)
+                        resolver.resolve_ordinary_item_with_providers(item)
+                            .map_err(resolution_error)?
                     }
                 };
                 providers.extend(resolver.take_additional_providers());
                 (resolved, providers, named_trait)
             };
-            self.prepare_indexed_providers(module, &resolved, &binding_ids, &pending, providers)?;
-            self.register_indexed_symbols(module, &resolved, named_trait.as_ref())?;
+            self.prepare_providers(module, &resolved, &binding_ids, &pending, providers)?;
+            self.register_resolved_symbols(module, &resolved, named_trait.as_ref())?;
             let ty = self.infer_item(module, &mut resolved)
                 .map_err(|e| Error::Message(format!("infer error: {e}")))?;
             if let Some(id) = starlet_id {
@@ -605,7 +521,7 @@ mod tests {
         let root = Path::absolute(vec!["__main__"]);
         for name in ["probe_inner", "probe_outer"] {
             let id = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, name).pop().unwrap();
-            assert!(!engine.indexed_starlet_candidates.template(&id).unwrap().scheme_ref().constraints.requires.is_empty());
+            assert!(!engine.starlet_candidates.template(&id).unwrap().scheme_ref().constraints.requires.is_empty());
         }
         let (result, _) = inspect_indexed(&mut engine, "(probe_outer (Some 1), probe_wrap (Some 1))");
         result.unwrap();
@@ -628,21 +544,21 @@ mod tests {
         let all = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, "choice_e4c");
         assert_eq!(&all[..2], first.as_slice());
         assert_eq!(all.len(), 3);
-        for id in all { assert!(engine.indexed_starlet_candidates.template(&id).is_some()); }
+        for id in all { assert!(engine.starlet_candidates.template(&id).is_some()); }
     }
     use super::*;
     use crate::reference_resolution::ResolutionError;
 
-    // Run the real indexed resolver, inference and solver. Skip application
+    // Run name resolution, inference and solving. Skip application
     // and VM execution while inspecting the solver's inputs and selections.
-    fn inspect_indexed(engine: &mut PhoxEngine, src: &str) -> (Result<(), Error>, IndexedOverloads) {
-        let old = engine.indexed_overloads.replace(IndexedOverloads {
+    fn inspect_indexed(engine: &mut PhoxEngine, src: &str) -> (Result<(), Error>, InferenceOverloads) {
+        let old = engine.inference_overloads.replace(InferenceOverloads {
             inspection: Some(Vec::new()),
             ..Default::default()
         });
         let result = engine.run(src).map(|_| ());
-        let state = engine.indexed_overloads.take().unwrap();
-        engine.indexed_overloads = old;
+        let state = engine.inference_overloads.take().unwrap();
+        engine.inference_overloads = old;
         (result, state)
     }
 
@@ -765,8 +681,8 @@ mod tests {
         let mut engine = PhoxEngine::new();
         engine.run(r"*let e4c_only = \x. (x) : Int; 0").unwrap();
         assert!(engine.run("type E4cTemporary = E4cTemporary; e4c_only true").is_err());
-        assert!(engine.indexed_overloads.is_none());
-        assert!(engine.indexed_type_kinds.is_empty());
+        assert!(engine.inference_overloads.is_none());
+        assert!(engine.pending_type_kinds.is_empty());
         assert_eq!(engine.run("e4c_only 7").unwrap().0.to_string(), "7");
 
         // A parent site must not stop a child with no overloads.
@@ -786,7 +702,7 @@ mod tests {
         ).unwrap();
         assert_eq!(value.to_string(), "0");
         assert_eq!(engine.run("overloaded_e4c::x").unwrap().0.to_string(), "7");
-        assert!(engine.indexed_overloads.is_none());
+        assert!(engine.inference_overloads.is_none());
         assert_eq!(engine.run("e4c_only 8").unwrap().0.to_string(), "8");
 
         // Re-observing a site reconciles inferred head types, not impl identities.
@@ -801,12 +717,12 @@ mod tests {
             declaration: declaration.clone(),
             method_head: Some(TraitHead { name: Symbol::local("T"), params: vec![Type::Var(variable)] }),
         };
-        engine.indexed_overloads = Some(Default::default());
+        engine.inference_overloads = Some(Default::default());
         engine.record_overload_selections(vec![selection(first)]).unwrap();
         engine.ctx.ty.unify(&Type::Var(first), &Type::int()).unwrap();
         engine.record_overload_selections(vec![selection(second)]).unwrap();
         assert_eq!(Type::Var(second).repr(&mut engine.ctx), Type::int());
-        engine.indexed_overloads = None;
+        engine.inference_overloads = None;
     }
 
     fn assert_starlet_registry(engine: &PhoxEngine) {
@@ -820,7 +736,7 @@ mod tests {
                 if !engine.declaration_index.ids_in_namespace(&path, declaration.namespace, &declaration.name).contains(&id) {
                     continue;
                 }
-                let template = engine.indexed_starlet_candidates.template(&id)
+                let template = engine.starlet_candidates.template(&id)
                     .unwrap_or_else(|| panic!("missing template for {id:?}"));
                 assert_eq!(template.scheme_ref().target.name, declaration.symbol);
                 assert!(engine.starlet_env.iter().any(|other| other == template), "unregistered template: {id:?}");
@@ -848,7 +764,7 @@ mod tests {
         assert_ne!(first[0], first[1]);
 
         fn templates(engine: &PhoxEngine, ids: &[DeclarationId]) -> Vec<Scheme<TypedStarlet>> {
-            engine.overload_candidates(ids, &engine.indexed_starlet_candidates).unwrap()
+            engine.overload_candidates(ids, &engine.starlet_candidates).unwrap()
                 .into_iter().zip(ids).map(|(candidate, expected)| {
                     let OverloadCandidate::Starlet { id, template } = candidate else {
                         panic!("expected Starlet");

@@ -26,7 +26,7 @@ pub fn solve_with_residual(
     phox: &mut PhoxEngine,
     constraints: Vec<Constraint>,
 ) -> Result<Vec<Constraint>, Error> {
-    if phox.indexed_overloads_active() {
+    if phox.has_inference_overloads() {
         let (pending, selections) = solve_constraints(phox, constraints, true)?;
         phox.record_overload_selections(selections)?;
         Ok(pending)
