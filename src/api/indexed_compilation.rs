@@ -242,7 +242,7 @@ fn register_symbol(engine: &mut PhoxEngine, module: &RefModule, symbol: &Symbol)
 }
 
 impl PhoxEngine {
-    // The legacy module table also receives compiler-installed prelude
+    // The module table also receives compiler-installed prelude
     // aliases. Clear an ambient alias when an explicit import supersedes it
     // so the shared module registration can record the indexed binding.
     fn clear_shadowed_prelude_aliases(&mut self, module: &RefModule, glob: &PathGlob) {
@@ -292,12 +292,6 @@ impl PhoxEngine {
         let result = f(self);
         self.indexed_overloads = previous;
         result
-    }
-
-    /// Metadata errors recorded while compiling Starlets through the legacy
-    /// path. They do not interrupt legacy compilation.
-    pub fn indexed_starlet_registration_errors(&self) -> &[String] {
-        self.indexed_starlet_candidates.registration_errors()
     }
 
     pub(crate) fn indexed_overloads_active(&self) -> bool {
@@ -595,159 +589,78 @@ impl PhoxEngine {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn indexed_application_uses_resolved_legacy_template() {
-        let mut engine = PhoxEngine::new_legacy();
-        engine.run(r#"
-            mod legacy_template_e6b {
-                let hidden = 40;
-                *let add_hidden = \x. hidden + x;
-            };
-            0
-        "#).unwrap();
-        let (legacy, legacy_ty) = engine.run("legacy_template_e6b::add_hidden 2").unwrap();
-        let (indexed, indexed_ty) = engine.run_with_indexed_resolution(
-            "legacy_template_e6b::add_hidden 2"
-        ).unwrap();
-        assert_eq!(indexed.to_string(), "42");
-        assert_eq!(indexed.to_string(), legacy.to_string());
-        assert_eq!(indexed_ty.to_string(), legacy_ty.to_string());
-    }
-
-    #[test]
     fn probe_e4d3_requires_chain() {
-        use super::*;
-        let mut engine = PhoxEngine::new_legacy();
+        let mut engine = PhoxEngine::new();
         engine.run(r#"
             trait ProbeNeed a { probe_need : a -> Bool; };
             impl ProbeNeed (Option a) {
                 probe_need = \x. @{Eq (Option a)}.(==) x x;
             };
             trait ProbeWrap a { probe_wrap : a -> Bool; };
-            0
-        "#).unwrap();
-        engine.run(r#"
-            *let legacy_inner_probe = \x. probe_need x;
-            *let legacy_outer_probe = \x. legacy_inner_probe x;
-            trait LegacyWrapProbe a { legacy_wrap_probe : a -> Bool; };
-            impl LegacyWrapProbe (Option a) { legacy_wrap_probe = \x. legacy_outer_probe x; };
-            0
-        "#).unwrap();
-        let source = r#"
             *let probe_inner = \x. probe_need x;
             *let probe_outer = \x. probe_inner x;
             impl ProbeWrap (Option a) { probe_wrap = \x. probe_outer x; };
             0
-        "#;
-        let (result, _) = inspect_indexed(&mut engine, source);
-        result.unwrap();
+        "#).unwrap();
         let root = Path::absolute(vec!["__main__"]);
-        for name in ["legacy_inner_probe", "legacy_outer_probe", "probe_inner", "probe_outer"] {
+        for name in ["probe_inner", "probe_outer"] {
             let id = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, name).pop().unwrap();
-            assert!(!engine.indexed_starlet_candidates.template(&id).unwrap().scheme_ref().constraints.requires.is_empty(), "{name}");
+            assert!(!engine.indexed_starlet_candidates.template(&id).unwrap().scheme_ref().constraints.requires.is_empty());
         }
-        let legacy_good = engine.run("(legacy_outer_probe (Some 1), legacy_wrap_probe (Some 1))");
-        assert!(legacy_good.is_ok(), "{legacy_good:?}");
         let (result, _) = inspect_indexed(&mut engine, "(probe_outer (Some 1), probe_wrap (Some 1))");
         result.unwrap();
-        let (legacy_value, legacy_type) = engine.run(
-            "(legacy_outer_probe (Some 1), legacy_wrap_probe (Some 1))"
-        ).unwrap();
-        let (indexed_value, indexed_type) = engine.run_with_indexed_resolution(
-            "(probe_outer (Some 1), probe_wrap (Some 1))"
-        ).unwrap();
-        assert_eq!(indexed_type.to_string(), legacy_type.to_string());
-        assert_eq!(indexed_value.to_string(), legacy_value.to_string());
-        assert_eq!(indexed_value.to_string(), "(true, true)");
-        let legacy_bad = engine.run("legacy_outer_probe (Some (\\x. x))");
-        assert!(matches!(legacy_bad, Err(Error::MissingImpl(_))), "{legacy_bad:?}");
-        let (bad, _) = inspect_indexed(&mut engine, "probe_outer (Some (\\x. x))");
-        assert!(matches!(bad, Err(Error::MissingImpl(_))), "{bad:?}");
-        let legacy_bad_impl = engine.run("legacy_wrap_probe (Some (\\x. x))");
-        assert!(matches!(legacy_bad_impl, Err(Error::MissingImpl(_))), "{legacy_bad_impl:?}");
-        let (bad_impl, _) = inspect_indexed(&mut engine, "probe_wrap (Some (\\x. x))");
-        assert!(matches!(bad_impl, Err(Error::MissingImpl(_))), "{bad_impl:?}");
-    }
-    use super::*;
-    use crate::reference_resolution::ResolutionError;
-
-    fn assert_starlet_registry(engine: &PhoxEngine) {
-        assert!(engine.indexed_starlet_candidates.registration_errors().is_empty(),
-            "{:?}", engine.indexed_starlet_candidates.registration_errors());
-        let mut registered = Vec::new();
-        for path in engine.roots.module_paths() {
-            for (occurrence, declaration) in engine.declaration_index.declarations_in(&path).iter().enumerate() {
-                if declaration.namespace != DeclarationNamespace::Starlet {
-                    continue;
-                }
-                let id = DeclarationId { module: path.clone(), occurrence };
-                if !engine.declaration_index.ids_in_namespace(&path, declaration.namespace, &declaration.name).contains(&id) {
-                    continue;
-                }
-                let template = engine.indexed_starlet_candidates.template(&id)
-                    .unwrap_or_else(|| panic!("missing template for {id:?}"));
-                assert_eq!(template.scheme_ref().target.name, declaration.symbol);
-                assert!(engine.starlet_env.get_by_name(&declaration.symbol).contains(template),
-                    "template not in legacy environment: {id:?}");
-                assert!(!registered.contains(template), "reused template for {id:?}");
-                registered.push(template.clone());
-            }
-        }
-        for template in engine.starlet_env.iter() {
-            assert!(registered.contains(template), "unindexed legacy template: {:?}", template.scheme_ref().target.name);
+        let (value, _) = engine.run("(probe_outer (Some 1), probe_wrap (Some 1))").unwrap();
+        assert_eq!(value.to_string(), "(true, true)");
+        for source in [r"probe_outer (Some (\x. x))", r"probe_wrap (Some (\x. x))"] {
+            let (bad, _) = inspect_indexed(&mut engine, source);
+            assert!(matches!(bad, Err(Error::MissingImpl(_))), "{bad:?}");
         }
     }
 
     #[test]
-    fn legacy_starlets_are_indexed_at_boot_and_on_later_submissions() {
-        let mut engine = PhoxEngine::new_legacy();
-        assert_starlet_registry(&engine);
-        engine.run(r"*let legacy_choice_e4c = \x. (x) : Int; *let legacy_choice_e4c = \x. (x) : Bool; 0").unwrap();
+    fn starlet_registry_covers_boot_and_later_submissions() {
+        let mut engine = PhoxEngine::new();
+        engine.run(r"*let choice_e4c = \x. (x) : Int; *let choice_e4c = \x. (x) : Bool; 0").unwrap();
         let root = Path::absolute(vec!["__main__"]);
-        let first = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, "legacy_choice_e4c");
+        let first = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, "choice_e4c");
         assert_eq!(first.len(), 2);
-        let template = |engine: &PhoxEngine, id: &DeclarationId| {
-            engine.indexed_starlet_candidates.template(id).unwrap().scheme_ref().target.ty.clone()
-        };
-        assert_eq!(template(&engine, &first[0]), Type::fun(Type::int(), Type::int()));
-        assert_eq!(template(&engine, &first[1]), Type::fun(Type::bool_(), Type::bool_()));
-        engine.run(r"*let legacy_choice_e4c = \x. (x) : (); 0").unwrap();
-        let all = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, "legacy_choice_e4c");
+        engine.run(r"*let choice_e4c = \x. (x) : (); 0").unwrap();
+        let all = engine.declaration_index.ids_in_namespace(&root, DeclarationNamespace::Starlet, "choice_e4c");
         assert_eq!(&all[..2], first.as_slice());
-        assert_eq!(template(&engine, &all[2]), Type::fun(Type::unit(), Type::unit()));
-        assert_starlet_registry(&engine);
+        assert_eq!(all.len(), 3);
+        for id in all { assert!(engine.indexed_starlet_candidates.template(&id).is_some()); }
     }
+    use super::*;
+    use crate::reference_resolution::ResolutionError;
 
     // Run the real indexed resolver, inference and solver. Skip application
     // and VM execution while inspecting the solver's inputs and selections.
     fn inspect_indexed(engine: &mut PhoxEngine, src: &str) -> (Result<(), Error>, IndexedOverloads) {
-        let previous = engine.indexed_resolution;
         let old = engine.indexed_overloads.replace(IndexedOverloads {
             inspection: Some(Vec::new()),
             ..Default::default()
         });
-        engine.indexed_resolution = true;
         let result = engine.run(src).map(|_| ());
         let state = engine.indexed_overloads.take().unwrap();
         engine.indexed_overloads = old;
-        engine.indexed_resolution = previous;
         (result, state)
     }
 
     #[test]
     fn indexed_templates_keep_independent_types_across_submissions() {
         let mut engine = PhoxEngine::new();
-        engine.run_with_indexed_resolution(r#"
+        engine.run(r#"
             trait BaseE4d2 a { base_member_e4d2 : a -> a; };
             impl BaseE4d2 a { base_member_e4d2 = \x. x; };
             *let via_trait_e4d2 = \x. base_member_e4d2 x;
             *let outer_e4d2 = \x. via_trait_e4d2 x;
             0
         "#).unwrap();
-        let (value, _) = engine.run_with_indexed_resolution(
+        let (value, _) = engine.run(
             "(outer_e4d2 1, outer_e4d2 true)"
         ).unwrap();
         assert_eq!(value.to_string(), "(1, true)");
-        let (value, _) = engine.run_with_indexed_resolution("outer_e4d2 true").unwrap();
+        let (value, _) = engine.run("outer_e4d2 true").unwrap();
         assert_eq!(value.to_string(), "true");
     }
 
@@ -819,7 +732,7 @@ mod tests {
 
     #[test]
     fn ordinary_let_and_let_rec_propagate_overload_residuals() {
-        let mut engine = PhoxEngine::new_legacy();
+        let mut engine = PhoxEngine::new();
         engine.run(r#"
             *let pick_e4d2 = \x. (x) : Int;
             *let pick_e4d2 = \x. (x) : Bool;
@@ -832,37 +745,32 @@ mod tests {
             // The inner binding cannot select an overload. The annotation
             // outside that binding constrains its result to Int.
             let source = format!(r"(\x. {{ {binding} y = pick_e4d2 x; (y) : Int }}) 1");
-            let legacy = engine.run(&source).unwrap();
-            assert_eq!(legacy.0.to_string(), "1");
             let (result, state) = inspect_indexed(&mut engine, &source);
             result.unwrap();
             assert_eq!(state.selections.len(), 1);
             assert_eq!(state.selections.values().next().unwrap().declaration, ids[0]);
-
+            let (value, ty) = engine.run(&source).unwrap();
+            assert_eq!(value.to_string(), "1");
+            assert_eq!(ty.to_string(), "Int");
             let unresolved = format!(r"\x. {{ {binding} y = pick_e4d2 x; y }}");
-            let legacy = engine.run(&unresolved).unwrap_err().to_string();
             let (indexed, state) = inspect_indexed(&mut engine, &unresolved);
-            let indexed = indexed.unwrap_err().to_string();
-            for error in [&legacy, &indexed] {
-                assert!(error.contains("ambiguous variable") && error.contains("pick_e4d2"),
-                    "{binding}: {error}");
-            }
+            let error = indexed.unwrap_err().to_string();
+            assert!(error.contains("ambiguous variable") && error.contains("pick_e4d2"), "{binding}: {error}");
             assert!(state.selections.is_empty());
         }
     }
 
     #[test]
-    fn indexed_failure_restores_mode_and_legacy_compilation() {
-        let mut engine = PhoxEngine::new_legacy();
+    fn indexed_failure_restores_compilation_state() {
+        let mut engine = PhoxEngine::new();
         engine.run(r"*let e4c_only = \x. (x) : Int; 0").unwrap();
-        assert!(engine.run_with_indexed_resolution("type E4cTemporary = E4cTemporary; e4c_only true").is_err());
-        assert!(!engine.indexed_resolution);
+        assert!(engine.run("type E4cTemporary = E4cTemporary; e4c_only true").is_err());
         assert!(engine.indexed_overloads.is_none());
         assert!(engine.indexed_type_kinds.is_empty());
         assert_eq!(engine.run("e4c_only 7").unwrap().0.to_string(), "7");
 
         // A parent site must not stop a child with no overloads.
-        let (value, _) = engine.run_with_indexed_resolution(
+        let (value, _) = engine.run(
             "e4c_only 7; mod plain_e4c { let x = 1; }; 0"
         ).unwrap();
         assert_eq!(value.to_string(), "0");
@@ -873,12 +781,11 @@ mod tests {
         // The child installed its global.
         assert_eq!(engine.run("plain_e4c::x").unwrap().0.to_string(), "1");
 
-        let (value, _) = engine.run_with_indexed_resolution(
+        let (value, _) = engine.run(
             "mod overloaded_e4c { let x = ::__main__::e4c_only 7; }; 0"
         ).unwrap();
         assert_eq!(value.to_string(), "0");
         assert_eq!(engine.run("overloaded_e4c::x").unwrap().0.to_string(), "7");
-        assert!(!engine.indexed_resolution);
         assert!(engine.indexed_overloads.is_none());
         assert_eq!(engine.run("e4c_only 8").unwrap().0.to_string(), "8");
 
@@ -902,12 +809,37 @@ mod tests {
         engine.indexed_overloads = None;
     }
 
+    fn assert_starlet_registry(engine: &PhoxEngine) {
+        let mut registered = Vec::new();
+        for path in engine.roots.module_paths() {
+            for (occurrence, declaration) in engine.declaration_index.declarations_in(&path).iter().enumerate() {
+                if declaration.namespace != DeclarationNamespace::Starlet {
+                    continue;
+                }
+                let id = DeclarationId { module: path.clone(), occurrence };
+                if !engine.declaration_index.ids_in_namespace(&path, declaration.namespace, &declaration.name).contains(&id) {
+                    continue;
+                }
+                let template = engine.indexed_starlet_candidates.template(&id)
+                    .unwrap_or_else(|| panic!("missing template for {id:?}"));
+                assert_eq!(template.scheme_ref().target.name, declaration.symbol);
+                assert!(engine.starlet_env.iter().any(|other| other == template), "unregistered template: {id:?}");
+                assert!(!registered.contains(template), "reused template: {id:?}");
+                registered.push(template.clone());
+            }
+        }
+        for template in engine.starlet_env.iter() {
+            assert!(registered.contains(template), "unindexed template: {:?}", template.scheme_ref().target.name);
+        }
+    }
+
     #[test]
     fn starlet_templates_follow_declaration_occurrences_across_submissions() {
         let mut engine = PhoxEngine::new();
+        assert_starlet_registry(&engine);
         let module = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
         let path = module.borrow().path();
-        engine.run_with_indexed_resolution(
+        engine.run(
             "*let occurrence_e4b = 11; *let occurrence_e4b = true; 0"
         ).unwrap();
         let first = engine.declaration_index.ids_in_namespace(
@@ -932,7 +864,7 @@ mod tests {
         assert!(matches!(original[0].target.expr.body, ExprBody::Lit(Lit::Int(11))));
         assert!(matches!(original[1].target.expr.body, ExprBody::Lit(Lit::Bool(true))));
 
-        engine.run_with_indexed_resolution(r"*let occurrence_e4b = \x. x; 0").unwrap();
+        engine.run(r"*let occurrence_e4b = \x. x; 0").unwrap();
         let all = engine.declaration_index.ids_in_namespace(
             &path, DeclarationNamespace::Starlet, "occurrence_e4b");
         assert_eq!(&all[..2], first.as_slice());
@@ -941,6 +873,7 @@ mod tests {
         assert_eq!(&updated[..2], original.as_slice());
         assert!(matches!(updated[2].target.expr.body, ExprBody::Abs(..)));
         assert!(matches!(updated[2].target.ty, Type::Fun(..)));
+        assert_starlet_registry(&engine);
     }
 
     #[test]

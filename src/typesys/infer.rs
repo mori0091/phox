@@ -335,63 +335,10 @@ pub fn infer_expr(
             (ty, vec![constraint])
         }
         ExprBody::Var(symbol) => {
-            if phox.starlet_env.is_starlet(&symbol) {
-                let matches = phox.starlet_env.get_by_name(&symbol);
-                match matches.len() {
-                    0 => {
-                        return Err(Error::NoMatchingOverload(expr.clone()));
-                    }
-                    1 => {
-                        let tmpl = matches.first().unwrap();
-                        let sch = tmpl.fresh_copy(&mut phox.ctx);
-                        let (constraints, typed_starlet) = sch.instantiate(&mut phox.ctx);
-                        let ty = typed_starlet.ty.clone();
-                        (ty, constraints.into_vec())
-                    }
-                    _ => {
-                        let symbol = symbol.clone();
-                        let mut cands = Vec::new();
-                        for sch_tmpl in &matches {
-                            let sch = sch_tmpl.fresh_copy(&mut phox.ctx);
-                            let member_sch = Scheme {
-                                vars: sch.vars.clone(),
-                                constraints: sch.constraints.clone(),
-                                target: sch.target.ty.clone(),
-                            };
-                            let member_sch_tmpl = SchemeTemplate::new(member_sch);
-                            cands.push(member_sch_tmpl);
-                        }
-                        let ty = Type::Var(phox.ctx.ty.fresh_var_id());
-                        let cs = vec![Constraint::overloaded(&symbol, &ty, &cands)];
-                        (ty, cs)
-                    }
-                }
-            }
-            else {
-                match icx.get_type_scheme(symbol) {
-                    Some(sch) => {
-                        let (constraints, ty) = sch.instantiate(&mut phox.ctx);
-                        (ty, constraints.into_vec())
-                    }
-                    None => {
-                        let matches = phox.impl_env.get_by_member_name(&symbol);
-                        match matches.len() {
-                            0 => return Err(Error::UnboundVariable(symbol.clone())),
-                            1 => {
-                                let tmpl = &matches.iter().cloned().next().unwrap();
-                                let member_sch = &tmpl.fresh_copy(&mut phox.ctx);
-                                let (constraints, ty_inst) = member_sch.instantiate(&mut phox.ctx);
-                                (ty_inst, constraints.into_vec())
-                            }
-                            _ => {
-                                let ty = Type::Var(phox.ctx.ty.fresh_var_id());
-                                let cs = vec![Constraint::overloaded(&symbol, &ty, &matches)];
-                                (ty, cs)
-                            }
-                        }
-                    }
-                }
-            }
+            let scheme = icx.get_type_scheme(symbol)
+                .ok_or_else(|| Error::UnboundVariable(symbol.clone()))?;
+            let (constraints, ty) = scheme.instantiate(&mut phox.ctx);
+            (ty, constraints.into_vec())
         }
 
         ExprBody::App(f, a) => {
@@ -664,9 +611,7 @@ pub fn infer_expr(
             unreachable!()
         }
         ExprBody::TraitRecord(head) => {
-            if phox.indexed_overloads_active() {
-                expr.overload = Some(OverloadState::TraitRecord);
-            }
+            expr.overload = Some(OverloadState::TraitRecord);
             // eprintln!("TraitRecord({:?})", head);
             // eprintln!("  {}", head.pretty());
             match trait_members(phox, module, head) {

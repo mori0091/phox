@@ -189,7 +189,7 @@ fn duplicate_module_aliases_are_retained_without_a_prefix_choice() {
     );
     assert!(
         result.is_err(),
-        "legacy resolver should reject conflicting aliases"
+        "conflicting aliases must be rejected"
     );
 
     let user = Path::absolute(vec!["__main__"]);
@@ -237,7 +237,7 @@ fn module_and_declaration_aliases_have_separate_namespaces() {
     );
     assert!(
         result.is_err(),
-        "legacy resolver should reject conflicting aliases"
+        "conflicting aliases must be rejected"
     );
 
     let user = Path::absolute(vec!["__main__"]);
@@ -331,7 +331,7 @@ fn wildcard_import_conflict_is_recorded() {
     );
     assert!(
         result.is_err(),
-        "legacy resolver rejects the conflicting wildcards"
+        "conflicting wildcards must be rejected"
     );
     let consumer = Path::absolute(vec!["__main__", "consumer"]);
     assert!(engine.import_index().conflicts().iter().any(|conflict| {
@@ -380,7 +380,7 @@ fn import_index_preserves_provider_namespace_owner_and_occurrences() {
         0
         "#,
     );
-    // The import table is built before the legacy resolver consumes imports.
+    // The import table records conflicting bindings before compilation rejects them.
     assert!(result.is_err());
 
     let user = Path::absolute(vec!["__main__"]);
@@ -440,7 +440,7 @@ fn unresolved_and_cyclic_reexports_are_distinguished_in_the_index() {
     );
     assert!(
         result.is_err(),
-        "the legacy resolver cannot resolve these providers"
+        "unresolved and cyclic providers must be rejected"
     );
     let issues = engine.import_index().issues();
     assert!(issues

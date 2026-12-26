@@ -239,7 +239,7 @@ fn resolves_complete_module_tree_without_raw_references() {
         (result, chosen)
     "#;
     let mut engine = PhoxEngine::new();
-    // The legacy path builds the indexes. Only the standalone result is checked.
+    // Compilation builds the indexes. Only the standalone result is checked.
     engine.run(source).unwrap();
     let root = Path::absolute(vec!["__main__"]);
     let mut context = TypeContext::new();
@@ -344,7 +344,7 @@ fn resolves_complete_module_tree_without_raw_references() {
     };
     assert_eq!(*path, model.concat_str(&["Boxed"]));
 
-    // Index construction records the conflict even if legacy compilation rejects it.
+    // Index construction records the conflict before compilation rejects it.
     let _ = engine.run(
         r#"
         mod left_c5 { let shared = 1; };

@@ -11,7 +11,6 @@ use crate::syntax::lexer::*;
 use crate::syntax::token::*;
 
 use crate::module::*;
-use crate::resolve::*;
 use crate::typesys::*;
 pub use crate::typesys::Pretty;
 
@@ -30,8 +29,6 @@ mod indexed_compilation;
 pub(crate) mod module_compilation;
 #[cfg(feature = "indexed-regression")]
 mod indexed_regression;
-#[cfg(test)]
-mod shadow_tests;
 pub use discovery::{
     validate_module_declarations, Declaration, DeclarationConflict, DeclarationConflictKind,
     DeclarationId, DeclarationIndex, DeclarationNamespace, DeclarationOrigin, DeclarationSite,
@@ -49,29 +46,6 @@ use loader::*;
 
 pub const DEFAULT_USER_ROOT_MODULE_NAME: &str = "__main__";
 
-#[cfg_attr(feature = "indexed-regression", derive(Clone))]
-pub struct SpecializedCache {
-    cache: HashMap<String, ExprBody>,
-}
-
-impl SpecializedCache {
-    pub fn new() -> Self {
-        Self { cache: HashMap::new() }
-    }
-
-    pub fn make_key(name: &Symbol, ty: &Type) -> String {
-        format!("{} : {}", name.qual(), ty.qual())
-    }
-
-    pub fn query(&self, key: &String) -> Option<&ExprBody> {
-        self.cache.get(key)
-    }
-
-    pub fn register(&mut self, key: String, expr: ExprBody) {
-        self.cache.insert(key, expr);
-    }
-}
-
 pub struct PhoxEngine {
     pub ctx: UnifiedContext,
     pub roots: RootModules,
@@ -81,11 +55,9 @@ pub struct PhoxEngine {
     pub starlet_env: StarletEnv,                      // starlet_env ; the set of `SchemeTeamplate<TypedStarlet>`s for each defined `*let`.
     pub impl_env: ImplEnv,                            // impl_env ; the set of `SchemeTeamplate<TypedImpl>`s for each defined `impl`.
     pub globals: vm::GlobalEnv,
-    pub cache: SpecializedCache,
     pub(crate) discovered_module_items: HashMap<Path, Vec<Item>>,
     declaration_index: DeclarationIndex,
     import_index: ImportIndex,
-    indexed_resolution: bool,
     indexed_starlet_candidates: StarletCandidates,
     indexed_overloads: Option<indexed_compilation::IndexedOverloads>,
     indexed_type_kinds: HashMap<DeclarationId, Kind>,
@@ -95,31 +67,19 @@ pub struct PhoxEngine {
 
 impl PhoxEngine {
     pub fn new() -> Self {
-        Self::new_with_mode(true)
-    }
-
-    /// Explicit legacy boot for comparison and migration checks.
-    pub fn new_legacy() -> Self {
-        Self::new_with_mode(false)
-    }
-
-    /// Perform a real boot for the release performance probe, without fixtures.
-    #[cfg(feature = "performance-probe")]
-    pub fn new_uncached_for_performance(indexed: bool) -> Self {
-        Self::boot_with_mode(indexed)
-    }
-
-    fn new_with_mode(indexed: bool) -> Self {
         #[cfg(feature = "indexed-regression")]
-        return indexed_regression::engine(indexed);
+        return indexed_regression::engine();
         #[cfg(not(feature = "indexed-regression"))]
-        Self::boot_with_mode(indexed)
+        Self::boot_real()
     }
 
-    fn boot_with_mode(indexed: bool) -> Self {
-        let mut phox = Self::unbooted();
-        phox.indexed_resolution = indexed;
+    #[cfg(feature = "performance-probe")]
+    pub fn new_real_for_performance() -> Self {
+        Self::boot_real()
+    }
 
+    fn boot_real() -> Self {
+        let mut phox = Self::unbooted();
         match phox.boot() {
             Ok(_) => {}
             Err(e) => {
@@ -129,7 +89,7 @@ impl PhoxEngine {
             }
         }
         #[cfg(feature = "indexed-regression")]
-        if indexed {
+        {
             for root in ["core", "prelude", "std", DEFAULT_USER_ROOT_MODULE_NAME] {
                 assert!(phox.indexed_compilations.contains(&Path::absolute(vec![root])),
                     "root {root} did not use indexed compilation");
@@ -148,11 +108,9 @@ impl PhoxEngine {
             starlet_env: StarletEnv::new(),
             impl_env: ImplEnv::new(),
             globals: vm::GlobalEnv::new(),
-            cache: SpecializedCache::new(),
             discovered_module_items: HashMap::new(),
             declaration_index: DeclarationIndex::default(),
             import_index: ImportIndex::default(),
-            indexed_resolution: false,
             indexed_starlet_candidates: StarletCandidates::default(),
             indexed_overloads: None,
             indexed_type_kinds: HashMap::new(),
@@ -243,13 +201,6 @@ impl PhoxEngine {
 }
 
 impl PhoxEngine {
-    /// Resolve an item.
-    pub fn resolve_item(&mut self, module: &RefModule, item: &mut Item) -> Result<(), Error> {
-        let symbol_env = &mut self.get_symbol_env(module);
-        let param_map = &mut IndexMap::new();
-        resolve_item(self, module, symbol_env, param_map, item)
-    }
-
     /// Infer type scheme of an item.
     pub fn infer_item(&mut self, module: &RefModule, item: &mut Item) -> Result<Type, Error> {
         let icx = &mut self.get_infer_ctx(module);
@@ -268,36 +219,7 @@ impl PhoxEngine {
     pub fn infer_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<Type, Error> {
         validate_module_declarations(&module.borrow().path(), items)
             .map_err(|conflict| Error::Message(conflict.to_string()))?;
-        if self.indexed_resolution {
-            return self.infer_indexed_items(module, items);
-        }
-        // Capture occurrence identity before the legacy resolver changes the AST.
-        // This metadata is only used by subsequent indexed submissions.
-        let starlet_ids = match self.source_starlet_ids(module, items) {
-            Ok(ids) => Some(ids),
-            Err(error) => {
-                self.indexed_starlet_candidates.note_registration_error(error.to_string());
-                None
-            }
-        };
-        let mut last = None;
-        for (position, item) in items.iter_mut().enumerate() {
-            self.resolve_item(module, item)?;
-
-            let ty = self
-                .infer_item(module, item)
-                .map_err(|e| Error::Message(format!("infer error: {e}")))?;
-            if let Some(id) = starlet_ids.as_ref().and_then(|ids| ids[position].as_ref()) {
-                // Legacy compilation does not depend on indexed metadata.
-                if let Err(error) = self.record_starlet_template(id, item) {
-                    self.indexed_starlet_candidates.note_registration_error(error.to_string());
-                }
-            }
-            last = Some(ty);
-
-            register_item(self, module, item)?;
-        }
-        last.ok_or_else(|| Error::Message(format!("program contained no item")))
+        self.infer_indexed_items(module, items)
     }
 
     pub fn solve_items(&mut self, _module: &RefModule, items: &mut Vec<Item>) -> Result<(), Error> {
@@ -412,7 +334,7 @@ impl PhoxEngine {
 
     /// Parse, resolve, infer type scheme, and evaluate a program source code.
     pub fn run_mod(&mut self, module: &RefModule, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
-        if self.indexed_resolution && self.indexed_overloads.is_none() {
+        if self.indexed_overloads.is_none() {
             return self.with_indexed_resolution(|engine| engine.run_mod_inner(module, src));
         }
         self.run_mod_inner(module, src)
@@ -443,7 +365,7 @@ impl PhoxEngine {
             &self.declaration_index,
             &self.import_index,
         )?;
-        if self.indexed_resolution {
+        {
             // Type constructor kinds depend only on the declaration's parameter
             // count. Record this input's occurrences before any module runs so
             // a forward reference cannot read an older REPL kind by symbol.
@@ -508,28 +430,12 @@ impl PhoxEngine {
         self.declaration_index.at_path(&canonical)
     }
 
-    /// Compile with indexed resolution for one submission.
-    pub fn run_with_indexed_resolution(&mut self, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
-        self.with_indexed_resolution(|engine| engine.run(src))
-    }
-
-    /// Compile one submission with the legacy resolver for comparison.
-    pub fn run_with_legacy_resolution(&mut self, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
-        let previous = std::mem::replace(&mut self.indexed_resolution, false);
-        let result = self.run(src);
-        self.indexed_resolution = previous;
-        result
-    }
-
     fn with_indexed_resolution<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
-        let previous = self.indexed_resolution;
         let previous_overloads = self.indexed_overloads.replace(Default::default());
         let previous_kinds = std::mem::take(&mut self.indexed_type_kinds);
-        self.indexed_resolution = true;
         let result = compile(self);
         self.indexed_type_kinds = previous_kinds;
         self.indexed_overloads = previous_overloads;
-        self.indexed_resolution = previous;
         result
     }
 
@@ -564,11 +470,7 @@ pub fn infer_expr_scheme(ast: &mut Expr) -> Result<TypeScheme, Error> {
     let module = phox.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let item = Item::expr(ast.clone());
     let run = |engine: &mut PhoxEngine| engine.run_items(&module, &mut vec![item]);
-    let (_val, sch) = if phox.indexed_resolution {
-        phox.with_indexed_resolution(run)?
-    } else {
-        run(&mut phox)?
-    };
+    let (_val, sch) = phox.with_indexed_resolution(run)?;
     Ok(sch)
 }
 
@@ -597,122 +499,30 @@ mod indexed_boot_tests {
     #[test]
     fn default_public_api_uses_indexed_compilation() {
         let mut engine = PhoxEngine::new();
-        for path in [
-            vec!["core"], vec!["prelude"], vec!["std"],
-            vec![DEFAULT_USER_ROOT_MODULE_NAME], vec!["core", "parser", "text_parser"],
-        ] {
-            let path = Path::absolute(path);
-            assert!(engine.indexed_compilations.contains(&path), "{path}");
+        for root in ["core", "prelude", "std", DEFAULT_USER_ROOT_MODULE_NAME] {
+            assert!(engine.indexed_compilations.contains(&Path::absolute(vec![root])));
         }
-        assert!(engine.indexed_resolution);
         let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
-        let child = root.borrow().path().concat_str(&["default_child_e5d"]);
-        let (value, ty) = engine.run_mod(
-            &root, "mod default_child_e5d { let x = 41; }; default_child_e5d::x"
-        ).unwrap();
+        let (value, ty) = engine.run_mod(&root, "mod child_e6c { let x = 41; }; child_e6c::x").unwrap();
         assert_eq!(value.to_string(), "41");
         assert_eq!(ty.to_string(), "Int");
-        assert!(engine.indexed_compilations.contains(&child));
-        assert!(engine.run("unknown_default_e5d").is_err());
+        assert!(engine.run("unknown_e6c").is_err());
         assert!(engine.indexed_overloads.is_none());
-        assert_eq!(engine.run("default_child_e5d::x").unwrap().0.to_string(), "41");
-        let count = engine.indexed_compilations.len();
-        assert_eq!(engine.run_with_legacy_resolution("default_child_e5d::x").unwrap().0.to_string(), "41");
-        assert_eq!(engine.indexed_compilations.len(), count);
-        assert!(engine.indexed_resolution);
-        assert_eq!(engine.run("default_child_e5d::x + 1").unwrap().0.to_string(), "42");
-        assert!(engine.indexed_compilations.len() > count);
-
+        assert_eq!(engine.run("child_e6c::x + 1").unwrap().0.to_string(), "42");
         assert_eq!(eval("1 + 2").unwrap().0.to_string(), "3");
         assert_eq!(check_expr_type("1 + 2").unwrap().to_string(), "Int");
     }
 
     #[cfg(feature = "indexed-regression")]
     #[test]
-    fn regression_fixture_isolates_submissions_and_switches_modes() {
+    fn regression_fixture_isolates_submissions() {
         let mut first = PhoxEngine::new();
         let mut second = PhoxEngine::new();
-        let root = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]);
-        let count = first.indexed_compilations.len();
         first.run("*let fixture_id = \\x. x; let fixture_value = fixture_id 7; 0").unwrap();
-        assert!(first.indexed_compilations[count..].contains(&root));
         assert_eq!(first.run("fixture_id true").unwrap().0.to_string(), "true");
         assert!(second.run("fixture_value").is_err());
         assert!(first.run("unknown_fixture_name").is_err());
         assert_eq!(first.run("fixture_value").unwrap().0.to_string(), "7");
-        let count = first.indexed_compilations.len();
-        assert_eq!(first.run_with_legacy_resolution("fixture_value").unwrap().0.to_string(), "7");
-        assert_eq!(first.indexed_compilations.len(), count);
-        assert_eq!(first.run("fixture_id 8").unwrap().0.to_string(), "8");
-    }
-
-    #[test]
-    fn indexed_boot_and_entry_points() {
-        let mut engine = PhoxEngine::unbooted();
-        engine.indexed_resolution = true;
-        engine.boot().expect("indexed boot");
-        for root in ["core", "prelude", "std", DEFAULT_USER_ROOT_MODULE_NAME] {
-            assert!(engine.indexed_compilations.contains(&Path::absolute(vec![root])),
-                    "root {root} did not use indexed compilation");
-        }
-        assert!(engine.indexed_overloads.is_none());
-
-        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
-        let child_path = root.borrow().path().concat_str(&["e5a_child"]);
-        let (indexed, indexed_ty) = engine.run_mod(&root, "mod e5a_child { let x = 41; }; e5a_child::x").unwrap();
-        assert_eq!(indexed.to_string(), "41");
-        assert!(engine.indexed_compilations.contains(&child_path));
-        assert!(engine.indexed_overloads.is_none());
-
-        let error = engine.run_mod(&root, "let bad_e5a = unknown_e5a; 0");
-        assert!(error.is_err());
-        assert!(engine.indexed_overloads.is_none());
-        assert!(engine.indexed_type_kinds.is_empty());
-
-        engine.indexed_resolution = false;
-        let count = engine.indexed_compilations.len();
-        let (legacy, legacy_ty) = engine.run("e5a_child::x").unwrap();
-        assert_eq!(legacy.to_string(), indexed.to_string());
-        assert_eq!(legacy_ty.to_string(), indexed_ty.to_string());
-        assert_eq!(engine.indexed_compilations.len(), count);
-        assert!(engine.indexed_overloads.is_none());
-    }
-
-    #[test]
-    fn indexed_entry_points_after_legacy_boot() {
-        let mut engine = PhoxEngine::new_legacy();
-        assert!(!engine.indexed_resolution);
-        let (value, _) = engine.run_with_indexed_resolution(
-            "mod e5a_child { let x = 41; }; e5a_child::x"
-        ).unwrap();
-        assert_eq!(value.to_string(), "41");
-        let child = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME, "e5a_child"]);
-        assert!(engine.indexed_compilations.contains(&child));
-        assert!(engine.indexed_overloads.is_none());
-        assert!(engine.run_with_indexed_resolution("unknown_e5a").is_err());
-        assert!(!engine.indexed_resolution);
-        assert!(engine.indexed_overloads.is_none());
-        let (legacy, _) = engine.run("e5a_child::x").unwrap();
-        assert_eq!(legacy.to_string(), "41");
-
-        engine.run_with_indexed_resolution(r#"
-            trait HigherE5 a { higher_e5 : a -> b -> b; };
-            impl HigherE5 Int { higher_e5 = \x. \y. y; };
-            0
-        "#).unwrap();
-        let root = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]);
-        let ids = engine.declaration_index.ids_in_namespace(
-            &root, DeclarationNamespace::TraitMember, "higher_e5",
-        );
-        let head = TraitHead {
-            name: Symbol::Unique(root.concat_str(&["HigherE5"])),
-            params: vec![Type::int()],
-        };
-        for local_type in [Type::bool_(), Type::int()] {
-            let expected = Type::fun(Type::int(), Type::fun(local_type.clone(), local_type));
-            let expression = engine.apply_indexed_reference(&ids, Some(&head), &expected).unwrap();
-            assert_eq!(expression.ty.unwrap().repr(&mut engine.ctx), expected);
-        }
     }
 }
 

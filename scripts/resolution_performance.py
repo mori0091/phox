@@ -22,8 +22,7 @@ def main():
     values = collections.defaultdict(list)
     results = {}
     for sample in range(args.samples):
-        # Alternate order to reduce systematic warm-up and load bias.
-        modes = ("legacy", "indexed") if sample % 2 == 0 else ("indexed", "legacy")
+        modes = ("indexed",)
         for mode in modes:
             log = output / f"{mode}-{sample}.log"
             with log.open("w") as stream:
@@ -41,17 +40,11 @@ def main():
                 values[mode, label, phase, sample].append(int(micros))
             print(f"{mode} sample {sample + 1} complete", flush=True)
     for label, phase in dict.fromkeys((label, phase) for _, label, phase, _ in values):
-        stats = []
-        for mode in ("legacy", "indexed"):
-            # Each independent process contributes its median for repeated runs.
-            samples = [statistics.median(values[mode, label, phase, i])
-                       for i in range(args.samples)]
-            stats.append((statistics.median(samples), min(samples), max(samples)))
-        old, new = stats
-        print(f"{label:15} {phase:6} legacy {old[0]/1000:9.2f} ms "
-              f"[{old[1]/1000:.2f},{old[2]/1000:.2f}]  "
-              f"indexed {new[0]/1000:9.2f} ms [{new[1]/1000:.2f},{new[2]/1000:.2f}]  "
-              f"{new[0]/old[0]:.2f}x")
+        samples = [statistics.median(values["indexed", label, phase, i])
+                   for i in range(args.samples)]
+        median, low, high = statistics.median(samples), min(samples), max(samples)
+        print(f"{label:15} {phase:6} indexed {median/1000:9.2f} ms "
+              f"[{low/1000:.2f},{high/1000:.2f}]")
     print(f"Raw logs: {output}")
 
 

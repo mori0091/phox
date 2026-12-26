@@ -6,15 +6,53 @@ E4a–E4e are complete through `96c7f01` (E4e-4). Stage 0–3 and Stage 4
 Steps A–D and E1–E4 are complete. E5a is complete and E5b has passed
 indexed regression verification. E5c is complete and approved.
 E5d and E6a–E6b are complete and approved.
-E6c–E6f have not started. Indexed compilation
-is the default; legacy remains explicitly available. Historical notes below
-describe the state at each earlier step.
+E6c is implemented, pending review. E6d–E6f have not started. Indexed
+compilation is now the sole compilation path. Historical notes below describe
+the state at each earlier step.
 
 The original Stage 5 type-environment integration is covered by E1–E4:
 provider kinds/schemes and candidate constraints. E5a revises the earlier
 selection-retention and indexed cache design. Original Stage 6 activation/removal is assigned to
 E5/E6. No original goal is dropped. See the
 [roadmap](module-resolution-refactoring-plan.md) for substeps and exit gates.
+
+### E6c — legacy compiler removed (pending review)
+
+Removed the legacy compiler, `src/resolve.rs` and `src/resolve/`, name-based
+overload inference and implementation application, the legacy specialization
+cache, and the name-indexed member scheme map. Compilation resolves through
+DeclarationIndex, ImportIndex and ReferenceResolution before inference.
+Application uses the inferred trait head and the name-resolution candidate
+set; matching, specialization and recursive application remain shared.
+
+The legacy-only comparison tests and switches were removed or adapted to
+exercise the indexed path. Language regression tests, candidate restriction,
+MPTC, polymorphism and recursive specialization remain. BootFixture remains
+available for the regression suite. E6d will review remaining migration names
+and adapters, and E6e will address test/feature and performance tooling cleanup.
+No indexed specialization cache was introduced.
+
+A historical import-route test now checks the indexed rejection of an inactive
+provider while still inspecting the retained index routes. REPL redefinition
+and rollback remain separate design work.
+
+Verification: the BootFixture run passed 15 library tests (63.56 s) and
+330 integration tests (76.25 s), with zero failures. The feature-free real
+boot/public API test passed (161.59 s). The release REPL evaluated a binding
+and a subsequent application to 0 and 42. `cargo check` and
+`git diff --check` passed. The first fixture run exposed one historical
+legacy-path assumption in a redefinition test; it now verifies indexed
+rejection and retained import routes.
+
+E6c review follow-up restored the impl-owner/import/local-shadowing test.
+The Starlet registry is checked in both directions after boot and later
+submissions. Literal values and types, let/let-rec residual evaluation, the
+deferred Eq bound and specialized member expression types are asserted.
+The reinforced BootFixture suite passed 16 library and 331 integration
+tests (0 failures). `cargo check` and diff checks passed.
+Legacy comparison tooling in the performance script remains an E6e cleanup
+item. Reconcile historical roadmap wording by E6f. No specialization cache
+was reintroduced.
 
 ### E6a — module and import processing separated
 

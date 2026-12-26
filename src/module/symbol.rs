@@ -28,7 +28,7 @@ impl Symbol {
     pub fn local<S: Into<String>>(name: S) -> Self {
         Symbol::Local(name.into())
     }
-    /// Symbol used by the legacy resolver and its type environment.
+    /// Symbol used for trait member type schemes.
     pub fn trait_member<S: Into<String>>(name: S) -> Self {
         Symbol::local(name)
     }

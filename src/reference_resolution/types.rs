@@ -166,7 +166,7 @@ impl<'a> TypeResolver<'a> {
                 RawVariant::Tuple(name, types) => {
                     let mut args = Vec::new();
                     for ty in types {
-                        // Match the legacy scope for undeclared variables in variants.
+                        // Use the declared parameter scope for each variant.
                         args.push(self.resolve_type(ty, &mut params.clone())?);
                     }
                     Variant::Tuple(self.declared_symbol(name), args)

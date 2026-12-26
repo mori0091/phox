@@ -1,6 +1,4 @@
 use crate::api::PhoxEngine;
-use crate::api::SpecializedCache;
-use crate::resolve::{resolve_expr, TyParMap};
 use crate::syntax::ast::*;
 use crate::typesys::*;
 use crate::module::*;
@@ -134,228 +132,18 @@ pub fn apply_trait_impls_expr(
         ExprBody::Var(Symbol::WithCandidates { .. }) => {
             return apply_indexed_or_marked_expr(phox, module, expr);
         }
-        ExprBody::Var(name) => {
-            if phox.get_infer_ctx(module).is_trait_member(name) {
-                let key = SpecializedCache::make_key(name, ty);
-                if let Some(cached_expr_inst_body) = (!phox.indexed_overloads_active()).then(|| phox.cache.query(&key)).flatten() {
-                    expr.body = cached_expr_inst_body.clone();
-                    return Ok(())
-                }
-
-                #[cfg(feature = "debug-log")]
-                {
-                    // log for debug
-                    let mod_path = module.borrow().path();
-                    let indent = " | ".repeat(mod_path.len());
-                    eprintln!("{indent} <method> {} : {}", name.pretty(), ty.pretty());
-                }
-
-                let candidates = phox.impl_env.iter().filter(|template| {
-                    template.scheme_ref().target.members.iter().any(|(sym, _, _)| sym == name)
-                }).cloned().collect::<Vec<_>>();
-                let matches = matching_impls(phox, candidates, |ctx, implementation| {
-                    implementation.members.iter().find(|(sym, _, _)| sym == name)
-                        .is_some_and(|(_, _, member_type)| ctx.ty.unify(member_type, ty).is_ok())
-                });
-                match matches.len() {
-                    0 => {
-                        // 実装が見つからない → 何もしない
-                        // 通常の変数参照なら infer_expr 側で処理される
-                    }
-                    1 => {
-                        let tmpl = matches.iter().next().unwrap();
-                        let typed_impl = specialize_impl(phox, tmpl, |implementation| {
-                            let (_, _, member_type) = implementation.members.iter()
-                                .find(|(sym, _, _)| sym == name).unwrap();
-                            vec![Constraint::type_eq(member_type, ty)]
-                        })?;
-                        let (_, expr_inst, _) = typed_impl.members.iter()
-                            .find(|(sym, _, _)| sym == name).unwrap();
-                        // This `expr_inst` would be a type-solved expression!
-                        let mut expr_inst = expr_inst.clone();
-                        {
-                            // Legacy templates still use the caller's resolution
-                            // environment. Indexed references are already resolved.
-                            if !phox.indexed_overloads_active() {
-                                let symbol_env = &mut phox.get_symbol_env(module);
-                                let param_map = &mut TyParMap::new();
-                                resolve_expr(phox, module, symbol_env, param_map, &mut expr_inst)?;
-                            }
-
-                            apply_trait_impls_expr(phox, module, &mut expr_inst)?;
-                        }
-                        if !phox.indexed_overloads_active() { phox.cache.register(key, expr_inst.body.clone()); }
-                        expr.body = expr_inst.body;
-                        // expr.ty は既に推論済みなのでそのままでOK
-                    }
-                    _ => {
-                        for tmpl in &matches {
-                            eprintln!("{}", tmpl.scheme_ref().pretty());
-                        }
-                        panic!();
-                    }
-                }
-            }
-            else if phox.starlet_env.is_starlet(&name) {
-                let key = SpecializedCache::make_key(name, ty);
-                if let Some(cached_expr_inst_body) = (!phox.indexed_overloads_active()).then(|| phox.cache.query(&key)).flatten() {
-                    expr.body = cached_expr_inst_body.clone();
-                    return Ok(())
-                }
-
-                #[cfg(feature = "debug-log")]
-                {
-                    // log for debug
-                    let mod_path = module.borrow().path();
-                    let indent = " | ".repeat(mod_path.len());
-                    eprintln!("{indent} <*let> {} : {}", name.pretty(), ty.pretty());
-                }
-
-                let mut matches = Vec::new();
-                let tmpls = phox.starlet_env.get_by_name(&name);
-                for tmpl in tmpls.iter() {
-                    let mut try_ctx = phox.ctx.clone();
-                    let sch = tmpl.fresh_copy(&mut try_ctx);
-                    let (_constraints, typed_starlet) = sch.instantiate(&mut try_ctx);
-                    let ty_inst = &typed_starlet.ty;
-                    if try_ctx.ty.unify(ty_inst, ty).is_ok() {
-                        matches.push(tmpl.clone());
-                    }
-                }
-                match matches.len() {
-                    0 => {
-                        return Err(Error::NoMatchingOverload(expr.clone()));
-                    }
-                    1 => {
-                        let tmpl = matches.first().unwrap();
-                        let sch = tmpl.fresh_copy(&mut phox.ctx);
-                        let (constraints, typed_starlet) = sch.instantiate(&mut phox.ctx);
-                        let expr_inst = &typed_starlet.expr;
-                        let ty_inst = &typed_starlet.ty;
-                        let mut cs = constraints.into_vec();
-                        cs.push(Constraint::type_eq(ty_inst, ty));
-                        solve(phox, cs)?;
-                        // This `expr_inst` would be a type-solved expression!
-                        let mut expr_inst = expr_inst.clone();
-                        {
-                            // Preserve the legacy template application path.
-                            if !phox.indexed_overloads_active() {
-                                let symbol_env = &mut phox.get_symbol_env(module);
-                                let param_map = &mut TyParMap::new();
-                                resolve_expr(phox, module, symbol_env, param_map, &mut expr_inst)?;
-                            }
-
-                            apply_trait_impls_expr(phox, module, &mut expr_inst)?;
-                        }
-                        if !phox.indexed_overloads_active() { phox.cache.register(key, expr_inst.body.clone()); }
-                        expr.body = expr_inst.body;
-                        // expr.ty は既に推論済みなのでそのままでOK
-                    }
-                    _ => {
-                        let name = name.clone();
-                        let candidates = matches.iter().map(|tmpl| {
-                            let sch = tmpl.scheme_ref();
-                            Scheme {
-                                vars: sch.vars.clone(),
-                                constraints: sch.constraints.clone(),
-                                target: sch.target.ty.clone(),
-                            }
-                        }).collect::<Vec<_>>();
-                        return Err(Error::AmbiguousVariable { name, candidates });
-                    }
-                }
-            }
-        }
+        ExprBody::Var(_) => {}
         ExprBody::RawTraitRecord(_) => {
             unreachable!()
         }
-        ExprBody::TraitRecord(head) => {
-            if matches!(expr.overload, Some(OverloadState::TraitRecord)) {
-                if phox.indexed_overloads_active() {
-                    return apply_indexed_or_marked_expr(phox, module, expr);
-                }
-                expr.overload = None;
-            }
-            // eprintln!("[apply] @{{{}}}: {}", head, ty.repr(&mut phox.ctx));
-            let key = SpecializedCache::make_key(&head.name, ty);
-            if let Some(cached_expr_inst_body) = (!phox.indexed_overloads_active()).then(|| phox.cache.query(&key)).flatten() {
-                expr.body = cached_expr_inst_body.clone();
-                return Ok(())
-            }
-
-            #[cfg(feature = "debug-log")]
-            {
-                // log for debug
-                let mod_path = module.borrow().path();
-                let indent = " | ".repeat(mod_path.len());
-                eprintln!("{indent} <trait-record> {} : {}", head.name.pretty(), ty.pretty());
-            }
-
-            let body = make_record_from_trait(phox, head, &ty.clone())?;
-            expr.body = body;
-
-            if !phox.indexed_overloads_active() {
-                let symbol_env = &mut phox.get_symbol_env(module);
-                let param_map = &mut TyParMap::new();
-                resolve_expr(phox, module, symbol_env, param_map, expr)?;
-            }
-
-            apply_trait_impls_expr(phox, module, expr)?;
-            if !phox.indexed_overloads_active() { phox.cache.register(key, expr.body.clone()); }
+        ExprBody::TraitRecord(_) => {
+            return apply_indexed_or_marked_expr(phox, module, expr);
         }
         ExprBody::Lit(_) => {}
     }
     // eprintln!("apply_trait_impls_expr (done)");
 
     Ok(())
-}
-
-pub fn make_record_from_trait(
-    phox: &mut PhoxEngine,
-    head: &TraitHead,
-    ty: &Type,
-) -> Result<ExprBody, Error> {
-    let candidates = phox.impl_env.get_by_name(&head.name);
-    let matches = matching_impls(phox, candidates, |ctx, implementation| {
-        ctx.ty.unify(&impl_record_type(implementation), ty).is_ok()
-    });
-    match matches.len() {
-        0 => {
-            // 実装が見つからない
-            Err(Error::MissingImpl(head.clone()))
-        }
-        1 => {
-            let imp = specialize_impl(phox, &matches[0], |implementation| {
-                vec![Constraint::type_eq(&impl_record_type(implementation), ty)]
-            })?;
-
-            let fields: Vec<(String, Expr)> = imp
-                .members
-                .iter()
-                .map(|(sym, e, _t)| (sym.to_string(), e.clone()))
-                .collect();
-
-            Ok(ExprBody::Record(fields))
-        }
-        _ => {
-            eprintln!("** make_record_from_trait ** {:?}", head);
-            let mut dummy_ctx = phox.ctx.clone();
-            let cands: Vec<_> = matches.into_iter().map(
-                |tmpl| {
-                    let sch = tmpl.fresh_copy(&mut dummy_ctx);
-                    Scheme {
-                        vars: vec![],
-                        constraints: sch.constraints,
-                        target: sch.target.head,
-                    }
-                }
-            ).collect();
-            Err(Error::AmbiguousImpl {
-                trait_head: head.clone(),
-                candidates: cands,
-            })
-        }
-    }
 }
 
 #[inline(never)]

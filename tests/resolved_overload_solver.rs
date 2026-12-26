@@ -39,12 +39,6 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].site, OverloadSiteId(1));
     assert_eq!(&selected[0].declaration, second.id());
-    let legacy = engine.impl_env.get_by_member_name(&Symbol::trait_member("solver_member_e3"));
-    let legacy_constraint = Constraint::overloaded(
-        &Symbol::trait_member("solver_member_e3"),
-        &Type::fun(Type::int(), Type::bool_()), &legacy,
-    );
-    assert!(solve_with_residual(&mut engine, vec![legacy_constraint]).unwrap().is_empty());
 
     let star_ids = engine.declaration_index().ids_in_namespace(&root, Ns::Starlet, "solver_star_e3");
     let mut starlets = StarletCandidates::default();
@@ -129,8 +123,7 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
     assert_eq!(count("RequiredE3"), 1);
     engine.ctx.clear_non_touchable();
 
-    // A selected impl can itself carry requirements. Compare the actual
-    // residuals from the legacy and resolved paths for a non-touchable head.
+    // A selected impl can itself carry requirements for a non-touchable head.
     engine.run(r#"
         trait SolverConstrainedE3 a { solver_constrained_e3 : a -> a -> Bool; };
         trait SolverOtherE3 a { solver_constrained_e3 : a -> a -> Bool; };
@@ -151,20 +144,23 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
     engine.ctx.set_non_touchable(&vars);
     let expected = Type::fun(head.clone(), Type::fun(head, Type::bool_()));
     let member = Symbol::trait_member("solver_constrained_e3");
-    let legacy = engine.impl_env.get_by_member_name(&member);
-    let legacy = Constraint::overloaded(&member, &expected, &legacy);
     let resolved = OverloadCandidate::resolved_constraint(
         &engine, OverloadSiteId(7), &member, &expected, &candidates,
     ).unwrap();
-    let old_pending = solve_with_residual(&mut engine, vec![legacy]).unwrap();
     let (new_pending, selected) = solve_with_residual_and_selections(&mut engine, vec![resolved]).unwrap();
     assert_eq!(selected.len(), 1);
     assert!(candidates.iter().any(|c| c.id() == &selected[0].declaration
         && matches!(c, OverloadCandidate::TraitMember { owner: o, .. } if o == &owner)));
-    assert!(!old_pending.is_empty());
-    let old_pending: Vec<_> = old_pending.iter().map(|c| c.repr(&mut engine.ctx)).collect();
     let new_pending: Vec<_> = new_pending.iter().map(|c| c.repr(&mut engine.ctx)).collect();
-    assert_eq!(old_pending, new_pending);
+    let [Constraint::Ty(TypeConstraint::TraitBound(bound))] = new_pending.as_slice() else {
+        panic!("expected exactly the deferred Eq bound, got {new_pending:?}");
+    };
+    assert_eq!(bound.name, Symbol::Unique(Path::absolute(vec!["core", "cmp", "Eq"])));
+    assert_eq!(bound.params.len(), 1);
+    let mut expected_vars = indexmap::IndexSet::new();
+    bound.params[0].free_vars(&mut engine.ctx, &mut expected_vars);
+    assert_eq!(expected_vars, vars);
+    assert_eq!(bound.params[0], implementation.target.head.params[0].repr(&mut engine.ctx));
     engine.ctx.clear_non_touchable();
 
     let ids = [first.id().clone(), second.id().clone(), star_ids[0].clone()];

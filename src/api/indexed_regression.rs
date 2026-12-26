@@ -13,7 +13,6 @@ struct BootFixture {
     starlet_env: StarletEnv,
     impl_env: ImplEnv,
     globals: vm::GlobalEnv,
-    cache: SpecializedCache,
     discovered_module_items: HashMap<Path, Vec<Item>>,
     declaration_index: DeclarationIndex,
     import_index: ImportIndex,
@@ -35,7 +34,6 @@ impl BootFixture {
             starlet_env: engine.starlet_env.clone(),
             impl_env: engine.impl_env.clone(),
             globals: engine.globals.clone(),
-            cache: engine.cache.clone(),
             discovered_module_items: engine.discovered_module_items.clone(),
             declaration_index: engine.declaration_index.clone(),
             import_index: engine.import_index.clone(),
@@ -44,7 +42,7 @@ impl BootFixture {
         }
     }
 
-    fn restore(&self, indexed: bool) -> PhoxEngine {
+    fn restore(&self) -> PhoxEngine {
         PhoxEngine {
             ctx: self.ctx.clone(),
             roots: RootModules::restore(&self.roots),
@@ -55,11 +53,9 @@ impl BootFixture {
             starlet_env: self.starlet_env.clone(),
             impl_env: self.impl_env.clone(),
             globals: self.globals.clone(),
-            cache: self.cache.clone(),
             discovered_module_items: self.discovered_module_items.clone(),
             declaration_index: self.declaration_index.clone(),
             import_index: self.import_index.clone(),
-            indexed_resolution: indexed,
             indexed_starlet_candidates: self.indexed_starlet_candidates.clone(),
             indexed_overloads: None,
             indexed_type_kinds: HashMap::new(),
@@ -68,10 +64,7 @@ impl BootFixture {
     }
 }
 
-pub(super) fn engine(indexed: bool) -> PhoxEngine {
+pub(super) fn engine() -> PhoxEngine {
     static INDEXED: OnceLock<BootFixture> = OnceLock::new();
-    static LEGACY: OnceLock<BootFixture> = OnceLock::new();
-    let fixture = if indexed { &INDEXED } else { &LEGACY };
-    fixture.get_or_init(|| BootFixture::capture(&PhoxEngine::boot_with_mode(indexed)))
-        .restore(indexed)
+    INDEXED.get_or_init(|| BootFixture::capture(&PhoxEngine::boot_real())).restore()
 }

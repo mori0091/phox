@@ -18,9 +18,6 @@ impl Constraint {
     pub fn trait_bound(head: &TraitHead) -> Self {
         Self::Ty(TypeConstraint::TraitBound(head.clone()))
     }
-    pub fn overloaded(name: &Symbol, ty: &Type, tmpls: &Vec<SchemeTemplate<Type>>) -> Self {
-        Self::Ty(TypeConstraint::Overloaded(name.clone(), ty.clone(), tmpls.clone()))
-    }
     pub fn resolved_overloaded(
         site: OverloadSiteId,
         name: &Symbol,

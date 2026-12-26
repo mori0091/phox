@@ -199,7 +199,7 @@ fn resolves_nested_type_shapes_with_shared_variables() {
 }
 
 #[test]
-fn declaration_parameter_scopes_follow_legacy_copies() {
+fn declaration_parameter_scopes_are_copied() {
     let declarations = Default::default();
     let imports = Default::default();
     let module = Path::absolute(vec!["test"]);
@@ -221,7 +221,7 @@ fn declaration_parameter_scopes_follow_legacy_copies() {
     };
     assert_eq!(args[0], Type::Var(resolved.params[0]));
     assert_eq!(args[0], args[1]);
-    // Legacy copies the declared parameter map for each constructor argument.
+    // Each constructor argument gets a copy of the declared parameter map.
     assert_ne!(args[2], args[3]);
 
     let member_type = RawType::Fun(Box::new(a), Box::new(b));

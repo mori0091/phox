@@ -151,16 +151,6 @@ impl Solver for TypeConstraint {
                     Ok(Response::Defered(vec![Constraint::Ty(self)]))
                 }
             }
-            TypeConstraint::Overloaded(sym, ty, sch_tmpls) => {
-                let repr_ty = ty.repr(&mut phox.ctx);
-                let cs = solve_overloaded(phox, &sym, &repr_ty, &sch_tmpls)?;
-                if repr_ty != *ty {
-                    Ok(Response::Progressed(cs))
-                }
-                else {
-                    Ok(Response::Defered(cs))
-                }
-            }
             TypeConstraint::ResolvedOverloaded(site, _, _, _, _) => Err(Error::UntrackedOverloadSelection(*site)),
         }
     }
@@ -193,28 +183,21 @@ impl Solver for TypeConstraint {
                     }
                 }
             },
-            TypeConstraint::Overloaded(sym, ty, sch_tmpls) => {
+            TypeConstraint::ResolvedOverloaded(_, sym, ty, candidates, _) => {
                 if ty.contains_type_var() {
                     Error::AmbiguousVariable {
                         name: sym,
-                        candidates: sch_tmpls
-                            .iter()
-                            .map(|tmpl| tmpl.fresh_copy(&mut phox.ctx))
-                            .collect(),
+                        candidates: candidates.iter().map(|candidate| candidate.scheme.fresh_copy(&mut phox.ctx)).collect(),
                     }
-                }
-                else {
+                } else {
                     Error::NoMatchingOverload(Expr {
-                        span: (0,0), // \TODO unused yet
+                        span: (0, 0),
                         body: ExprBody::Var(sym),
                         ty: Some(ty),
                         ty_annotated: None,
                         overload: None,
                     })
                 }
-            },
-            TypeConstraint::ResolvedOverloaded(_, sym, ty, candidates, _) => {
-                TypeConstraint::Overloaded(sym, ty, candidates.into_iter().map(|candidate| candidate.scheme).collect()).error(phox)
             }
         }
     }
@@ -286,29 +269,6 @@ fn lookup_impls_by_trait_head(
     candidates
 }
 
-fn solve_overloaded(
-    phox: &mut PhoxEngine,
-    sym: &Symbol,
-    ty: &Type,
-    sch_tmpls: &Vec<SchemeTemplate<Type>>,
-) -> Result<Vec<Constraint>, Error> {
-    let matches = matching_overloads(phox, ty, sch_tmpls.iter());
-    if matches.is_empty() {
-        return Err(Error::NoMatchingOverload(Expr {
-            span: (0,0),
-            body: ExprBody::Var(sym.clone()),
-            ty: Some(ty.clone()),
-            ty_annotated: None,
-            overload: None,
-        }));
-    }
-    if matches.len() > 1 {
-        let tmpls = matches.into_iter().map(|i| sch_tmpls[i].clone()).collect();
-        return Ok(vec![Constraint::overloaded(sym, ty, &tmpls)]);
-    }
-    apply_overload_scheme(phox, ty, &sch_tmpls[matches[0]], false)
-}
-
 fn matching_overloads<'a>(
     phox: &mut PhoxEngine,
     ty: &Type,
@@ -324,18 +284,6 @@ fn matching_overloads<'a>(
         }
     }
     candidates
-}
-
-fn apply_overload_scheme(
-    phox: &mut PhoxEngine,
-    ty: &Type,
-    template: &SchemeTemplate<Type>,
-    include_primary: bool,
-) -> Result<Vec<Constraint>, Error> {
-    let winner = template.fresh_copy(&mut phox.ctx);
-    let (constraints, ty_inst) = winner.instantiate(&mut phox.ctx);
-    phox.ctx.ty.unify(ty, &ty_inst)?;
-    Ok(if include_primary { constraints.into_vec() } else { constraints.into_vec_for_trait_record() })
 }
 
 fn solve_resolved_overloaded(

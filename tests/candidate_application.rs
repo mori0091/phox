@@ -5,8 +5,7 @@ use phox::api::{
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::TypeResolver;
 use phox::syntax::ast::{Expr, ExprBody, Lit, TypedStarlet};
-use phox::typesys::{apply_trait_impls_expr, make_record_from_trait, solve, Constraint, Scheme, SchemeTemplate, Type, TypeContext};
-use phox::api::SpecializedCache;
+use phox::typesys::{Scheme, SchemeTemplate, Type, TypeContext};
 
 fn integer_body(expr: &Expr) -> i64 {
     match &expr.body {
@@ -80,32 +79,6 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
     assert_eq!(applied.owner, Some(owner("E3Bool")));
     assert_eq!(integer_body(&applied.expression), 22);
 
-    // Compare the standalone application with the legacy expression path.
-    let module = engine.roots.get("__main__").unwrap();
-    let member = Symbol::trait_member("e3_shared");
-    let mut legacy = Expr {
-        span: (0, 0),
-        body: ExprBody::Var(member.clone()),
-        ty: Some(bool_type.clone()),
-        ty_annotated: None,
-        overload: None,
-    };
-    apply_trait_impls_expr(&mut engine, &module, &mut legacy).unwrap();
-    assert_eq!(integer_body(&legacy), integer_body(&applied.expression));
-
-    // A legacy cache entry has no candidate identity. The standalone
-    // adapter must not use it to reintroduce an excluded owner.
-    let key = SpecializedCache::make_key(&member, &bool_type);
-    engine.cache.register(key, parse_expr(r"\x. 999").unwrap().body);
-    assert_eq!(
-        engine.apply_overload_candidates(&restricted, &bool_type),
-        Err(ApplyError::NoMatchingCandidate)
-    );
-    assert_eq!(
-        integer_body(&engine.apply_overload_candidates(&both, &bool_type).unwrap().expression),
-        22
-    );
-
     // Each field identifies the head type. All fields must come from one impl.
     let mut types = TypeContext::new();
     for (source, expected) in [
@@ -136,13 +109,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
         };
         let get = |name: &str| integer_body(&fields.iter().find(|(n, _)| n == name).unwrap().1);
         assert_eq!([get("e3_left"), get("e3_right")], expected);
-        let ExprBody::Record(legacy_fields) =
-            make_record_from_trait(&mut engine, &head, &record_type).unwrap()
-        else {
-            panic!("expected legacy record")
-        };
-        let legacy_get = |name: &str| integer_body(&legacy_fields.iter().find(|(n, _)| n == name).unwrap().1);
-        assert_eq!([legacy_get("e3_left"), legacy_get("e3_right")], expected);
+
     }
 
     let choices = engine
@@ -169,13 +136,6 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
         .overload_candidates(&choices[..1], &registry)
         .unwrap();
     let all = engine.overload_candidates(&choices, &registry).unwrap();
-    let symbol = owner("e3_choice");
-    let schemes = first.iter().map(|c| c.inference_scheme()).collect();
-    assert!(solve(
-        &mut engine,
-        vec![Constraint::overloaded(&symbol, &types[1], &schemes)]
-    )
-    .is_err());
     assert_eq!(
         engine.constrain_overload_candidates(&first, &types[1]),
         Err(ApplyError::NoMatchingCandidate)
@@ -194,14 +154,4 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
     assert_eq!(applied.id, choices[1]);
     assert_eq!(applied.expression.body, parse_expr(bodies[1]).unwrap().body);
 
-    let mut legacy_starlet = Expr {
-        span: (0, 0),
-        body: ExprBody::Var(symbol),
-        ty: Some(types[1].clone()),
-        ty_annotated: None,
-        overload: None,
-    };
-    apply_trait_impls_expr(&mut engine, &module, &mut legacy_starlet).unwrap();
-    assert_eq!(integer_body(&legacy_starlet), 61);
-    assert_eq!(integer_body(&applied.expression), integer_body(&legacy_starlet));
 }

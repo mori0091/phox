@@ -628,7 +628,7 @@ pub(super) fn build(
             }
         }
     }
-    // The legacy module declaration installs this implicit import in children.
+    // Module compilation installs this implicit import in children.
     let implicit_prelude = !matches!(root.first(), Some(PathComponent::Name(name)) if name == "core" || name == "prelude");
     let prelude = Path::absolute(vec!["prelude"]);
     if implicit_prelude && modules.contains(&prelude) {

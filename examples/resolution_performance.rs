@@ -2,20 +2,15 @@
 use phox::api::PhoxEngine;
 use std::time::Instant;
 
-fn run(engine: &mut PhoxEngine, indexed: bool, source: &str) -> (String, String) {
-    let result = if indexed {
-        engine.run_with_indexed_resolution(source)
-    } else {
-        engine.run_with_legacy_resolution(source)
-    };
-    let (value, ty) = result.unwrap_or_else(|e| panic!("{source}: {e:?}"));
+fn run(engine: &mut PhoxEngine, source: &str) -> (String, String) {
+    let (value, ty) = engine.run(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
     (value.to_string(), ty.to_string())
 }
 
-fn measure(engine: &mut PhoxEngine, indexed: bool, label: &str, source: &str, repeats: usize) {
+fn measure(engine: &mut PhoxEngine, label: &str, source: &str, repeats: usize) {
     for n in 0..=repeats {
         let start = Instant::now();
-        let (value, ty) = run(engine, indexed, source);
+        let (value, ty) = run(engine, source);
         let elapsed = start.elapsed().as_micros();
         println!(
             "MEASURE\t{label}\t{}\t{elapsed}\t{value:?}\t{ty:?}",
@@ -25,16 +20,11 @@ fn measure(engine: &mut PhoxEngine, indexed: bool, label: &str, source: &str, re
 }
 
 fn main() {
-    let indexed = match std::env::args().nth(1).as_deref() {
-        Some("indexed") => true,
-        Some("legacy") => false,
-        _ => panic!("expected indexed or legacy"),
-    };
     let start = Instant::now();
-    let mut engine = PhoxEngine::new_uncached_for_performance(indexed);
+    let mut engine = PhoxEngine::new_real_for_performance();
     println!("MEASURE\tboot\tfirst\t{}", start.elapsed().as_micros());
 
-    measure(&mut engine, indexed, "expression", "1 + 2", 5);
+    measure(&mut engine, "expression", "1 + 2", 5);
     let definitions = r#"
         mod perf_provider { let id_perf = \x. x; };
         trait PerfTrait a { perf_member : a -> Int; };
@@ -44,7 +34,7 @@ fn main() {
         0
     "#;
     let start = Instant::now();
-    let (value, ty) = run(&mut engine, indexed, definitions);
+    let (value, ty) = run(&mut engine, definitions);
     println!(
         "MEASURE\tdefinitions\tfirst\t{}\t{value:?}\t{ty:?}",
         start.elapsed().as_micros()
@@ -58,7 +48,7 @@ fn main() {
             } else {
                 format!("let perf_value_{n}_{i} = imported_perf_{n} {i}; perf_value_{n}_{i}")
             };
-            result = run(&mut engine, indexed, &source);
+            result = run(&mut engine, &source);
         }
         let (value, ty) = result;
         println!(
@@ -67,18 +57,16 @@ fn main() {
             start.elapsed().as_micros()
         );
     }
-    measure(&mut engine, indexed, "trait_member", "perf_member 7", 5);
-    measure(&mut engine, indexed, "starlet", "perf_outer 7", 5);
+    measure(&mut engine, "trait_member", "perf_member 7", 5);
+    measure(&mut engine, "starlet", "perf_outer 7", 5);
     measure(
         &mut engine,
-        indexed,
         "trait_record",
         "(@{PerfTrait Int}).perf_member 7",
         5,
     );
     measure(
         &mut engine,
-        indexed,
         "parser",
         r#"::core::parser::parse ::core::parser::text_parser::digit (::core::stream::text "7")"#,
         5,

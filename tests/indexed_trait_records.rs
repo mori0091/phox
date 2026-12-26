@@ -14,7 +14,7 @@ fn indexed_records_specialize_one_impl_across_templates() {
         impl GenericRecordE4d (Option a) { gp = \x. 10; };
         0
     "#;
-    engine.run_with_indexed_resolution(definitions).unwrap();
+    engine.run(definitions).unwrap();
     let templates = r#"
         *let record_e4d = \x. { let y = (x) : a; @{RecordE4d a} };
         *let nested_e4d = \x. record_e4d x;
@@ -28,7 +28,7 @@ fn indexed_records_specialize_one_impl_across_templates() {
         };
         0
     "#;
-    engine.run_with_indexed_resolution(templates).unwrap();
+    engine.run(templates).unwrap();
     let source = r#"
         let a = @{MultiRecordE4d Int Bool};
         let b = @{MultiRecordE4d Bool Int};
@@ -39,16 +39,13 @@ fn indexed_records_specialize_one_impl_across_templates() {
         (a.mp 0, a.mq true, b.mp true, b.mq 0,
          c.rp 0, c.rq 0, d.rp true, d.rq true, e.rp 0, wp (Some 1), g.gp (Some 1))
     "#;
-    let (value, ty) = engine.run_with_indexed_resolution(source).unwrap();
+    let (value, ty) = engine.run(source).unwrap();
     assert_eq!(value.to_string(), "(5, 6, 7, 8, 1, 2, 3, 4, 1, 9, 10)");
     assert_eq!(ty.to_string(), "(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)");
-    let (legacy, legacy_ty) = engine.run_with_legacy_resolution(source).unwrap();
-    assert_eq!(value.to_string(), legacy.to_string());
-    assert_eq!(ty.to_string(), legacy_ty.to_string());
-    let error = engine.run_with_indexed_resolution("@{RecordE4d (Int -> Int)}").unwrap_err();
+    let error = engine.run("@{RecordE4d (Int -> Int)}").unwrap_err();
     assert!(matches!(error, phox::error::Error::MissingImpl(_)), "{error:?}");
     for source in ["record_e4d ()", "nested_e4d ()", "wp (Some ())"] {
-        let error = engine.run_with_indexed_resolution(source).unwrap_err();
+        let error = engine.run(source).unwrap_err();
         assert!(matches!(error, phox::error::Error::MissingImpl(_)), "{source}: {error:?}");
     }
 }

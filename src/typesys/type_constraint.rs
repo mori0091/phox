@@ -27,10 +27,9 @@ pub enum TypeConstraint {
     TypeEq(Type, Type),
     // -- for MPTC (`trait`/`impl`) and Overloaded Function Template (`*let`) --
     TraitBound(TraitHead),
-    Overloaded(Symbol, Type, Vec<SchemeTemplate<Type>>),
     /// Name resolution has restricted the candidates. Keep each declaration
     /// paired with its scheme while the solver narrows the set. The flag
-    /// records the legacy singleton path before any narrowing.
+    /// records the original singleton path before any narrowing.
     ResolvedOverloaded(OverloadSiteId, Symbol, Type, Vec<ResolvedOverloadCandidate>, bool),
 }
 
@@ -45,10 +44,6 @@ impl FreeVars for TypeConstraint {
             Self::TypeEq(t1, t2) => {
                 t1.free_vars(ctx, acc);
                 t2.free_vars(ctx, acc);
-            }
-            Self::Overloaded(_sym, ty, _sch_tmpls) => {
-                ty.free_vars(ctx, acc);
-                // \NOTE Don't touch _sch_tmpls: Vec<SchemeTemplate<Type>>
             }
             Self::ResolvedOverloaded(_, _, ty, _, _) => ty.free_vars(ctx, acc),
         }
@@ -65,9 +60,6 @@ impl Repr for TypeConstraint {
             }
             Self::TypeEq(t1, t2) => {
                 Self::TypeEq(t1.repr(ctx), t2.repr(ctx))
-            }
-            Self::Overloaded(sym, ty, sch_tmpls) => {
-                Self::Overloaded(sym.clone(), ty.repr(ctx), sch_tmpls.clone())
             }
             Self::ResolvedOverloaded(site, sym, ty, candidates, single) => {
                 Self::ResolvedOverloaded(*site, sym.clone(), ty.repr(ctx), candidates.clone(), *single)
@@ -90,12 +82,6 @@ impl ApplySubst for TypeConstraint {
                 let t2 = t2.apply_subst(subst);
                 Self::TypeEq(t1, t2)
             },
-            Self::Overloaded(sym, ty, sch_tmpls) => {
-                let sym = sym.clone();
-                let ty = ty.apply_subst(subst);
-                let sch_tmpls = sch_tmpls.clone();
-                Self::Overloaded(sym, ty, sch_tmpls)
-            },
             Self::ResolvedOverloaded(site, sym, ty, candidates, single) => {
                 Self::ResolvedOverloaded(*site, sym.clone(), ty.apply_subst(subst), candidates.clone(), *single)
             }
@@ -117,12 +103,6 @@ impl RenameForPretty for TypeConstraint {
                 let t2 = t2.rename_var(map);
                 Self::TypeEq(t1, t2)
             },
-            Self::Overloaded(sym, ty, sch_tmpls) => {
-                let sym = sym.clone();
-                let ty = ty.rename_var(map);
-                let sch_tmpls = sch_tmpls.clone();
-                Self::Overloaded(sym, ty, sch_tmpls)
-            },
             Self::ResolvedOverloaded(site, sym, ty, candidates, single) => {
                 Self::ResolvedOverloaded(*site, sym.clone(), ty.rename_var(map), candidates.clone(), *single)
             }
@@ -142,9 +122,6 @@ impl Pretty for TypeConstraint {
             Self::TypeEq(t1, t2) => {
                 format!("{} == {}", t1.pretty(), t2.pretty())
             },
-            Self::Overloaded(sym, _ty, _sch_tmpls) => {
-                format!("<overloaded {}>", sym.pretty())
-            },
             Self::ResolvedOverloaded(_, sym, _, _, _) => format!("<overloaded {}>", sym.pretty()),
         }
     }
@@ -161,9 +138,6 @@ impl fmt::Display for TypeConstraint {
             }
             Self::TypeEq(t1, t2) => {
                 write!(f, "{} == {}", t1, t2)
-            },
-            Self::Overloaded(sym, _ty, _sch_tmpls) => {
-                write!(f, "<overloaded {}>", sym.pretty())
             },
             Self::ResolvedOverloaded(_, sym, _, _, _) => write!(f, "<overloaded {}>", sym.pretty()),
         }

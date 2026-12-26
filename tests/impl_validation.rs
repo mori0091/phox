@@ -95,9 +95,4 @@ fn signatures_and_head_overlap_follow_the_same_rules() {
     assert!(matches!(engine.run(r#"impl PairCheckE3 (PairE3 b b) { pair_e3 = \x. x; }; 0"#),
         Err(Error::OverlappingImpl { .. })));
 
-    // The legacy item API can resolve declarations without indexing a source.
-    let module = engine.roots.get("__main__").unwrap();
-    let mut items = parse_items("trait DirectE3 a { direct_e3 : a -> a; }; impl DirectE3 Int { direct_e3 = \\x. x; };").unwrap();
-    engine.resolve_item(&module, &mut items[0]).unwrap();
-    engine.resolve_item(&module, &mut items[1]).unwrap();
 }

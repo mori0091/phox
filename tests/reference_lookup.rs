@@ -5,7 +5,7 @@ use phox::reference_resolution::{lookup, lookup_path, ReferenceLookup};
 #[test]
 fn local_declarations_shadow_implicit_prelude_names() {
     let mut engine = PhoxEngine::new();
-    let (value, _) = engine.run_with_indexed_resolution(r#"
+    let (value, _) = engine.run(r#"
         mod facade_e5b {
             let id = 2;
         };
@@ -18,7 +18,7 @@ fn local_declarations_shadow_implicit_prelude_names() {
 #[test]
 fn explicit_import_precedes_implicit_prelude_names() {
     let mut engine = PhoxEngine::new();
-    let (value, _) = engine.run_with_indexed_resolution(r#"
+    let (value, _) = engine.run(r#"
         mod provider_e5b { let id = 9; };
         use provider_e5b::id;
         id
@@ -29,7 +29,7 @@ fn explicit_import_precedes_implicit_prelude_names() {
 #[test]
 fn looks_up_namespaces_imports_and_qualified_paths() {
     let mut engine = PhoxEngine::new();
-    // Index construction precedes legacy compilation, which may reject the
+    // Index construction precedes compilation, which may reject the
     // deliberately conflicting import in `bad`.
     let _ = engine.run(
         r#"

@@ -31,13 +31,4 @@ impl StarletEnv {
     pub fn is_starlet(&self, name: &Symbol) -> bool {
         self.iter().any(|tmpl| tmpl.scheme_ref().target.name == *name)
     }
-    pub fn get_by_name(&self, name: &Symbol) -> Vec<SchemeTemplate<TypedStarlet>> {
-        let mut tmpls = Vec::new();
-        for tmpl in self.iter() {
-            if tmpl.scheme_ref().target.name == *name {
-                tmpls.push(tmpl.clone());
-            }
-        }
-        tmpls
-    }
 }

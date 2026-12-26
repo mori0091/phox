@@ -294,7 +294,7 @@ impl Resolver<'_> {
         if candidates.is_empty() {
             return Err(ResolutionError::Unknown(path));
         }
-        // Legacy lookup uses an ordinary symbol before falling back to a
+        // Ordinary symbols take precedence over a
         // trait member. Starlets sharing that exact global symbol are
         // recognized first by inference. Distinct providers across these
         // namespaces have no established selection rule.

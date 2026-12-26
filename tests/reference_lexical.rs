@@ -303,7 +303,7 @@ fn globals_constructors_methods_and_shadowing() {
     ));
 
     // A global value and a Starlet with the same canonical symbol use the
-    // Starlet in the legacy inference path.
+    // Starlet candidate under the established namespace rule.
     let _ = engine.run("let mixed = 1; *let mixed = \\x. x; 0");
     let result = resolve_expression(
         engine.declaration_index(),

@@ -159,7 +159,8 @@ fn resolves_repl_submissions_with_redefinitions_and_frozen_reexports() {
     "#;
     // This test inspects the historical import routes. Using the retired
     // provider in an indexed expression is separately rejected.
-    engine.run_with_legacy_resolution(third).unwrap();
+    let error = engine.run(third).unwrap_err();
+    assert!(error.to_string().contains("inactive indexed provider"), "{error}");
     let declarations = engine.declaration_index();
     let imports = engine.import_index();
     let find = |name: &str| match lookup(declarations, imports, &root, name, Ns::Value) {

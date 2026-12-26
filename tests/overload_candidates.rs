@@ -5,7 +5,7 @@ use phox::api::{
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, ReferenceLookup};
 use phox::syntax::ast::TypedStarlet;
-use phox::typesys::{solve, Constraint, Scheme, SchemeTemplate, Type};
+use phox::typesys::{Constraint, Scheme, SchemeTemplate, Type};
 
 #[test]
 fn candidates_preserve_owner_occurrence_and_typed_starlet_body() {
@@ -112,10 +112,13 @@ fn candidates_preserve_owner_occurrence_and_typed_starlet_body() {
             template.scheme_ref().constraints
         );
     }
-    let constraint = Constraint::overloaded(
+    let constraint = Constraint::resolved_overloaded(
+        phox::typesys::OverloadSiteId(0),
         &Symbol::Unique(root.concat_str(&["e3_choice"])),
         &Type::fun(Type::int(), Type::int()),
-        &schemes,
+        choices.iter().cloned().zip(schemes).collect(),
     );
-    solve(&mut engine, vec![constraint]).unwrap();
+    let (pending, selected) = phox::typesys::solve_with_residual_and_selections(&mut engine, vec![constraint]).unwrap();
+    assert!(pending.is_empty());
+    assert_eq!(selected[0].declaration, choices[0]);
 }

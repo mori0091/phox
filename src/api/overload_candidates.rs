@@ -21,26 +21,17 @@ pub enum OverloadCandidateError {
 }
 
 /// Typed Starlet occurrences must be associated while their source identity
-/// is known. The existing StarletEnv only indexes templates by symbol.
+/// is known. StarletEnv does not distinguish declarations by occurrence.
 #[derive(Default)]
 #[cfg_attr(feature = "indexed-regression", derive(Clone))]
 pub struct StarletCandidates {
     templates: HashMap<DeclarationId, SchemeTemplate<TypedStarlet>>,
-    registration_errors: Vec<String>,
 }
 
 impl StarletCandidates {
-    pub(super) fn note_registration_error(&mut self, error: String) {
-        self.registration_errors.push(error);
-    }
-
     #[cfg(test)]
     pub(super) fn template(&self, id: &DeclarationId) -> Option<&SchemeTemplate<TypedStarlet>> {
         self.templates.get(id)
-    }
-
-    pub(super) fn registration_errors(&self) -> &[String] {
-        &self.registration_errors
     }
 
     pub fn register(
@@ -102,8 +93,7 @@ impl OverloadCandidate {
                     if declaration.namespace == DeclarationNamespace::TraitMember
                         && declaration.owner.as_ref() == Some(owner) =>
                 {
-                    // Legacy inference obtains member schemes from impls.
-                    // Restrict that lookup to the resolved owner.
+                    // Restrict implementation schemes to the resolved owner.
                     let member = Symbol::trait_member(&declaration.name);
                     for implementation in engine.impl_env.get_by_name(owner) {
                         let scheme = implementation.scheme_ref().get_member_scheme(&member)

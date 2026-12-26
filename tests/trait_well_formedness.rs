@@ -65,12 +65,12 @@ fn new_resolver_checks_trait_parameters_before_resolving() {
 }
 
 #[test]
-fn legacy_resolver_rejects_unused_trait_parameters_but_accepts_phantom_adt() {
+fn rejects_unused_trait_parameters_but_accepts_phantom_adt() {
     let mut engine = PhoxEngine::new();
     engine
         .run("type PhantomE3 a = PhantomE3; trait SplitE3 a b { first_e3 : a -> a; second_e3 : b -> b; }; 0")
         .unwrap();
-    let result = engine.run_with_legacy_resolution("trait BadE3 a b { bad_e3 : Int; }; 0");
+    let result = engine.run("trait BadE3 a b { bad_e3 : Int; }; 0");
     assert!(matches!(
         result,
         Err(Error::UnusedTraitParameters { trait_name, parameters })
