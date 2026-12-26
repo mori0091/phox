@@ -136,34 +136,3 @@ fn submission_conflicts_are_checked_before_engine_or_cache_changes() {
     assert_eq!(engine.run("allowed_choice true").unwrap().0.to_string(), "true");
     assert_eq!(engine.run("shadow").unwrap().0.to_string(), "1");
 }
-
-#[test]
-fn file_backed_nested_conflicts_leave_submission_state_untouched() {
-    use phox::module::{Module, ModuleExt};
-    struct Fixture(std::path::PathBuf);
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    let name = format!("e6e5_conflict_fixture_{}", std::process::id());
-    let dir = std::path::PathBuf::from(&name);
-    std::fs::create_dir(&dir).unwrap();
-    let _fixture = Fixture(dir.clone());
-    std::fs::write(
-        dir.join("outer.phx"),
-        "mod inner { type First = Shared; type Second = Shared; }; 0",
-    ).unwrap();
-
-    let mut engine = test_support::engine();
-    engine.run(r"*let file_conflict_id = \x. x; let before_file_conflict = 7; 0").unwrap();
-    engine.run("file_conflict_id 1").unwrap();
-    let module = Module::new_root(&name);
-    engine.roots.add(module.clone());
-    let error = engine.run_mod(&module, "mod outer; 0").unwrap_err().to_string();
-    assert!(error.contains("duplicate Declaration(ValueConstructor)") && error.contains("inner"), "{error}");
-    assert!(module.get_submod("outer").is_none());
-    assert!(engine.declaration_index().ids_named(&module.borrow().path(), "Shared").is_empty());
-    assert_eq!(engine.run("file_conflict_id before_file_conflict").unwrap().0.to_string(), "7");
-}

@@ -395,6 +395,41 @@ mod tests {
     }
 
     #[test]
+    fn file_backed_nested_conflicts_leave_submission_state_untouched() {
+        use crate::module::{Module, ModuleExt};
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let name = format!("e6e5_conflict_fixture_{}", std::process::id());
+        let dir = std::path::PathBuf::from(&name);
+        std::fs::create_dir(&dir).unwrap();
+        let _fixture = Fixture(dir.clone());
+        std::fs::write(
+            dir.join("outer.phx"),
+            "mod inner { type First = Shared; type Second = Shared; }; 0",
+        ).unwrap();
+
+        let mut engine = PhoxEngine::with_boot_fixture();
+        engine.run(r"*let file_conflict_id = \x. x; let before_file_conflict = 7; 0").unwrap();
+        engine.run("file_conflict_id 1").unwrap();
+        let module = Module::new_root(&name);
+        engine.roots.add(module.clone());
+        let error = engine.run_mod(&module, "mod outer; 0").unwrap_err().to_string();
+        assert!(error.contains("duplicate Declaration(ValueConstructor)") && error.contains("inner"), "{error}");
+        assert!(module.get_submod("outer").is_none());
+        let nested = module.borrow().path().concat_str(&["outer", "inner"]);
+        assert!(engine.declaration_index().declarations_in(&nested).is_empty());
+        let ((value, _), stats) = measure_specializations_mode(CacheMode::Engine, true, ||
+            engine.run("file_conflict_id before_file_conflict").unwrap());
+        assert_eq!(value.to_string(), "7");
+        assert!(stats.starlet.hits > 0, "{stats:?}");
+    }
+
+    #[test]
     fn nested_registration_clears_after_child_application() {
         let mut engine = PhoxEngine::with_boot_fixture();
         engine.run(r"*let nested_id = \x. x; 0").unwrap();

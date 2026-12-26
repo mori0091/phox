@@ -270,7 +270,7 @@ impl<'a> TypeResolver<'a> {
     }
 
     /// Resolve an ordinary item while retaining the providers selected by
-    /// lexical lookup. Intended for the opt-in compiler bridge.
+    /// lexical lookup.
     pub(crate) fn resolve_ordinary_item_with_providers(
         &mut self,
         item: &Item,

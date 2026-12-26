@@ -5,8 +5,7 @@
 Stage 0–3 and Stage 4 / Steps A–E4 are complete. E4e-4 is committed
 as `96c7f01`. E5a–E5d are complete, including regression, performance and
 default-activation verification. E6a–E6c are complete and approved. The indexed
-compiler is the sole path. E6d and E6e are complete and approved. E6e.5 is implemented pending
-review; E6f has not started.
+compiler is the sole path. E6d and E6e are complete and approved. E6e.5 is complete (d673257); E6f is complete. The module resolution refactoring is complete.
 
 The original Stage 5 (imported type information) is covered by E1–E4:
 provider identity, kind/scheme transfer, candidate constraints, selected
@@ -67,12 +66,11 @@ E6d — Complete. Simplified compilation naming and state,
 removed the duplicate candidate-query API and resolved-AST preflight walk.
 E6e — Complete. Explicit test fixtures preserve real default
 boot, and the performance tool lives in tools/ as an opt-in Cargo binary.
-E6e.5 — Engine-scoped cache and common submission entry implemented pending
-review. Preflight failures retain the cache. Declaration-bearing submissions use
+E6e.5 — Complete (d673257). Engine-scoped cache and common submission entry. Preflight failures retain the cache. Declaration-bearing submissions use
 temporary caches; failures after mutation clear the retained cache. Conflicting
 global redefinitions are rejected independently of caching. Failed declaration
 rollback remains a separate known issue. Preserve candidate and constraint checks.
-E6f — Run final performance and regression checks and reconcile documentation. Review and commit each stage separately.
+E6f — Complete. Final regression, real boot, release performance, dependency audit and documentation review are complete. CI uses the fixture-based regression suite and runs doctests separately.
 
 ### Completion and boundaries
 
@@ -85,11 +83,13 @@ Detailed substeps may change following investigation.
 
 ## Historical plan
 
+The following stage-by-stage proposals describe the original migration. Current behavior is documented in the design and handoff. In particular, the former opt-in path and selection-retention proposals were superseded, and the Engine-scoped cache was introduced in E6e.5.
+
 ## Design boundaries
 
 - `mod` builds the module tree and discovers source/inline modules. It does not itself create a compile dependency.
 - `use` imports or re-exports names and aliases. Import cycles within one root are allowed.
-- Only cycles crossing root modules are rejected. A root is equivalent to a Rust crate for this rule.
+- Cycles crossing root modules are forbidden by specification. Dedicated enforcement of this boundary is not yet implemented. A root is equivalent to a Rust crate for this rule.
 - Name resolution runs before type checking and produces canonical symbols.
 - Reuse the existing AST, `Symbol::Unique(Path)`, `TypeDef`, `NamedImpl`, and `NamedStarlet` wherever practical.
 - Do not build a compile dependency graph or refresh the AST wholesale in this work.

@@ -7,8 +7,93 @@ Steps A–D and E1–E4 are complete. E5a is complete and E5b has passed
 indexed regression verification. E5c is complete and approved.
 E5d and E6a–E6b are complete and approved.
 E6c and E6d are complete and approved.
-E6e is complete and approved. E6e.5 is implemented pending review; E6f has not started. Indexed compilation is the sole compilation path.
-Historical notes below describe the state at each earlier step.
+E6e is complete and approved. E6e.5 was approved and committed as `d673257`. E6f is approved and complete. Indexed compilation is the sole compilation path. The refactoring is complete.
+Historical notes below describe the state at each earlier step, including superseded proposals.
+
+## E6f — final verification (complete)
+
+### Release performance
+
+`python3 scripts/resolution_performance.py --samples 3 --stats` ran sequentially
+with no regression tests running. Each timing sample performed a real boot;
+statistics ran in separate processes. Values are medians of three process
+medians. Repeats use five samples per process except parse_test, which has one
+repeat. The tool checked matching values and types across modes and processes.
+Wall time was 1362.21 s. Raw logs are in
+`target/resolution-performance/e65-*.log`. The measurement host and load can
+vary between runs.
+
+| Workload | Phase | Off ms | Items ms | Engine ms | Engine range ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| boot | first | 39966.65 | 34985.23 | 32590.26 | 30911.90–33832.15 |
+| expression | first | 200.95 | 234.88 | 222.25 | 201.13–222.82 |
+| expression | repeat | 205.73 | 222.64 | 201.57 | 195.68–217.62 |
+| definitions | first | 206.11 | 204.89 | 201.30 | 181.53–202.96 |
+| repl8 | first | 1247.64 | 1390.61 | 1257.47 | 1256.06–1291.45 |
+| repl8 | repeat | 1302.58 | 1337.87 | 1299.49 | 1269.96–1317.49 |
+| trait_member | first | 216.44 | 278.57 | 208.10 | 206.89–221.23 |
+| trait_member | repeat | 211.15 | 220.15 | 189.90 | 177.81–198.46 |
+| starlet | first | 168.32 | 181.16 | 184.68 | 176.81–230.69 |
+| starlet | repeat | 177.66 | 184.40 | 181.51 | 174.56–189.59 |
+| trait_record | first | 203.78 | 198.40 | 221.59 | 198.25–226.58 |
+| trait_record | repeat | 201.30 | 205.26 | 172.89 | 163.10–175.05 |
+| parser | first | 169.22 | 189.01 | 188.89 | 169.82–192.60 |
+| parser | repeat | 175.59 | 180.34 | 173.89 | 169.70–185.94 |
+| parse_test | first | 46733.00 | 28677.63 | 28394.05 | 24387.09–30464.19 |
+| parse_test | repeat | 49845.00 | 26999.49 | 7833.80 | 7403.75–8962.09 |
+
+Engine cache statistics from the separate pass
+
+| Kind | Searches | Hits | Misses | Hit rate | Open key | Peak entries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Starlet | 109 | 60 | 49 | 55.0% | 8 | 29 |
+| Method | 203 | 143 | 60 | 70.4% | 0 | 20 |
+| Record | 79 | 25 | 54 | 31.6% | 10 | 26 |
+
+Items hit rates were 39.9%, 59.7%, and 23.6% respectively. Off mode has
+no cache searches. Engine retained 54 entries after the distinct-type workload
+and still 54 after its repetition. Final RSS across timing runs was
+101128–101324 KiB for Engine, 93944–94048 KiB for Items, and
+93988–94216 KiB for Off. RSS includes the whole process. This bounded workload
+does not establish a long-session memory limit.
+
+The previous E6e.5 comparison found parse_test repeat medians of 7.97 s before
+and 8.75 s after cleanup. The new Engine median is 7.83 s with a 7.40–8.96 s
+range. The earlier ranges overlap this run. These are separate measurement
+sessions, so the results do not isolate a causal difference. The earlier
+10% slowdown is not stable in these samples. No optimization was made.
+
+The design permits cycles within a root and forbids cycles across roots. Cycle detection handles re-export paths; dedicated root-boundary enforcement is not implemented. Block-local use is outside the current specification.
+
+The original Stage 5 and Stage 6 goals are covered by Stage 4 / E1–E6.
+The compiler resolves declarations and candidate sets before inference.
+Inference records the inferred trait head; implementation application selects
+within the resolved candidates and specializes using the expected member type.
+Trait records use one impl. No persistent inference-time impl selection is kept.
+The Engine-scoped cache preserves candidate and constraint checks and is
+cleared at declaration-bearing submission boundaries or after mutating failures.
+
+The file-backed conflict regression now checks the actual nested module index
+path and a subsequent cache hit. BootFixture remains a detached test fixture;
+production boot is exercised separately.
+
+### Deferred work
+
+- Failed declarations may remain indexed. Transactional rollback and REPL reset
+  require separate design work.
+- Long-session cache memory bounds and further name resolution, indexing and
+  application performance work remain independent improvements.
+- Global redefinition is rejected, with the established namespace, owner,
+  overload and lexical-shadowing rules retained.
+
+### Verification
+
+The final fixture run passed 24 library and 336 integration tests, with one
+ignored known-issue test and no failures (112.88 s including build).
+A feature-free real-boot public API test passed (137.34 s including build).
+The release REPL returned 3, 41, 42 and 43 as expected and recovered from an
+unknown name. Both cargo checks passed. The doctest command passed with no
+doctests. CI now uses the fixture regression suite and runs doctests separately. The final CI-equivalent release run passed 24 library and 336 integration tests, with one ignored and no failures (126.84 s including build). Release doctests passed with zero tests; cargo check passed. The CI workflow runs the fixture suite and doctests separately.
 
 The original Stage 5 type-environment integration is covered by E1–E4:
 provider kinds/schemes and candidate constraints. E5a revises the earlier

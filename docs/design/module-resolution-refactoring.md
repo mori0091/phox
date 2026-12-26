@@ -1,68 +1,29 @@
-# モジュール処理と名前解決の再設計
+# モジュール処理と名前解決
 
-## 現在の工程
+## 現行設計
 
-Stage 0〜3 および Stage 4 / Step A〜E4 は完了。indexed 経路は opt-in
-で、旧経路がデフォルト。E5 で標準化と全件回帰・性能確認を行い、
-E6 で旧経路を段階的に廃止する。当初の Stage 5 の型情報統合は E1〜E4
-に、Stage 6 の有効化と廃止は E5・E6 に統合した。工程の詳細は
-[計画](module-resolution-refactoring-plan.md)、実装状況は
-[handoff](module-resolution-refactoring-handoff.md) を参照。
+Stage 0〜3 と Stage 4 の Step A〜E6e.5 は実施済み。E6f の最終検証と文書整理を完了し、全工程を完了した。唯一のコンパイル経路は独立した名前解決を使用する経路である。進捗は[計画](module-resolution-refactoring-plan.md)、検証結果と申し送りは[handoff](module-resolution-refactoring-handoff.md)を参照。
 
-以下の実装状況・未決事項は初期設計時の記録を含む。現在の進捗と
-確定規則は上記計画および handoff を優先する。
+## 責務
 
-## 現在の確定方針
+- `mod` は inline／file-backed module を発見する。`use` は import、再公開、alias を表す。発見順とコンパイル・評価順は区別する。依存グラフによる並べ替えは行わない。
+- `DeclarationIndex` は module、namespace、宣言 occurrence、canonical symbol、origin、trait member の owner を保持する。Starlet の同名 overload は別の宣言として識別する。
+- `ImportIndex` は binding と解決済み provider、再公開経路、競合・未解決情報を保持する。名前解決は `ReferenceResolution` で lexical scope、namespace、import、owner を考慮して参照先または候補集合を決める。
+- `run`、`run_mod`、`run_items` は共通の submission 処理を使用する。事前検査と discovery の後に索引を構築し、子 module は発見・索引構築済みの AST を使う。bootstrap の builtin は登録時に索引と型環境へ登録する。
+- 型推論は解決済み候補の範囲で制約を解く。trait head は推論結果として保持する。実装適用時には候補を限定して照合・特殊化し、trait record は単一 impl の全 member から構築する。推論時の impl 選択結果を template に永続化する方式は撤回した。
+- 特殊化キャッシュは Engine 単位で保持する。type、trait、impl、Starlet、module を含む submission では入口でクリアし、子も含め一時キャッシュを使用する。環境変更後の失敗ではクリアし、parse・事前検査の失敗では維持する。低レベル環境を直接変更する場合は事前に `clear_specialization_cache()` を呼ぶ。候補照合・制約検査はキャッシュヒットでも省略しない。
+- 同一 module・namespace の競合する通常宣言と module 再定義は事前に拒否する。合法な Starlet overload、異なる namespace・trait owner、非競合 impl、lexical shadowing は許容する。trait head の各パラメータは member 型の集合に現れる必要があり、member 固有の多相型変数も許容する。ADT の phantom type は許容する。
 
-この節を本設計書の規範とする。段階ごとの作業計画は [module-resolution-refactoring-plan.md](module-resolution-refactoring-plan.md) に記載する。
+## import の仕様と実装境界
 
-- `mod` は module tree の親子関係を作り、inline／file-backed module を発見する。`mod` 自体はコンパイル依存を表さない。
-- `use` は名前を import／re-export し、alias を登録する。`use` の循環は同一 root 内なら許容する。root module を跨ぐ循環は禁止する。
-- コンパイル依存グラフの構築は現在の作業目標に含めない。
-- module のトップレベル宣言（`type`、`trait`、`let`、`let rec`、`*let`、bootstrap 宣言）が名前空間の宣言を提供する。
-- 名前解決は型検査より前に独立して実行し、後続の型検査が canonical symbol を使えるようにする。
-- 既存 AST、`Symbol::Unique(Path)`、`TypeDef`、`NamedImpl`、`NamedStarlet`、型推論・trait impl 適用を可能な範囲で維持する。
-- block-local `use` は現在の仕様対象に含めない。
+同一 root 内の `use` の循環は許容する。索引は再公開経路を探索し、循環を記録しながら到達可能な provider を扱う。root module を跨ぐ `use` の循環は禁止する仕様とする。現行の循環検出は経路の循環を扱うが、root 境界を跨ぐ循環の禁止を専用に検証する処理は未実装である。block-local `use` は現在の仕様対象外とする。block 内宣言は名前解決時に拒否する。
 
-## 現行実装の事実
+## 検証と境界
 
-### Module とコンパイル経路
+`test-fixtures` は実 boot 結果から独立した Engine を復元する回帰テスト用機能で、製品の boot は変更しない。`performance-tools` は開発用測定バイナリを有効化する。測定は実 boot を使用する。
 
-`Module` は親子 module tree と `using` alias を持つ。`resolve_decl` の `Decl::Mod` は子を作り、AST または `.phx` を読み込み、子に `run_items` を実行した後、親へ `use name;` を合成する。`run_items` は compile、lower、評価をまとめて行う。
+コンパイルはトランザクションではない。失敗後の索引残存と rollback、REPL reset、長時間セッションのキャッシュ上限、さらなる性能改善は独立した課題とする。公開 AST 入力はパーサー相当の不変条件を満たすことを前提とする。
 
-Stage 1 で `run_mod` に discovery prepass が加わり、子 AST を保持して `resolve_decl` に渡す。これにより通常の `run_mod` 経路で子 source の再 parse を避ける。子のコンパイル順・評価順は現行の再帰処理のままである。
+## 設計の経緯
 
-### 名前解決と型情報
-
-`resolve_symbol_relative` は `SymbolEnv`、module alias、trait member、module-local symbol の順に扱う。`resolve_symbol_absolute` は module tree と symbol／型環境を調べ、symbol を解決すると同時に kind／type scheme／trait member scheme を importer にコピーする。
-
-型定義は `RawTypeDef` から `TypeDef` へ、impl は `RawImpl` から `NamedImpl` へ、`*let` は `RawStarlet` から `NamedStarlet` へ変換される。`Symbol::Unique(Path)` は canonical symbol として利用できるが、trait member は現在 `Symbol::Local(name)` であり、trait owner を symbol 自体に含まない。
-
-### Bootstrap と宣言登録
-
-`PhoxEngine::new_core` は source を実行する前に `bootstrap` を呼ぶ。primitive type と builtin function は `SymbolEnv`／`InferCtx` に登録されるが、従来の環境には宣言 origin の記録がない。
-
-通常の type／constructor 登録は `InferCtx` の map insert で同一 symbol の値を置き換える。value scheme も `put_type_scheme` で map に入る。trait member schemes は set に追加され、同名 member を持つ別 trait も現行の名前表現では同じ local symbol 名になり得る。`StarletEnv` は scheme 表現を key にし、同名異型 overload を保持する一方、同一 scheme の重複登録は conflict とする。
-
-## 名前解決前処理の目標
-
-1. `mod` をたどって module tree と全 AST を発見する。
-2. module／namespace／名前から宣言を検索できる declaration index を構築する。source と bootstrap の origin を記録し、trait member には owner trait を別途保持する。
-3. `use` の import／re-export／alias binding を index から解決する。同一 root 内の import cycle は受け入れる。
-4. 値、constructor、pattern、type、trait、impl などの参照を canonical symbol に解決してから、既存型検査へ渡す。
-
-この処理ではコンパイル依存順を計算しない。名前の存在・provider の識別と、型情報の受け渡しは別段階に保つ。
-
-## 現在の Stage 2 設計
-
-`DeclarationIndex` は module ごとの宣言 entry を保持する。各 entry は namespace、name、symbol、origin を持つ。trait member は現行の `Symbol::trait_member(name)` を保ちつつ、owner trait を別情報で記録する。lookup は重複 entry を保持して返し、index 自体は新しい重複判定規則を導入しない。
-
-bootstrap 宣言は engine の bootstrap 登録時に index へ追加される。source 宣言は discovery 済み AST から記録される。複数回の `run_mod`／`run` に対する source entry の置換・蓄積方針は、既存環境の再利用・上書き挙動と整合させる必要があり、未決である。
-
-## 未決事項
-
-- root を跨ぐ `use` 循環を、どの root model／API で検査するか。現行 `RootModules` は root を保持するが、宣言 provider の跨 root 参照を明示管理しない。
-- DeclarationIndex の source entry を複数回の `run_mod` で置換するか累積するか。既存 resolver は環境ごとに map overwrite、set insertion、global overload 登録を使い分けるため、一律の重複規則は置けない。
-- trait member の同名宣言は異なる owner を保持できるが、現行 resolver／型環境は member symbol を名前だけで表す。Stage 3 以降で owner 情報をどこまで名前解決に反映するかは、既存意味論を変えない範囲で決める。
-- impl／`*let` の provider と可視範囲は engine-global environment にある。名前解決前処理で module-scoped 可視性を新設するかは別途判断する。
-- file module の重複 `mod`、同一 module 内重複宣言、異 namespace 同名宣言の診断仕様は未定義であり、index は現時点で拒否しない。
+当初は旧 Resolver と新経路を併用して比較し、推論時の実装選択を保持する案も実装した。Stage 5・6 の目標は Stage 4 の E1〜E6 に統合した。E5a で選択結果の永続化を撤回し、E6c で旧経路を撤去した。E6e.5 で候補照合を維持する Engine 単位のキャッシュを導入した。旧方式の測定・調査記録は handoff と性能評価文書に残す。
