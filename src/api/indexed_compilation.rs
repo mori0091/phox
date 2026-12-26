@@ -460,7 +460,7 @@ impl PhoxEngine {
         }
         if let Some(named) = named_trait {
             register_symbol(self, module, &named.name);
-            crate::resolve::register_named_trait(self, module, named);
+            register_named_trait(self, module, named);
         }
         match &resolved.body {
             ItemBody::Decl(Decl::NamedStarlet(starlet)) => {
@@ -507,13 +507,19 @@ impl PhoxEngine {
         let starlet_ids = self.source_starlet_ids(module, items)?;
         let mut last = None;
         for ((item, binding_ids), starlet_id) in items.iter_mut().zip(bindings).zip(starlet_ids) {
-            // Module and import setup must retain the existing execution order.
-            // Their resolver invokes run_items recursively for child modules.
-            if matches!(item.body, ItemBody::Decl(Decl::Mod(..) | Decl::Use(_))) {
-                if let ItemBody::Decl(Decl::Use(glob)) = &item.body {
-                    self.clear_shadowed_prelude_aliases(module, glob);
+            // Module execution and import registration retain source order.
+            match &mut item.body {
+                ItemBody::Decl(Decl::Mod(name, children)) => {
+                    module_compilation::compile_module(self, module, name, children)?;
                 }
-                self.resolve_item(module, item)?;
+                ItemBody::Decl(Decl::Use(glob)) => {
+                    self.clear_shadowed_prelude_aliases(module, glob);
+                    let mut symbols = self.get_symbol_env(module);
+                    module_compilation::register_import(self, module, &mut symbols, glob)?;
+                }
+                _ => {}
+            }
+            if matches!(item.body, ItemBody::Decl(Decl::Mod(..) | Decl::Use(_))) {
                 let ty = self.infer_item(module, item)?;
                 register_item(self, module, item)?;
                 last = Some(ty);

@@ -39,13 +39,9 @@ pub use decl_type_def::*;
 
 mod decl_trait;
 use decl_trait::*;
-pub(crate) use decl_trait::register_named_trait;
 
 mod decl_impl;
 use decl_impl::*;
 
 mod decl_starlet;
 use decl_starlet::*;
-
-mod stmt_use;
-use stmt_use::*;

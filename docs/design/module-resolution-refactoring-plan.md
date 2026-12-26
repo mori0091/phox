@@ -5,7 +5,8 @@
 Stage 0–3 and Stage 4 / Steps A–E4 are complete. E4e-4 is committed
 as `96c7f01`. Indexed compilation is the default and legacy remains
 explicitly available. E5a–E5d are complete, including indexed regression,
-performance and default-activation verification. Step E6 has not started.
+performance and default-activation verification. E6a is complete and approved.
+E6b–E6f have not started.
 
 The original Stage 5 (imported type information) is covered by E1–E4:
 provider identity, kind/scheme transfer, candidate constraints, selected
@@ -54,6 +55,18 @@ reviewable units. Retain shared inference, solver, registration and lowering.
 Remove migration-only comparisons while preserving language regressions.
 Run the full suite, cargo check and diff checks, repeat performance checks if
 affected, and update design and handoff. E6 completion closes the refactoring.
+
+E6a — Complete. Module creation, import registration and recursive compilation
+are shared independently of legacy resolution. Source order is preserved.
+E6b — Separate bootstrap, builtin and shared inference dependencies on the
+legacy resolver. Retain the legacy path until its callers can be removed.
+E6c — Remove the legacy compilation path, implementation application,
+SpecializedCache and resolver together in dependency order. Retain indexed
+traversal and specialization.
+E6d — Remove remaining mode switches, legacy entry points and migration
+adapters. E6e — Adapt the permanent BootFixture, tests,
+features and performance tools. E6f — Run final regression and documentation
+checks. Review and commit each stage separately.
 
 ### Completion and boundaries
 

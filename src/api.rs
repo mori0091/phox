@@ -27,6 +27,7 @@ mod candidate_application;
 mod overload_candidates;
 mod provider_types;
 mod indexed_compilation;
+pub(crate) mod module_compilation;
 #[cfg(feature = "indexed-regression")]
 mod indexed_regression;
 #[cfg(test)]

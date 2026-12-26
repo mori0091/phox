@@ -5,7 +5,8 @@
 E4a–E4e are complete through `96c7f01` (E4e-4). Stage 0–3 and Stage 4
 Steps A–D and E1–E4 are complete. E5a is complete and E5b has passed
 indexed regression verification. E5c is complete and approved.
-E5d is complete and approved. E6 has not started. Indexed compilation
+E5d and E6a are complete and approved.
+E6b–E6f have not started. Indexed compilation
 is the default; legacy remains explicitly available. Historical notes below
 describe the state at each earlier step.
 
@@ -14,6 +15,47 @@ provider kinds/schemes and candidate constraints. E5a revises the earlier
 selection-retention and indexed cache design. Original Stage 6 activation/removal is assigned to
 E5/E6. No original goal is dropped. See the
 [roadmap](module-resolution-refactoring-plan.md) for substeps and exit gates.
+
+### E6a — module and import processing separated
+
+Indexed compilation now calls `api::module_compilation::compile_module` and
+`register_import` directly. Legacy declaration resolution delegates to the
+same functions. Module creation, implicit prelude registration, discovered or
+file-backed items, recursive `run_items`, and parent alias registration retain
+their source order. Import registration transfers provider metadata through
+the shared `register_external_provider`; it does not invoke legacy symbol
+resolution. Trait registration is shared in `typesys/register.rs`.
+
+Indexed expression and declaration lookup remains in ReferenceResolution.
+Legacy `resolve_item` and `resolve_symbol` remain available for explicit legacy
+compilation and comparisons. Legacy application still calls `resolve_expr`.
+Shared inference of `ExprBody::Builtin` still calls `make_symbol` in
+`typesys/infer.rs`; this is a remaining dependency on the old symbol resolver,
+not module/use processing. Review its builtin registration assumptions when
+removing legacy resolution in E6b.
+The shared module/import registration, provider metadata transfer and trait
+registration must remain when removing legacy resolution.
+
+Import equivalence review confirmed that existing local symbols take
+precedence. Re-export aliases are followed in order and resolved symbols are
+cached for each traversed path. If a provider symbol exists but has no type,
+kind, trait or Starlet metadata, both paths return `UnknownPath` without trying
+the alias branch. After `add_alias` succeeds, the same nonempty relative name
+resolves to its registered alias, with no intervening removal.
+
+E6b will detach bootstrap, builtins and shared inference from legacy name
+resolution. E6c will remove legacy compilation, implementation application,
+SpecializedCache and the legacy resolver in dependency order. Legacy application
+calls `resolve_expr`, and the legacy compiler needs both, so neither can be
+removed independently while keeping that path usable. E6d will clean up
+remaining mode switches, public legacy wrappers and migration adapters.
+E6e and E6f retain the roadmap scope.
+
+E6a verification passed 25 library and 330 indexed regression tests, with
+0 failures (186.51 s wall time including build). A separate feature-free real
+indexed boot and entry-point test passed (1 test, 95.95 s including build).
+The suite covers imports, re-exports, inline and file modules and submissions.
+E6b–E6f have not started.
 
 ### E5 investigation and sequence
 

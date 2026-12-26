@@ -89,3 +89,37 @@ pub fn register_decl(
         }
     }
 }
+
+use std::collections::BTreeSet;
+use crate::reference_resolution::NamedTrait;
+
+/// Register an already resolved trait. Both resolution paths use the same
+/// head variables and member scheme construction.
+pub(crate) fn register_named_trait(phox: &mut PhoxEngine, module: &RefModule, named: &NamedTrait) {
+    let vars: Vec<_> = named.params.iter().copied().map(Var::Ty).collect();
+    let head = TraitHead {
+        name: named.name.clone(),
+        params: named.params.iter().copied().map(Type::Var).collect(),
+    };
+    let Symbol::Unique(path) = &named.name else { unreachable!() };
+    let name = path.last().unwrap().to_string();
+    {
+        let mut module = module.borrow_mut();
+        module.trait_arities.insert(name.clone(), named.params.len());
+        module.trait_members.insert(name, named.members.iter().map(|(s, _)| s.to_string()).collect());
+    }
+    let icx = &mut phox.get_infer_ctx(module);
+    for (symbol, ty) in &named.members {
+        let Symbol::Method(name) = symbol else { unreachable!() };
+        // Member-local polymorphic variables are quantified together with
+        // the head, but remain independent between member declarations.
+        let mut member_vars: indexmap::IndexSet<Var> = vars.iter().copied().collect();
+        ty.free_vars(&mut phox.ctx, &mut member_vars);
+        let scheme = TypeScheme {
+            vars: member_vars.into_iter().collect(),
+            constraints: ConstraintSet { primary: Some(Box::new(head.clone())), requires: BTreeSet::new() },
+            target: ty.clone(),
+        };
+        icx.put_trait_member_scheme(Symbol::trait_member(name), SchemeTemplate::new(scheme));
+    }
+}
