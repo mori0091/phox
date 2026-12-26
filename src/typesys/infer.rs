@@ -3,7 +3,6 @@ use indexmap::IndexMap;
 use indexmap::IndexSet;
 
 use crate::api::PhoxEngine;
-use crate::resolve::make_symbol;
 use crate::syntax::ast::*;
 use crate::module::*;
 use super::*;
@@ -497,9 +496,13 @@ pub fn infer_expr(
         ExprBody::Lit(Lit::U64(_))  => (Type::u64_(), vec![]),
 
         ExprBody::Builtin(f) => {
-            let symbol_env = &mut phox.get_symbol_env(module);
-            let sym = make_symbol(phox, module, symbol_env, f.name())?;
-            let scheme = icx.get_type_scheme(&sym).unwrap();
+            // Builtins are registered once in core during bootstrap. Their
+            // identity is independent of the module containing this expression.
+            let core = Path::absolute(vec!["core"]);
+            let sym = Symbol::Unique(core.concat_str(&[f.name()]));
+            let scheme = phox.module_infer_ctxs.get(&core)
+                .and_then(|ctx| ctx.get_type_scheme(&sym))
+                .expect("bootstrap registers every builtin type");
             let (cs, ty) = scheme.instantiate(&mut phox.ctx);
             (ty, cs.into_vec())
         }

@@ -595,6 +595,25 @@ impl PhoxEngine {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn indexed_application_uses_resolved_legacy_template() {
+        let mut engine = PhoxEngine::new_legacy();
+        engine.run(r#"
+            mod legacy_template_e6b {
+                let hidden = 40;
+                *let add_hidden = \x. hidden + x;
+            };
+            0
+        "#).unwrap();
+        let (legacy, legacy_ty) = engine.run("legacy_template_e6b::add_hidden 2").unwrap();
+        let (indexed, indexed_ty) = engine.run_with_indexed_resolution(
+            "legacy_template_e6b::add_hidden 2"
+        ).unwrap();
+        assert_eq!(indexed.to_string(), "42");
+        assert_eq!(indexed.to_string(), legacy.to_string());
+        assert_eq!(indexed_ty.to_string(), legacy_ty.to_string());
+    }
+
+    #[test]
     fn probe_e4d3_requires_chain() {
         use super::*;
         let mut engine = PhoxEngine::new_legacy();

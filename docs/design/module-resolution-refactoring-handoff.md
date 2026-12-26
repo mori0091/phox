@@ -5,8 +5,8 @@
 E4a–E4e are complete through `96c7f01` (E4e-4). Stage 0–3 and Stage 4
 Steps A–D and E1–E4 are complete. E5a is complete and E5b has passed
 indexed regression verification. E5c is complete and approved.
-E5d and E6a are complete and approved.
-E6b–E6f have not started. Indexed compilation
+E5d and E6a–E6b are complete and approved.
+E6c–E6f have not started. Indexed compilation
 is the default; legacy remains explicitly available. Historical notes below
 describe the state at each earlier step.
 
@@ -29,10 +29,8 @@ resolution. Trait registration is shared in `typesys/register.rs`.
 Indexed expression and declaration lookup remains in ReferenceResolution.
 Legacy `resolve_item` and `resolve_symbol` remain available for explicit legacy
 compilation and comparisons. Legacy application still calls `resolve_expr`.
-Shared inference of `ExprBody::Builtin` still calls `make_symbol` in
-`typesys/infer.rs`; this is a remaining dependency on the old symbol resolver,
-not module/use processing. Review its builtin registration assumptions when
-removing legacy resolution in E6b.
+At E6a, shared inference of `ExprBody::Builtin` still called `make_symbol`.
+E6b removed that dependency along with bootstrap and indexed application calls.
 The shared module/import registration, provider metadata transfer and trait
 registration must remain when removing legacy resolution.
 
@@ -43,7 +41,7 @@ kind, trait or Starlet metadata, both paths return `UnknownPath` without trying
 the alias branch. After `add_alias` succeeds, the same nonempty relative name
 resolves to its registered alias, with no intervening removal.
 
-E6b will detach bootstrap, builtins and shared inference from legacy name
+E6b detached bootstrap, builtins and shared inference from legacy name
 resolution. E6c will remove legacy compilation, implementation application,
 SpecializedCache and the legacy resolver in dependency order. Legacy application
 calls `resolve_expr`, and the legacy compiler needs both, so neither can be
@@ -55,7 +53,29 @@ E6a verification passed 25 library and 330 indexed regression tests, with
 0 failures (186.51 s wall time including build). A separate feature-free real
 indexed boot and entry-point test passed (1 test, 95.95 s including build).
 The suite covers imports, re-exports, inline and file modules and submissions.
-E6b–E6f have not started.
+### E6b — indexed path detached from legacy resolution (approved)
+
+Bootstrap now registers the known core names directly in the symbol environment
+and declaration index, then resolves builtin signatures through `TypeResolver`
+against the registered primitive types. Kinds and schemes are still stored in
+the core inference environment. `ExprBody::Builtin` uses the canonical core
+symbol and retrieves its scheme there, without looking up a caller-local name.
+
+Indexed application already has resolved references. The three legacy
+`resolve_expr` calls in shared application are now restricted to the legacy
+path. Legacy compilation and its cache remain available. Indexed resolution,
+provider transfer, inference, the solver and specialization remain shared
+where appropriate. Static inspection found no legacy resolver call on the
+normal indexed path. The remaining `resolve_item` and `resolve_expr` calls
+belong to the explicit legacy branches and comparison tests.
+
+Verification passed 26 library and 330 indexed regression tests, with no
+failures (91.41 s and 84.86 s test time). The feature-free real indexed boot
+test passed in 100.06 s wall time including build. A focused test covered
+every builtin scheme without local imports; another verified a legacy-defined
+template used by indexed compilation against legacy evaluation (48.60 s test
+time). The full suite preceded this last added test. `cargo check` and
+`git diff --check` passed. E6c has not started.
 
 ### E5 investigation and sequence
 

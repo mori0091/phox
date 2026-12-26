@@ -1,6 +1,6 @@
 use crate::api::PhoxEngine;
 use crate::api::SpecializedCache;
-use crate::resolve::*;
+use crate::resolve::{resolve_expr, TyParMap};
 use crate::syntax::ast::*;
 use crate::typesys::*;
 use crate::module::*;
@@ -174,20 +174,13 @@ pub fn apply_trait_impls_expr(
                         // This `expr_inst` would be a type-solved expression!
                         let mut expr_inst = expr_inst.clone();
                         {
-                            // NOTE:
-                            //
-                            // The inference and application (baking) of `impl`
-                            // member implementations occurs within the
-                            // environment of the module where the
-                            // implementation is defined.
-                            //
-                            // However, since the expression may reference
-                            // symbols not exported to the calling environment,
-                            // it currently needs to be resolved again in the
-                            // calling environment.
-                            let symbol_env = &mut phox.get_symbol_env(module);
-                            let param_map = &mut TyParMap::new();
-                            resolve_expr(phox, module, symbol_env, param_map, &mut expr_inst)?;
+                            // Legacy templates still use the caller's resolution
+                            // environment. Indexed references are already resolved.
+                            if !phox.indexed_overloads_active() {
+                                let symbol_env = &mut phox.get_symbol_env(module);
+                                let param_map = &mut TyParMap::new();
+                                resolve_expr(phox, module, symbol_env, param_map, &mut expr_inst)?;
+                            }
 
                             apply_trait_impls_expr(phox, module, &mut expr_inst)?;
                         }
@@ -245,20 +238,12 @@ pub fn apply_trait_impls_expr(
                         // This `expr_inst` would be a type-solved expression!
                         let mut expr_inst = expr_inst.clone();
                         {
-                            // NOTE:
-                            //
-                            // The inference and application (baking) of `impl`
-                            // member implementations occurs within the
-                            // environment of the module where the
-                            // implementation is defined.
-                            //
-                            // However, since the expression may reference
-                            // symbols not exported to the calling environment,
-                            // it currently needs to be resolved again in the
-                            // calling environment.
-                            let symbol_env = &mut phox.get_symbol_env(module);
-                            let param_map = &mut TyParMap::new();
-                            resolve_expr(phox, module, symbol_env, param_map, &mut expr_inst)?;
+                            // Preserve the legacy template application path.
+                            if !phox.indexed_overloads_active() {
+                                let symbol_env = &mut phox.get_symbol_env(module);
+                                let param_map = &mut TyParMap::new();
+                                resolve_expr(phox, module, symbol_env, param_map, &mut expr_inst)?;
+                            }
 
                             apply_trait_impls_expr(phox, module, &mut expr_inst)?;
                         }
@@ -309,9 +294,11 @@ pub fn apply_trait_impls_expr(
             let body = make_record_from_trait(phox, head, &ty.clone())?;
             expr.body = body;
 
-            let symbol_env = &mut phox.get_symbol_env(module);
-            let param_map = &mut TyParMap::new();
-            resolve_expr(phox, module, symbol_env, param_map, expr)?;
+            if !phox.indexed_overloads_active() {
+                let symbol_env = &mut phox.get_symbol_env(module);
+                let param_map = &mut TyParMap::new();
+                resolve_expr(phox, module, symbol_env, param_map, expr)?;
+            }
 
             apply_trait_impls_expr(phox, module, expr)?;
             if !phox.indexed_overloads_active() { phox.cache.register(key, expr.body.clone()); }
