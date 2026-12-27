@@ -240,3 +240,121 @@ CI と同じ `cargo build -r`、`cargo test -r --features test-fixtures --lib --
 - **S3b-R2。** 多相な `relay!` が多相な `id!` を呼ぶテンプレートを既存のテスト用入口で推論し、`Int` と `Bool` の両方で特殊化した。各階層で本体の由来、パターン、引数・戻り値型、overload の確定、pure／impure／評価対象外の属性を検証する。キャッシュ無効時、4 件の miss 時、具体化済みの入れ子ごと再利用する 2 件の外側 hit 時の AST が等価であることも確認する。この検証に伴う特殊化処理の変更はない。
 
 Stage 3b と S3b-R1・R2 は正式承認済み。Stage 3 は完了した。
+
+## Stage 4a の調査と Stage 4b の実装案
+
+### 現行経路と責務
+
+- `src/api.rs` の `run_prepared_items` は、`compile_prepared_items` で名前解決・型推論・制約解決・選択確定・特殊化を完了し、`lower_items` で `CoreIR::lower` と `VMIR::lower` を呼ぶ。生成されたグローバル定義を engine に加え、`eval_code` が `VM::run` にトップレベルのコードを渡す。`module_compilation.rs::compile_module` も子に同じ処理を使う。
+- `src/coreir.rs::lower_global_item` は `NamedType` から構築子グローバルを生成し、トップレベルの束縛をグローバルに、評価項目を `expressions` に置く。`SchStarlet` は遅延特殊化用の宣言なのでコードを生成しない。これは手続き定義にも適用し、手続きが使われる位置でのみ特殊化済みの定義を変換する。`lower_expr` が `Abs`、`App`、`Match` を対応する Core IR に写し、`lower_local_items` がブロックを `Let`／`LetRec` の列にする。
+- `src/vmir.rs::lower_expr` は `Local` を環境末尾から検索して de Bruijn index にする。パターンは `lower_pat` が走査し、VM の `match_pat` が同じパターン順で束縛を追加する。変数パターンの `Lam` は引数アドレスを束縛し、複合パターンの `Lam` は `Code::lam_p1` で受け取った値を `Match` する。`Let` は RHS を外側環境で lower してから本体側に束縛を足し、`Code::let_p0` が単一 arm の `Match` を作る。
+- `src/vm.rs::run_app` は引数を先に評価する。`run_whnf` が値またはラムダのクロージャを保持し、`run_kapp`／`apply` がクロージャの捕捉環境に引数を追加する。`run_kmatch` は評価済みの値を照合し、選ばれた本体でのみ束縛を有効にする。未照合なら `NonExhaustiveMatch` を返す。`GlobalVar` は `run_global_access` が正準名からグローバルのコードを空の局所環境で開く。正準なグローバル参照はインライン化した手続きでも呼び出し側の同名局所変数に捕捉されない。
+- Core IR の既存 lowering で AST の型を使うのは主に配列の型別表現の選択。`Proc` 型の引数・結果や purity を VMIR／VM に持ち込む必要はない。`ProcCall` 固有の規則はその構造から lowering し、通常の `App`、構築式、条件、添字、ブロックの処理と Stage 0 の評価順を保つ。purity は AST の情報として保持し、IR の並べ替えや最適化には使わない。
+
+### 呼び出しとスコープ
+
+複数・単一引数では、引数式を Core IR に再帰的に変換してソース順に保持する。callee の本体を一つの Core IR にし、パラメータ列の逆順に `Lam` を巻く。元の順序で一時変数を左から適用し、適用の外側に一時束縛を逆順に巻いて、最外の `Let` が第一引数を評価する形にする。さらに、この束縛列全体を既存の Unit 適用で閉じる。
+
+```text
+App(
+  Lam(_, Let(Var(t0), e0,
+         Let(Var(t1), e1,
+           App(App(Lam(p0, Lam(p1, body)), Var(t0)), Var(t1))))),
+  Unit
+)
+```
+
+- 外側の `App` は Unit とクロージャを評価し、呼び出し内部に入る。各 `Let` の `let_p0` は RHS を WHNF まで一度だけ評価し、一時変数に束縛して次の `Let` へ進む。末尾のカリー適用が先に読むのは右側の一時変数で、値は評価済みである。パラメータパターンは先頭から照合され、最終照合の成功時だけ本体が一度評価される。先頭で失敗しても全実引数の先行評価は済んでいる。途中の実引数自体が失敗した場合、後続束縛と本体には到達しない。
+- Unit 適用を加える理由は局所環境の隔離にある。現行 VMIR の `Let` は渡されたシンボル列に束縛を足し、`Match` の対象式などは親のシンボル列をそのまま使う。呼び出しを裸の `Let` として挿入すると、対象式内部の一時束縛が後続の arm の de Bruijn index に混入する。一方、`App` の関数側は環境を複製して lower され、引数側の Unit は束縛を作らない。既存の VMIR・VM を変更せず、合成した局所束縛を呼び出し内部に閉じられる。既存式のスコープ処理全体の修正は今回の対象外。
+- 一時変数は既存の `Symbol::Local` を使う。`?globalN` と VMIR の `?` とは別の、lexer の識別子開始文字に含まれない `?proc_argN` を専用の内部接頭辞とする。各呼び出しの引数番号で区別する。同じ名前は呼び出し間で再利用できる。ネストした呼び出しが外側の合成一時名を参照することはなく、内側の束縛は前述の境界から漏れない。外部 AST の局所束縛と局所参照には、後述の S4a-R2 に従って予約名の検査を加える。公開の低レベル `CoreIR::lower` でも、この接頭辞を局所束縛・局所参照に使わない入力契約を明記する。名前空間、全 AST の使用名収集、新しい VM 側識別子は不要。
+- パラメータ束縛は既存の `Pat` をそのまま使う。タプル、ADT、レコード、配列の複数束縛も既存のパターン変換と照合が扱う。各実引数はパラメータのスコープ外にあり、同名の呼び出し側変数を参照できる。戻り値は通常の `Term` であり、本体が返すラムダも実行時に必要な局所値を捕捉する。
+- ゼロ引数では `App(Lam(_, body), Unit)` 一段で起動と隔離の両方を行い、一時変数や二重の Unit 適用は不要。Unit は Core IR 内部だけに存在し、AST の `Type::Proc([], result)` とソースのアリティは変更しない。単独の `Proc` は値として lower せず、具体化済み callee の構築子として呼び出し分岐で消費する。
+
+### 内部起動項目と submission
+
+- `api.rs` に非公開の submission 入力の区別を用意する。通常モードは既存のモジュール項目列、ホストモードは現在の `RefModule` と本体の未解析 `Expr` 一つを受け取る。後者を `Item::expr(ProcCall(Proc([], Block([Expr(body)])), []))` 一件に正規化する。もともと `Block` ならそのまま本体に使う。専用の公開実行 API や AST の公開ノード種別を増やさない。Stage 5 の REPL は式をパースしてこの内部 submission を使う。
+- `validation.rs` の非公開入り口で、生成した `Proc([], body)` を既存の `procedure` で検査してから外側の call にする。callee の purity は `None`、生成した call は `Some(Impure)`。本体に適用する規則は普通の手続き本体と同じで、追加の権限を持たせない。詳細は後述の S4a-R3 を参照。
+- 非公開の起動項目をルートで処理するときだけ、生成した callee の `Proc` を既存の式解決に渡し、解決済み callee を call に戻す。通常の `Resolver::expr` の call 分岐は名前参照を要求する。生成項目は `Expr` なので、provider 準備と解決後の `infer_module_items` の通常式経路を共有する。既存の `Proc` 推論が空のパラメータと局所ブロックを扱い、`ProcCall` の型等式が値の結果型を返す。solve／freeze／apply を通常どおり通し、内側の名前付き呼び出しを特殊化する。外側 callee 自身には登録済み候補がなく、既存の apply がその本体を走査する。
+- ホスト submission は宣言を持たないため、採用済みモジュールの既存の宣言索引・import index・型環境を使い、子の discovery・宣言登録や import の再構築は必要ない。共通 submission の準備で入力形を区別し、`with_compilation_state`、`run_prepared_items` とその後の処理は共有する。通常の式と同様、`visit_source_declarations`、`source_starlet_ids`、`register_item` の登録対象に起動項目は入らない。ブロック内の束縛は `InferCtx::duplicate` の局所環境と VM の局所環境に閉じる。既存の provider 情報の参照・転送は通常の式と同じ。
+- `CoreIR::lower_global_item` は起動項目を `expressions` に置く。予約された起動名、Starlet テンプレート、グローバル束縛は作らない。通常の `CoreIR::new` が準備する組み込みグローバルは既存経路と同じで、起動による新しいキーは追加されない。`run_prepared_items` の既存の `(vm::Term, TypeScheme)` を返し、外側の内部 Unit ではなく本体の値と推論済み結果型を返す。
+- 推論サイトと保留型の状態は `with_compilation_state` で成功／エラーの双方から復元する。宣言のない普通の式と同様、成功時に保持できるキャッシュは正規化済みの型と既存の宣言 ID に紐づくものだけとし、起動項目固有のキャッシュキーは作らない。検査失敗は engine の更新前、後続処理の失敗は共通 submission の既存のキャッシュ消去方針を適用する。推論用 ID や既存 provider の情報まで巻き戻す必要はない。VM の実行エラーでも起動宣言や束縛の後処理は不要であり、既に起きた I/O はそのまま観測される。
+
+### 暫定拒否の整理と実装順
+
+| 箇所 | Stage 4b の扱い |
+| --- | --- |
+| `api.rs::submit_items` の `has_procedures` と `allow_procedures` | lowering と実行テストが揃った時点で暫定拒否とテスト専用許可を外す。定義と import は通常 submission で受け入れる。通常／ホストの区別は validation の入口に残す。 |
+| `validation.rs` の定義位置・呼び出し文脈・callee・入力メタデータ・型注釈 | 言語仕様と公開の parser-equivalent 契約に由来する検査として維持する。ホストの一件だけを検査する経路を追加する。 |
+| `coreir.rs::lower_expr` の `ProcCall`／`Proc` と型ベースの一律拒否 | `ProcCall` は具体化済み callee の構造を消費する。アリティ、解決済み選択、purity を再検査しない。低レベル公開入口から来た単独 `Proc` や具体化されていない callee は、実装状況ではなく lowering の入力契約を示す診断にする。型ベースの一律拒否は用途を終える。不正な直接 AST の配列型は、型を必要とする既存の配列分岐で診断する。 |
+| `typesys/infer.rs` の `RawStarlet(Proc)` と `reference_resolution/types.rs` の `RawType::Proc` | 前者は解決済み宣言を要求する低レベル契約の診断に更新。後者はソース注釈に内部手続き型を使えないという検査なので維持し、未実装という診断から入力不正の診断に切り替える。 |
+| テストの `CompilationStop` | 選択確定後／特殊化後の AST 観測は保持する。正規の通常 submission で合法な手続き宣言のテストを行い、実行テストは停止点を指定せずホスト submission を使う。既存の拒否テストは、引き続き不合法な入力と、今回受理する合法な定義とを個別に検査する。 |
+
+1. `coreir.rs` で呼び出しの lowering と一時束縛の範囲を実装し、直接の Core IR／VM テストで順序とスコープを確認する。既存の VMIR、VM の変更は不要。
+2. `api.rs`、`api/validation.rs`、`api/compilation.rs` と `reference_resolution/types.rs` の既存式解決を使い、非公開のホスト入力を既存の処理へ接続する。入力診断とフェーズ境界を整え、`api/compilation/procedure_tests.rs` と `tests/procedure_system.rs` の検証を更新する。
+3. 合法な定義とホストの起動に対する暫定ゲートを外し、通常の呼び出し拒否、ホストの状態管理、全回帰を確認する。完了条件は、特殊化済み AST の構造が既存 Core IR に変換され、両 submission 経路の入力契約と承認済みの評価規則が実行テストで成立すること。
+
+### 実験とテスト計画
+
+Stage 3b の既存 release ライブラリにリンクした一時 Rust プログラムから、合成した `CoreExpr` を `VMIR::lower` → `VM::run` に渡した。観測は既存の `Builtin::Write` を使用した。これは候補 Core IR の検証であり、手続き構文を実行した結果ではない。
+
+| 実験 | 結果 |
+| --- | --- |
+| 二つの引数、先頭引数を本体で二度参照 | マーカー `01B`、戻り値 `(10, 10, 20)`。各引数と本体のマーカーは一回ずつ。 |
+| 第一パラメータのリテラル照合が失敗 | マーカー `01` の後に `NonExhaustiveMatch(Val(I64(1)))`。本体のマーカーなし。 |
+| Unit 起動の本体がラムダを返す | マーカー `Z` が一回。返したラムダの適用結果は `7`。 |
+| `match` の対象式として呼び出しを挿入 | 裸の `Let` は arm の外側変数参照で `VariableNotFound(2)`。Unit 適用で囲むと `42`。 |
+| 入れ子と、呼び出し側とパラメータの同名局所変数 | マーカー `IO`、戻り値 `(1, 42)`。 |
+
+- 実行テストは、ゼロ・単一・複数引数、リテラルと複合パターン、スコープを閉じた入れ子と未使用の引数・束縛、通常値・ADT・配列・レコード・捕捉するラムダの返却を含める。多相・オーバーロード・trait 制約、Stage 3b の `relay!` → `id!`、モジュール間の import・alias・re-export も VM の値と型で確認する。
+- Stage 0 の `::std::io::print` または既存 `Builtin::Write` で短いマーカーを出し、テスト subprocess の出力と戻り値を別々に照合する。左から右、一度限り、先頭の照合失敗前に後続引数を完了、本体を一度だけ、引数評価自体が失敗した場合の停止、入れ子の評価順を検査する。同じ入力でキャッシュ無効・miss・hit の出力と値を比較する。
+- 通常適用、タプル、ラベル順が記述順と異なるレコード、汎用・各型別配列、ADT 適用、直接の `Con` は [既存順序](#現行コードから導出した順序) を期待値にする。条件と match は対象式の後に選択枝だけを評価し、ブロックでは未使用の束縛も実行されることを確認する。特に `match` の対象式や通常適用の引数に手続き呼び出しを置き、その周囲の局所参照が正しいことを確認する。
+- ホストテストは現在のモジュール・子モジュールの名前解決、任意の式とブロック、値と型、同一 engine での反復、宣言 ID・型環境・グローバルに起動用の名前／束縛が増えないことを確認する。名前解決、型推論、特殊化、パターン失敗による実行エラーのそれぞれの後で正常な起動を行い、通常 submission でのトップレベル呼び出し・偽装匿名 callee の拒否も検証する。純粋式と `use`、合法な手続き定義のロードに副作用がないことを確認する。
+- AST 観測テストを維持し、Core IR の形が既存のノードだけで構成されることと、不正な直接 lowering 入力への診断を検査する。release build、unit／回帰、doc test、`git diff --check` を実行する。VM の仕様変更、REPL の接続、新しい設定や仕様判断は本案に含まない。
+
+### S4a-R1 の確認結果
+
+`vm.rs::Code` のファクトリが生成するコードと、外側の環境に対する本体側の追加スロットを以下に示す。`b(p)` はパターン `p` が束縛する変数の数。VMIR は `lower_pat` の走査順で名前を積み、VM は `match_pat`／`run_kmatch` で対応する値を積む。
+
+| ファクトリ | 変換と本体の環境 | 現行の使用箇所 |
+| --- | --- | --- |
+| `lam(e)` | `Lam(e)`。適用で捕捉環境に実引数のスロットを一つ追加する。 | `vmir::lower_expr` の変数パターンと builtin、下記ファクトリ |
+| `app(f,x)` | strict `App(f,x)`。引数 `x`、関数 `f` の順に評価し、関数の環境に引数を一つ追加する。 | `vmir::lower_expr` の `App`、`let_`、`clo` |
+| `let_(x,e)` | `app(lam(e),x)`。`e` は RHS の値を一つ追加した環境で実行する。 | `block`、`let_p1` |
+| `letrec(x,e)` | `LetRec(x,e)`。予約スロットを一つ追加して RHS を評価し、そのスロットを埋めて本体へ進む。 | `vmir::lower_expr` の `LetRec`、VM の `run_letrec`／`run_kletrec` |
+| `block(xs)` | 空なら Unit。末尾を結果とし、先行式を `let_` で順に評価する。各先行値は一つのスロットに入る。 | `VMIR::lower` のトップレベル式列。ソースの局所ブロックは Core IR の `Let` 列を使う |
+| `clo(t,args)` | 引数数の `lam` を巻き、引数列順に左畳み込みで `app` を作る。引数評価は逆順で、各適用で一つずつ積むため、構築命令が受け取る値の並びは元の順序。 | `vmir::lower_expr` のタプル、レコード、配列、直接の `Con` |
+| `lam_p1(p,e)` | `lam(match_(Var(0),[(p,e)]))`。引数スロット一つと `b(p)` を追加する。 | `vmir::lower_expr` の変数以外のラムダパターン。`?` は先行する引数スロットの場所取り |
+| `let_p1(p,x,e)` | `let_(x,match_(Var(0),[(p,e)]))`。RHS 用の一つと `b(p)` を追加する。 | 現行ツリーに呼び出し元なし |
+| `let_p0(p,x,e)` | `match_(x,[(p,e)])`。本体の環境に入るのは `b(p)` だけ。対象値を保持する継続用領域は局所環境のスロットと別。 | `vmir::lower_expr` の `Let` |
+| `match_(x,arms)` | `CSeq(x,KMatch(arms))`。対象式を評価し、選択 arm に `b(p)` だけ追加する。 | `vmir::lower_expr` の `Match`、パターン用ファクトリ、`Code::if_` |
+
+- `lexical.rs::Resolver::expr` は局所ブロックのスコープを push/pop する。`coreir.rs::lower_local_items` はブロックを `Let`／`LetRec` に展開し、名前の可視範囲は各本体の木構造で表す。ここに独立したブロックノードはない。裸の `Let` を式位置に置くことを禁じる Core IR の契約は確認できず、通常のソースから実際に生成される。
+- `vmir.rs::lower_expr` の `Match` は対象式を親の環境に直接 lower し、その後で arm 用に複製する。対象式が `Let` の場合、そこで増えた名前が arm の添字計算に残る。一方、実行時の `run_cont_with` は対象式の評価前に環境を捕捉し、`run_kmatch` は対象内の束縛を arm に引き継がない。通常のソースの `match` と、Core IR で `Match` に展開される `if` で、対象内の `Let` と arm の外側変数が組み合わさると同じ問題が起こり得る。直接の問題は VMIR の環境を共有する境界であり、`let_p0` 自体のスロット数は正しい。
+- 実験した通常ソースと結果は下記のとおり。いずれも期待値は `42`。Stage 3b の release ライブラリにリンクした一時プローブから `PhoxEngine::with_boot_fixture().run` で実行した。
+
+| ソース | 現行結果 |
+| --- | --- |
+| `{ let x = 42; match ({ let y = 1; y }) { _ => x } }` | `runtime error: local variable not found: ?1` |
+| `{ let x = 42; let z = { let y = 1; y }; match (z) { _ => x } }` | `42` |
+| `{ let x = 42; match ((\_. { let y = 1; y }) ()) { _ => x } }` | `42` |
+
+- VM コードの実験では、外側を `Code::let_(Code::int(42), inner)` とし、`inner` を `let_p0(Pat::Var, int(7), Var(1))` と `let_p1(Pat::Var, int(7), Var(2))` にすると両方 `42`。`let_p1` で同じ `Var(1)` を使うと RHS の `7` になった。工場関数だけ差し替える案は VMIR の添字と一致せず、親の環境が共有される問題も解かない。
+- 合成した一時束縛には隔離が必要なので、既存案の `App(Lam(_, chain), Unit)` を採用する。`App` の関数側を別環境で lower する既存規則を利用し、新しい VMIR 経路を作らずに既存不具合を回避できる。ゼロ引数は同じ構造で直接本体を起動する。代わりに非ゼロ引数の chain を `Match(Unit,[(Wildcard,chain)])` の arm に入れても、arm の環境が複製され、追加の束縛なしで隔離できる。Stage 4a の Core IR プローブでこの一行を置き換え、`01B → (10, 10, 20)`、第一パターン失敗時の `01`、対象式の外側参照の `42`、入れ子の `IO → (1, 42)` が同じになることを確認した。採用案では引数の有無で別の隔離構造を増やさない。
+- Stage 4b では `Let` が VMIR の既存 `let_p0` に下がること、合成内外の添字が一致することを `match`／`if` の対象式、複数束縛、入れ子の実行テストで確認する。通常ソースで再現した既存の VMIR の問題は別件とし、今回の変更や回帰テストで失敗を仕様化しない。
+
+### S4a-R2 の確認結果
+
+- lexer の通常識別子は ASCII 小文字または `_` から始まる。`?proc_argN` を一つのソース識別子として生成できない。一方、現行の直接 AST の `binding` は `ordinary_symbol` を呼んだ後、`Local` または単一成分の相対未解決名を許す。`ordinary_name` は手続き名の形を判定し、`?proc_arg` は検査しない。従って、予約名の束縛を既に拒否している根拠はない。
+- 普通の `ExprBody::Var` は `Resolver::reference(..., lexical = true)` を経由する。入力が `Symbol::Local` でも、現在の局所スコープ列に名前がなければ `Unknown` となり、グローバル候補へフォールバックしない。束縛がある場合は `Resolver::bind`／`reference` が同じ局所名を後段へ渡す。`lexical = false` の呼び出しでは既成の `Local` が早期 return し得るが、通常の値参照の分岐ではない。名前付き手続きの callee は submission で `Unresolved(Path)` を要求し、構築子位置は値参照 `CoreExpr::Var` への変換に使われない。
+- 一時プローブで `run_items` に `Item::expr(Expr::expr(ExprBody::Var(Symbol::local("?proc_arg0"))))` を渡すと `unbound variable` になった。同じ参照を `Expr::block` に入れ、前に `Stmt::Let(Pat::Var(Symbol::local("?proc_arg0")), Expr::int(17))` を置くと `17` になった。つまり通常の名前解決は未束縛参照を防ぐが、直接 AST で実際に束縛された同名局所を後段で一時変数が隠す可能性がある。直接の Core IR プローブでも `Let(Var(?proc_arg0), 1, Var(?proc_arg0))` は `1`。外側に `Let(Var(?proc_arg0), 17, App(Lam(_, ...), Unit))` を置いても結果は `1` で、元の `17` を参照すべき場合に生成名が衝突することを再現した。名前解決を省いた低レベル入力では、束縛のない参照も同じ生成名を参照し得る。
+- Stage 4b では予約接頭辞の判定を既存の validation に追加する。`ordinary_symbol` の `Local` と単一成分の相対 `Unresolved` に適用し、局所の変数参照と `binding` の双方を拒否する。`binding` を通るパラメータや配列 rest も対象に含まれる。通常 submission とホストの本体は同じ検査を使う。正準グローバルは局所参照と別であり、検査を一律にラベルや修飾済みグローバルへ広げない。公開 `CoreIR::lower` は予約接頭辞を局所束縛／局所参照に使わない、解決済み・特殊化済み AST を要求する。前段で確定した条件の再検査や使用名の全体収集は追加しない。
+- 通常 submission とホスト本体に対して、裸の予約名参照と、同名を束縛してから参照する直接 AST を、それぞれ `Local` と単一成分相対名で拒否する。パラメータおよび配列 rest の予約名も検査し、有効な局所名のシャドーイングと入れ子の一時名再利用は実行テストで確認する。
+
+### S4a-R3 の確認結果
+
+- ホスト入力が渡すのは本体式だけ。非公開の起動準備がこれをブロックと空パラメータの `Proc` に包み、`Validator::procedure` を一度呼ぶ。再帰的な `Validator::expression` へ渡るのは既存の `Context::Procedure` のみ。匿名 callee を許可するフラグやホスト用文脈を渡さない。検査が成功してから処理系が一件だけ `ProcCall(callee, [])` を作り、`Some(Impure)` を設定する。
+- 内部起動項目の区別はルートの非公開 submission 入力に保持する。名前解決時には、生成済みの一件の callee を `TypeResolver` の既存式解決で処理して call に戻す。通常の `Resolver::expr` を匿名 callee に対して再帰的に緩めない。子モジュールは既存の通常項目経路を使う。その後の provider 準備、型推論、選択確定、特殊化、lowering、VM 実行は共通。
+- 通常の `validate_callee` は `Var(Unresolved(path))` を要求し、`Validator::expression` は評価対象位置の単独 `Proc` を拒否する。`Abs` の本体は `Ordinary` に切り替わる。`validate_expr_metadata` は推論型・overload・解決済み注釈を拒否し、入力の purity 値は導出し直す。入力 AST の構造やメタデータが起動権限を与えることはない。
+- ホスト本体の直下とブロック／引数の子で、手作りの `ProcCall(Proc([], ...), [])` と単独の `Proc` を拒否する。通常ラムダ内の名前付き手続き呼び出しも拒否する。偽装した `ty`／`overload`／`purity` でこの検査が迂回されないこと、合法な名前付き呼び出しを含む本体は生成した最外側の一件から実行できることを確認する。
+
+Stage 4a と S4a-R1〜R3 の設計は正式承認済み。Stage 4a は完了した。
