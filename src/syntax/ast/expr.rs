@@ -58,6 +58,32 @@ impl RenameForPretty for OverloadState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Purity {
+    Pure,
+    Impure,
+}
+
+impl Purity {
+    /// Aggregate evaluated children. An unanalysed child cannot establish purity.
+    pub(crate) fn combine(left: Option<Self>, right: Option<Self>) -> Option<Self> {
+        match (left, right) {
+            (Some(Self::Impure), _) | (_, Some(Self::Impure)) => Some(Self::Impure),
+            (Some(Self::Pure), Some(Self::Pure)) => Some(Self::Pure),
+            _ => None,
+        }
+    }
+
+    /// Preserve analysis when replacing the representation of the same expression.
+    pub(crate) fn after_replacement(original: Option<Self>, replacement: Option<Self>) -> Option<Self> {
+        if replacement == Some(Self::Impure) {
+            replacement
+        } else {
+            original.or(replacement)
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Expr {
     pub span: (usize, usize),
@@ -66,6 +92,8 @@ pub struct Expr {
     pub ty_annotated: Option<TypeAnnotation>,
     /// Temporary inference site, inferred method head, or trait-record marker.
     pub overload: Option<OverloadState>,
+    /// None before analysis or for non-evaluated procedure syntax.
+    pub purity: Option<Purity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -151,7 +179,7 @@ impl Expr {
     }
 
     pub fn expr(e: ExprBody) -> Self {
-        Expr { span:(0,0), body: e, ty: None, ty_annotated: None, overload: None }
+        Expr { span:(0,0), body: e, ty: None, ty_annotated: None, overload: None, purity: None }
     }
     pub fn local_var<S: Into<String>>(s: S) -> Self {
         Expr::expr(ExprBody::Var(Symbol::local(s)))
@@ -399,7 +427,7 @@ impl Repr for Expr {
                 Expr::field_access(base, field_label)
             }
         };
-        Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.repr(ctx)) }
+        Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.repr(ctx)), purity: self.purity }
     }
 }
 
@@ -489,7 +517,7 @@ impl ApplySubst for Expr {
                 Expr::field_access(base, field_label)
             }
         };
-        Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.apply_subst(subst)) }
+        Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.apply_subst(subst)), purity: self.purity }
     }
 }
 
@@ -705,6 +733,6 @@ impl RenameForPretty for Expr {
                 Expr::field_access(base, field_label)
             }
         };
-        Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.rename_var(map)) }
+        Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.rename_var(map)), purity: self.purity }
     }
 }

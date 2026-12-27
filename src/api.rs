@@ -26,6 +26,7 @@ mod candidate_application;
 mod overload_candidates;
 mod provider_types;
 mod compilation;
+mod validation;
 pub(crate) mod module_compilation;
 #[cfg(feature = "test-fixtures")]
 mod boot_fixture;
@@ -340,9 +341,8 @@ impl PhoxEngine {
         self.validate_new_declarations(module, items)?;
         let root_path = module.borrow().path();
         let mut discovered = discovery::discover_module_items(&root_path, items)?;
-        compilation::reject_procedure_items(items)?;
-        for child_items in discovered.values_mut() {
-            compilation::reject_procedure_items(child_items)?;
+        if validation::analyze_submission(items, &mut discovered)? {
+            return Err(Error::ProceduresUnavailable);
         }
         let local_cache = items.iter().any(Self::invalidates_specializations);
         let submit = |engine: &mut Self| {

@@ -225,6 +225,7 @@ fn apply_overloaded_expr(
     };
     if let Some(cached) = cache.get(&key) {
         prepared.validate(phox).map_err(application_error)?;
+        expr.purity = Purity::after_replacement(expr.purity, cached.purity);
         expr.body = cached.body;
         expr.overload = None;
         return Ok(());
@@ -233,9 +234,16 @@ fn apply_overloaded_expr(
     let mut body = prepared.specialize(phox).map_err(application_error)?;
     if record { body.ty = Some(ty); }
     apply_expr_cached(phox, module, cache, &mut body)?;
+    if record {
+        let ExprBody::Record(fields) = &body.body else { unreachable!() };
+        body.purity = fields.iter().fold(Some(Purity::Pure), |purity, (_, field)| {
+            Purity::combine(purity, field.purity)
+        });
+    }
     expr.body = body.body;
     expr.overload = None;
-    cache.insert(key, expr, &mut phox.ctx, closed);
+    cache.insert(key, expr, body.purity, &mut phox.ctx, closed);
+    expr.purity = Purity::after_replacement(expr.purity, body.purity);
     Ok(())
 }
 

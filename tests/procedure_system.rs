@@ -4,7 +4,7 @@ use phox::coreir::CoreIR;
 use phox::error::Error;
 use phox::module::{ModuleExt, Path, Symbol};
 use phox::syntax::ast::{
-    Decl, Expr, ExprBody, Item, ItemBody, OverloadState, Pat, RawType, TypeAnnotation,
+    Decl, Expr, ExprBody, Item, ItemBody, OverloadState, Pat, Purity, RawType, Stmt, TypeAnnotation,
 };
 use phox::syntax::lexer::Lexer;
 use phox::syntax::token::Token;
@@ -280,14 +280,24 @@ fn public_submission_rejects_procedures_before_registering_or_evaluating() {
     let mut engine = test_support::engine();
     for source in [
         "*let work! = proc() {};",
-        "work!()",
-        r"*let ordinary = \x. (x, work!());",
-        "let before_proc = 1; mod child_proc { let nested = work!(); }; 2",
+        "*let outer! = proc() { work!() };",
         "use ::m::work! as run!;",
     ] {
         assert!(
             matches!(engine.run(source), Err(Error::ProceduresUnavailable)),
             "{source}"
+        );
+    }
+    for source in [
+        "work!()",
+        r"*let ordinary = \x. (x, work!());",
+        "let before_proc = 1; mod child_proc { let nested = work!(); }; 2",
+        r"*let work! = proc(x) { \z. other!(x + z) };",
+    ] {
+        let error = engine.run(source).unwrap_err().to_string();
+        assert!(
+            error.contains("procedure calls are allowed only"),
+            "{source}: {error}"
         );
     }
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
@@ -297,7 +307,7 @@ fn public_submission_rejects_procedures_before_registering_or_evaluating() {
     let mut items = vec![Item::expr(call.clone())];
     assert!(matches!(
         engine.run_items(&root, &mut items),
-        Err(Error::ProceduresUnavailable)
+        Err(Error::InvalidAst(_))
     ));
     assert_eq!(items, vec![Item::expr(call)]);
     assert_eq!(engine.run("1!=2").unwrap().0.to_string(), "true");
@@ -319,12 +329,11 @@ fn direct_procedure_references_are_rejected_before_resolution() {
             declarations: vec![],
         },
     ] {
-        let mut expr = Expr::expr(ExprBody::Var(symbol));
-        expr.overload = Some(OverloadState::Pending(OverloadSiteId(999)));
+        let expr = Expr::expr(ExprBody::Var(symbol));
         let mut items = vec![Item::expr(expr)];
         assert!(matches!(
             engine.run_items(&root, &mut items),
-            Err(Error::ProceduresUnavailable)
+            Err(Error::InvalidAst(_))
         ));
     }
 }
@@ -353,7 +362,7 @@ fn pretyped_procedure_inputs_stop_at_low_level_boundaries() {
     ));
     assert!(matches!(
         engine.run_items(&root, &mut vec![Item::expr(array)]),
-        Err(Error::ProceduresUnavailable)
+        Err(Error::InvalidAst(_))
     ));
 
     let mut items = parse("*let work! = proc() {};").unwrap();
@@ -372,8 +381,159 @@ fn raw_procedure_type_is_not_accepted_as_an_ast_annotation() {
     ))));
     assert!(matches!(
         engine.infer_expr_scheme(&expr),
-        Err(Error::ProceduresUnavailable)
+        Err(Error::InvalidAst(_))
     ));
+}
+
+#[test]
+fn direct_ast_cannot_use_procedures_as_values_or_in_ordinary_positions() {
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let make_proc = || Expr::proc(vec![], Expr::block(vec![Item::expr(Expr::unit())]));
+    let body = |expr| Expr::block(vec![Item::expr(expr)]);
+    let starlet = |name: &str, expr| {
+        Item::decl(Decl::RawStarlet(phox::syntax::ast::RawStarlet {
+            name: name.into(),
+            expr: Box::new(expr),
+        }))
+    };
+
+    for item in [
+        starlet("work!", Expr::int(1)),
+        starlet("plain", make_proc()),
+        starlet("work!", Expr::proc(vec![], Expr::int(1))),
+        starlet("work!", Expr::proc(vec![], body(make_proc()))),
+        starlet(
+            "work!",
+            Expr::proc(vec![Pat::unresolved_var("value!")], body(Expr::unit())),
+        ),
+        Item::expr(Expr::tuple(vec![make_proc(), Expr::unit()])),
+        Item::expr(Expr::app(Expr::unresolved_var("f"), make_proc())),
+        Item::stmt(Stmt::Let(
+            Pat::unresolved_var("value!"),
+            Box::new(Expr::unit()),
+        )),
+        Item::stmt(Stmt::Let(
+            Pat::unresolved_var("value"),
+            Box::new(make_proc()),
+        )),
+    ] {
+        assert!(matches!(
+            engine.run_items(&root, &mut vec![item]),
+            Err(Error::InvalidAst(_))
+        ));
+    }
+
+    for callee in [
+        Expr::unresolved_var("ordinary"),
+        Expr::int(1),
+        Expr::abs(Pat::Wildcard, Expr::unit()),
+        Expr::app(Expr::unresolved_var("f"), Expr::unit()),
+        Expr::expr(ExprBody::Var(Symbol::Unique(Path::absolute(vec![
+            "m", "q!",
+        ])))),
+    ] {
+        let call = Expr::proc_call(callee, vec![]);
+        let item = starlet("work!", Expr::proc(vec![], body(call)));
+        let error = engine.run_items(&root, &mut vec![item]).unwrap_err();
+        assert!(
+            error.contains("callee") || error.contains("procedure identifier"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    for (source, replacement) in [
+        ("trait T a { slot: a; };", "member!"),
+        ("impl T Int { slot = 1; };", "member!"),
+    ] {
+        let mut items = parse(source).unwrap();
+        match &mut items[0].body {
+            ItemBody::Decl(Decl::Trait(raw)) => raw.members[0].name = replacement.into(),
+            ItemBody::Decl(Decl::RawImpl(raw)) => raw.members[0].name = replacement.into(),
+            _ => panic!("expected trait or impl"),
+        }
+        let error = engine.run_items(&root, &mut items).unwrap_err();
+        assert!(error.contains("procedure name"), "{error}");
+    }
+
+    for (provider, alias) in [("work!", "ordinary"), ("ordinary", "work!")] {
+        let glob = phox::module::PathGlob::Relative(phox::module::PathGlobNode::List(
+            vec!["m".into()],
+            phox::module::PathGlobLeaf::Elem(provider.into(), Some(alias.into())),
+        ));
+        let error = engine
+            .run_items(&root, &mut vec![Item::decl(Decl::Use(glob))])
+            .unwrap_err();
+        assert!(error.contains("alias"), "{error}");
+    }
+
+    let proc_type = || RawType::Proc(vec![], Box::new(RawType::VarName("a".into())));
+    for source in [
+        "type Wrap a = Wrap a;",
+        "trait T a { slot: a; };",
+        "impl T Int { slot = 1; };",
+        "@{T Int}",
+    ] {
+        let mut items = parse(source).unwrap();
+        let nested = RawType::Array(Box::new(proc_type()));
+        match &mut items[0].body {
+            ItemBody::Decl(Decl::RawType(raw)) => {
+                let phox::syntax::ast::RawVariant::Tuple(_, fields) = &mut raw.variants[0] else {
+                    panic!("expected a constructor with fields");
+                };
+                fields[0] = nested;
+            }
+            ItemBody::Decl(Decl::Trait(raw)) => raw.members[0].ty = Box::new(nested),
+            ItemBody::Decl(Decl::RawImpl(raw)) => raw.params[0] = nested,
+            ItemBody::Expr(Expr {
+                body: ExprBody::RawTraitRecord(head),
+                ..
+            }) => head.params[0] = nested,
+            _ => panic!("expected a type-bearing source item"),
+        }
+        let error = engine.run_items(&root, &mut items).unwrap_err();
+        assert!(error.contains("internal procedure types"), "{error}");
+    }
+
+    let signature = Type::array(Type::proc(vec![], Type::unit()));
+    let mut annotated = Expr::int(1);
+    annotated.ty_annotated = Some(TypeAnnotation::Named(signature.clone()));
+    let mut typed = Expr::int(1);
+    typed.ty = Some(signature);
+    let mut overloaded = Expr::unresolved_var("ordinary");
+    overloaded.overload = Some(OverloadState::Pending(OverloadSiteId(1)));
+    for expr in [annotated, typed, overloaded] {
+        assert!(matches!(
+            engine.infer_expr_scheme(&expr),
+            Err(Error::InvalidAst(_))
+        ));
+    }
+}
+
+#[test]
+fn compiled_submissions_preserve_purity_of_adopted_inline_module_items() {
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let mut items =
+        parse(r"mod pure_child { *let stage2_pure_id = \x. x; stage2_pure_id 1 }; 2").unwrap();
+    engine.run_items(&root, &mut items).unwrap();
+    let ItemBody::Decl(Decl::Mod(_, Some(child))) = &items[0].body else {
+        panic!("expected a compiled inline module");
+    };
+    let ItemBody::Expr(expr) = &child[1].body else {
+        panic!("expected body")
+    };
+    let ExprBody::App(function, argument) = &expr.body else {
+        panic!("expected application")
+    };
+    assert_eq!(expr.purity, Some(Purity::Pure));
+    assert_eq!(function.purity, Some(Purity::Pure));
+    assert_eq!(argument.purity, Some(Purity::Pure));
 }
 
 mod test_support {
