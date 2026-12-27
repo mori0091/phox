@@ -82,6 +82,8 @@ pub enum ExprBody {
 
     Var(Symbol),
     App(Box<Expr>, Box<Expr>),
+    Proc(Vec<Pat>, Box<Expr>),
+    ProcCall(Box<Expr>, Vec<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     Match(Box<Expr>, Vec<(Pat, Expr)>),
     Block(Vec<Item>),               // ex. `{stmt; stmt; expr; expr}`
@@ -107,6 +109,7 @@ impl Expr {
             // non-values (expr may be substituted by evaluation)
             ExprBody::Var(_)            => false,
             ExprBody::App(_, _)         => false,
+            ExprBody::Proc(_, _) | ExprBody::ProcCall(_, _) => false,
             ExprBody::If(_, _, _)       => false,
             ExprBody::Match(_, _)       => false,
             ExprBody::Block(_)          => false,
@@ -161,6 +164,16 @@ impl Expr {
     }
     pub fn app(f: Expr, x: Expr) -> Self {
         Expr::expr(ExprBody::App(Box::new(f), Box::new(x)))
+    }
+    pub fn proc(params: Vec<Pat>, body: Expr) -> Self {
+        Self::expr(ExprBody::Proc(params, Box::new(body)))
+    }
+    pub fn proc_call(callee: Expr, args: Vec<Expr>) -> Self {
+        Self::expr(ExprBody::ProcCall(Box::new(callee), args))
+    }
+    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
+        self.span = (start, end);
+        self
     }
     pub fn abs(pat: Pat, e: Expr) -> Self {
         Expr::expr(ExprBody::Abs(pat, Box::new(e)))
@@ -230,7 +243,14 @@ impl FreeVars for Expr {
                 x.free_vars(ctx, acc);
             }
 
-            ExprBody::Abs(_pat, e) => {
+            ExprBody::ProcCall(callee, args) => {
+                callee.free_vars(ctx, acc);
+                for arg in args {
+                    arg.free_vars(ctx, acc);
+                }
+            }
+
+            ExprBody::Abs(_, e) | ExprBody::Proc(_, e) => {
                 e.free_vars(ctx, acc);
             }
             ExprBody::If(cond_expr, then_expr, else_expr) => {
@@ -313,6 +333,13 @@ impl Repr for Expr {
                 Expr::app(f, x)
             }
 
+            ExprBody::Proc(params, body) => {
+                Expr::proc(params.clone(), body.repr(ctx))
+            }
+            ExprBody::ProcCall(callee, args) => Expr::proc_call(
+                callee.repr(ctx),
+                args.iter().map(|arg| arg.repr(ctx)).collect(),
+            ),
             ExprBody::Abs(pat, e) => {
                 let pat = pat.clone();
                 let e = e.repr(ctx);
@@ -396,6 +423,13 @@ impl ApplySubst for Expr {
                 Expr::app(f, x)
             }
 
+            ExprBody::Proc(params, body) => {
+                Expr::proc(params.clone(), body.apply_subst(subst))
+            }
+            ExprBody::ProcCall(callee, args) => Expr::proc_call(
+                callee.apply_subst(subst),
+                args.iter().map(|arg| arg.apply_subst(subst)).collect(),
+            ),
             ExprBody::Abs(pat, e) => {
                 let pat = pat.clone();
                 let e = e.apply_subst(subst);
@@ -482,6 +516,18 @@ impl fmt::Display for Expr {
                     _ => {
                         write!(f, "{} {}", e1, e2)
                     }
+                }
+            }
+            ExprBody::Proc(params, body) => {
+                let params: Vec<_> = params.iter().map(ToString::to_string).collect();
+                write!(f, "proc({}) {}", params.join(", "), body)
+            }
+            ExprBody::ProcCall(callee, args) => {
+                let args: Vec<_> = args.iter().map(ToString::to_string).collect();
+                if let ExprBody::Var(Symbol::Unresolved(path)) = &callee.body {
+                    write!(f, "{}({})", path.pretty(), args.join(", "))
+                } else {
+                    write!(f, "{}({})", callee, args.join(", "))
                 }
             }
             ExprBody::If(e1, e2, e3)    => write!(f, "if ({}) {} else {}", e1, e2, e3),
@@ -593,6 +639,13 @@ impl RenameForPretty for Expr {
                 Expr::app(f, x)
             }
 
+            ExprBody::Proc(params, body) => {
+                Expr::proc(params.clone(), body.rename_var(map))
+            }
+            ExprBody::ProcCall(callee, args) => Expr::proc_call(
+                callee.rename_var(map),
+                args.iter().map(|arg| arg.rename_var(map)).collect(),
+            ),
             ExprBody::Abs(pat, e) => {
                 let pat = pat.clone();
                 let e = e.rename_var(map);

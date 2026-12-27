@@ -15,6 +15,7 @@ pub enum Type {
     Array(Box<Type>),
     Tuple(Vec<Type>),
     Record(Vec<(String, Type)>),
+    Proc(Vec<Type>, Box<Type>),
 }
 
 impl Type {
@@ -72,6 +73,9 @@ impl Type {
     pub fn fun(a: Type, b: Type) -> Self {
         Type::Fun(Box::new(a), Box::new(b))
     }
+    pub fn proc(args: Vec<Type>, result: Type) -> Self {
+        Type::Proc(args, Box::new(result))
+    }
     pub fn array(t: Type) -> Self {
         Type::Array(Box::new(t))
     }
@@ -95,6 +99,9 @@ impl Type {
             Type::Fun(a, b) => {
                 a.contains_type_var() || b.contains_type_var()
             },
+            Type::Proc(args, result) => {
+                args.iter().any(Type::contains_type_var) || result.contains_type_var()
+            }
             Type::Record(fields) => {
                 fields.iter().any(|(_, t)| t.contains_type_var())
             },
@@ -116,6 +123,10 @@ impl ApplySubst for Type {
             Type::Fun(t1, t2) => {
                 Type::fun(t1.apply_subst(subst), t2.apply_subst(subst))
             }
+            Type::Proc(args, result) => Type::proc(
+                args.iter().map(|arg| arg.apply_subst(subst)).collect(),
+                result.apply_subst(subst),
+            ),
             Type::App(t1, t2) => {
                 Type::app(t1.apply_subst(subst), t2.apply_subst(subst))
             }
@@ -143,6 +154,12 @@ impl FreeVars for Type {
             Type::Fun(ref a, ref b) => {
                 a.free_vars(ctx, acc);
                 b.free_vars(ctx, acc);
+            }
+            Type::Proc(args, result) => {
+                for arg in args {
+                    arg.free_vars(ctx, acc);
+                }
+                result.free_vars(ctx, acc);
             }
             Type::Con(_) => {}
             Type::App(ref a, ref b) => {
@@ -179,6 +196,10 @@ impl Repr for Type {
                 }
             }
             Type::Fun(a, b) => Type::fun(a.repr(ctx), b.repr(ctx)),
+            Type::Proc(args, result) => Type::proc(
+                args.iter().map(|arg| arg.repr(ctx)).collect(),
+                result.repr(ctx),
+            ),
             Type::App(f, x) => Type::app(f.repr(ctx), x.repr(ctx)),
             Type::Con(c) => Type::Con(c.clone()),
 
@@ -210,14 +231,18 @@ impl fmt::Display for Type {
             Type::Fun(a, b) => {
                 // 左側は必要なら括弧
                 match **a {
-                    Type::Fun(_, _) => write!(f, "({}) -> {}", a, b),
+                    Type::Fun(_, _) | Type::Proc(_, _) => write!(f, "({}) -> {}", a, b),
                     _ => write!(f, "{} -> {}", a, b),
                 }
+            }
+            Type::Proc(args, result) => {
+                let args: Vec<_> = args.iter().map(ToString::to_string).collect();
+                write!(f, "proc({}) -> {}", args.join(", "), result)
             }
             Type::App(fun, arg) => {
                 match **arg {
                     TypeExpr::Ty(ref ty) => match ty {
-                        Type::Fun(_, _) | Type::App(_, _) => write!(f, "{} ({})", fun, arg),
+                        Type::Fun(_, _) | Type::Proc(_, _) | Type::App(_, _) => write!(f, "{} ({})", fun, arg),
                         _ => write!(f, "{} {}", fun, arg),
                     }
                 }
@@ -269,6 +294,10 @@ impl RenameForPretty for Type {
             Type::Fun(t1, t2) => {
                 Type::fun(t1.rename_var(map), t2.rename_var(map))
             }
+            Type::Proc(args, result) => Type::proc(
+                args.iter().map(|arg| arg.rename_var(map)).collect(),
+                result.rename_var(map),
+            ),
             Type::App(t1, t2) => {
                 Type::app(t1.rename_var(map), t2.rename_var(map))
             }
@@ -306,14 +335,18 @@ impl Type {
             Type::Fun(a, b) => {
                 // 左側は必要なら括弧
                 match **a {
-                    Type::Fun(_, _) => format!("({}) -> {}", a.qual_string(), b.qual_string()),
+                    Type::Fun(_, _) | Type::Proc(_, _) => format!("({}) -> {}", a.qual_string(), b.qual_string()),
                     _ => format!("{} -> {}", a.qual_string(), b.qual_string()),
                 }
+            }
+            Type::Proc(args, result) => {
+                let args: Vec<_> = args.iter().map(Type::qual_string).collect();
+                format!("proc({}) -> {}", args.join(", "), result.qual_string())
             }
             Type::App(fun, arg) => {
                 match **arg {
                     TypeExpr::Ty(ref ty) => match ty {
-                        Type::Fun(_, _) | Type::App(_, _) => format!("{} ({})", fun.qual(), arg.qual()),
+                        Type::Fun(_, _) | Type::Proc(_, _) | Type::App(_, _) => format!("{} ({})", fun.qual(), arg.qual()),
                         _ => format!("{} {}", fun.qual(), arg.qual()),
                     }
                 }

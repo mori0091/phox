@@ -279,7 +279,11 @@ fn lower_local_items(items: &[Item]) -> Result<CoreExpr, Error> {
 }
 
 fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
+    if matches!(expr.ty, Some(crate::typesys::Type::Proc(..))) {
+        return Err(Error::ProceduresUnavailable);
+    }
     match &expr.body {
+        ExprBody::Proc(..) | ExprBody::ProcCall(..) => Err(Error::ProceduresUnavailable),
         ExprBody::Var(sym) => {
             match sym {
                 Symbol::Local(_) => Ok(CoreExpr::Var(sym.clone())),

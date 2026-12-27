@@ -46,6 +46,12 @@ fn ty(t: &Type, declarations: &DeclarationIndex, counts: &mut Counts) {
     match t {
         Type::Var(_) => {}
         Type::Con(s) => symbol(s, declarations, counts),
+        Type::Proc(args, result) => {
+            for arg in args {
+                ty(arg, declarations, counts);
+            }
+            ty(result, declarations, counts);
+        }
         Type::Fun(a, b) => {
             ty(a, declarations, counts);
             ty(b, declarations, counts);
@@ -129,6 +135,18 @@ fn expr(e: &Expr, declarations: &DeclarationIndex, counts: &mut Counts) {
         ExprBody::Abs(p, body) => {
             pattern(p, declarations, counts);
             expr(body, declarations, counts);
+        }
+        ExprBody::Proc(params, body) => {
+            for param in params {
+                pattern(param, declarations, counts);
+            }
+            expr(body, declarations, counts);
+        }
+        ExprBody::ProcCall(callee, args) => {
+            expr(callee, declarations, counts);
+            for arg in args {
+                expr(arg, declarations, counts);
+            }
         }
         ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
             expr(a, declarations, counts);

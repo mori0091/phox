@@ -23,6 +23,9 @@ impl TypeContext {
             Type::Fun(a, b) => {
                 self.occurs_in(tv, a) || self.occurs_in(tv, b)
             }
+            Type::Proc(args, result) => {
+                args.iter().any(|arg| self.occurs_in(tv, arg)) || self.occurs_in(tv, result)
+            }
             Type::App(a, b) => {
                 self.occurs_in(tv, a.as_ref_type()) || self.occurs_in(tv, b.as_ref_type())
             }
@@ -58,6 +61,13 @@ impl TypeContext {
             (Type::Fun(a1, b1), Type::Fun(a2, b2)) => {
                 self.unify(a1, a2)?;
                 self.unify(b1, b2)
+            }
+
+            (Type::Proc(args1, result1), Type::Proc(args2, result2)) if args1.len() == args2.len() => {
+                for (a, b) in args1.iter().zip(args2) {
+                    self.unify(a, b)?;
+                }
+                self.unify(result1, result2)
             }
 
             (Type::Con(c1), Type::Con(c2)) if c1 == c2 => Ok(()),

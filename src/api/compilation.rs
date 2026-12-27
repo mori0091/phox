@@ -5,6 +5,7 @@ use crate::reference_resolution::ResolutionError;
 
 fn resolution_error(error: ResolutionError) -> Error {
     match error {
+        ResolutionError::UnsupportedProcedure => Error::ProceduresUnavailable,
         ResolutionError::Unknown(path) => Error::UnboundVariable(Symbol::Unresolved(path)),
         ResolutionError::DuplicateBinding(name) => Error::DuplicatePatternBinding(name),
         ResolutionError::UnusedTraitParameters { trait_name, parameters } =>
@@ -45,11 +46,18 @@ fn visit_expression_children(
     mut visit: impl FnMut(&mut Expr) -> Result<(), Error>,
 ) -> Result<(), Error> {
     match &mut expr.body {
-        ExprBody::Abs(_, body) | ExprBody::TupleAccess(body, _) | ExprBody::FieldAccess(body, _) =>
+        ExprBody::Abs(_, body) | ExprBody::Proc(_, body)
+        | ExprBody::TupleAccess(body, _) | ExprBody::FieldAccess(body, _) =>
             visit(body)?,
         ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
             visit(a)?;
             visit(b)?;
+        }
+        ExprBody::ProcCall(callee, args) => {
+            visit(callee)?;
+            for arg in args {
+                visit(arg)?;
+            }
         }
         ExprBody::If(a, b, c) => {
             visit(a)?;
@@ -70,6 +78,67 @@ fn visit_expression_children(
         | ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => {}
     }
     Ok(())
+}
+
+/// Temporary submission gate until procedures can pass the compiler pipeline.
+pub(super) fn reject_procedure_items(items: &mut [Item]) -> Result<(), Error> {
+    for item in items {
+        match &mut item.body {
+            ItemBody::Expr(expr) => reject_procedure_expr(expr)?,
+            ItemBody::Stmt(Stmt::Let(_, expr) | Stmt::LetRec(_, expr)) =>
+                reject_procedure_expr(expr)?,
+            ItemBody::Decl(Decl::RawStarlet(raw)) => {
+                if is_procedure_name(&raw.name) {
+                    return Err(Error::ProceduresUnavailable);
+                }
+                reject_procedure_expr(&mut raw.expr)?;
+            }
+            ItemBody::Decl(Decl::RawImpl(raw)) => {
+                for member in &mut raw.members {
+                    reject_procedure_expr(&mut member.expr)?;
+                }
+            }
+            ItemBody::Decl(Decl::Use(glob)) => {
+                if glob.flatten().iter().any(|(alias, path)| {
+                    is_procedure_name(alias) || is_procedure_path(path)
+                }) {
+                    return Err(Error::ProceduresUnavailable);
+                }
+            }
+            // Child modules are checked using the ASTs collected by discovery.
+            ItemBody::Decl(_) => {}
+        }
+    }
+    Ok(())
+}
+
+// IdentOps can also produce names that end in !, such as !! and +!.
+fn is_procedure_name(name: &str) -> bool {
+    name.starts_with(|ch: char| ch == '_' || ch.is_ascii_lowercase()) && name.ends_with('!')
+}
+
+fn is_procedure_path(path: &Path) -> bool {
+    matches!(path.last(), Some(PathComponent::Name(name)) if is_procedure_name(name))
+}
+
+fn is_procedure_symbol(symbol: &Symbol) -> bool {
+    match symbol {
+        Symbol::Local(name) | Symbol::Method(name) => is_procedure_name(name),
+        Symbol::Unresolved(path) | Symbol::Unique(path) => is_procedure_path(path),
+        Symbol::WithCandidates { symbol, .. } => is_procedure_symbol(symbol),
+    }
+}
+
+fn reject_procedure_expr(expr: &mut Expr) -> Result<(), Error> {
+    if matches!(expr.ty, Some(Type::Proc(..))) {
+        return Err(Error::ProceduresUnavailable);
+    }
+    match &mut expr.body {
+        ExprBody::Proc(..) | ExprBody::ProcCall(..) => Err(Error::ProceduresUnavailable),
+        ExprBody::Var(symbol) if is_procedure_symbol(symbol) => Err(Error::ProceduresUnavailable),
+        ExprBody::Block(items) => reject_procedure_items(items),
+        _ => visit_expression_children(expr, reject_procedure_expr),
+    }
 }
 
 fn freeze_expression_selections(

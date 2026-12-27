@@ -114,6 +114,9 @@ pub fn infer_decl(
             Ok((Type::unit(), vec![]))
         }
 
+        Decl::RawStarlet(raw) if matches!(raw.expr.body, ExprBody::Proc(..)) => {
+            Err(Error::ProceduresUnavailable)
+        }
         Decl::RawStarlet(_) => {
             unreachable!();
         }
@@ -327,10 +330,14 @@ pub fn infer_expr(
     icx: &mut InferCtx,
     expr: &mut Expr
 ) -> Result<(Type, Vec<Constraint>), Error> {
-    if let Some(ty) = expr.ty.clone() {
-        return Ok((ty, vec![]))
+    if let Some(ty) = &expr.ty {
+        if matches!(expr.body, ExprBody::Proc(..) | ExprBody::ProcCall(..)) || matches!(ty, Type::Proc(..)) {
+            return Err(Error::ProceduresUnavailable);
+        }
+        return Ok((ty.clone(), vec![]));
     }
     let (ty, mut cs) = match &mut expr.body {
+        ExprBody::Proc(..) | ExprBody::ProcCall(..) => return Err(Error::ProceduresUnavailable),
         ExprBody::Var(Symbol::WithCandidates { symbol, declarations }) => {
             let site = phox.allocate_overload_site()?;
             let ty = Type::Var(phox.ctx.ty.fresh_var_id());

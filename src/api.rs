@@ -339,7 +339,11 @@ impl PhoxEngine {
         // the retained specialization cache untouched.
         self.validate_new_declarations(module, items)?;
         let root_path = module.borrow().path();
-        let discovered = discovery::discover_module_items(&root_path, items)?;
+        let mut discovered = discovery::discover_module_items(&root_path, items)?;
+        compilation::reject_procedure_items(items)?;
+        for child_items in discovered.values_mut() {
+            compilation::reject_procedure_items(child_items)?;
+        }
         let local_cache = items.iter().any(Self::invalidates_specializations);
         let submit = |engine: &mut Self| {
             if local_cache { engine.clear_specialization_cache(); }

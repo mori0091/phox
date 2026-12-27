@@ -17,6 +17,7 @@ extern {
         "trait" => Token::Trait,
         "impl"  => Token::Impl,
         "*let"  => Token::Starlet,
+        "proc"  => Token::Proc,
         "let"   => Token::Let,
         "rec"   => Token::Rec,
         "if"    => Token::If,
@@ -88,6 +89,7 @@ extern {
         // --- 識別子・リテラル ---
         "mod_ident"   => Token::ModIdent(<String>),
         "identifier" => Token::Ident(<String>),
+        "proc_ident" => Token::ProcIdent(<String>),
         "Identifier" => Token::ConIdent(<String>),
         "int"        => Token::Int(<i64>),
         "LitU8"      => Token::LitU8(<u8>),   // u8 リテラル (123u8, 0xFFu8)
@@ -311,6 +313,13 @@ DeclImplMember: RawImplMember = {
 DeclStarlet: RawStarlet = {
     "*let" <name:Ident> "=" <expr:Expr>
         => RawStarlet { name: name, expr: Box::new(expr) },
+    "*let" <name:"proc_ident"> "=" <l:@L> "proc" <params:ProcParams> <b:@L> <body:ExprBlock> <r:@R>
+        => RawStarlet { name, expr: Box::new(Expr::proc(params, body.with_span(b, r)).with_span(l, r)) },
+};
+
+ProcParams: Vec<Pat> = {
+    "()" => vec![],
+    "(" <SepByComma0<Pat>> ")",
 };
 
 // ----------------------------------------------
@@ -332,6 +341,9 @@ PathGlobNode: PathGlobNode = {
 PathGlobLeaf: PathGlobLeaf = {
     // baz as quax
     <p:Ident> <alias:("as" <Ident>)?> => {
+        PathGlobLeaf::Elem(p, alias)
+    },
+    <p:"proc_ident"> <alias:("as" <"proc_ident">)?> => {
         PathGlobLeaf::Elem(p, alias)
     },
     // Baz as Quax
@@ -550,6 +562,7 @@ Atom0: Expr = {
     ExprSectionR_deprecated,
     ExprParen,
     ExprVar,
+    ExprProcCall,
     Lit => Expr::lit(<>),
     ExprArray,
     ExprTuple,
@@ -630,6 +643,23 @@ ExprParen: Expr = {
 
 ExprVar: Expr = {
     Path => Expr::unresolved_qvar(<>),
+};
+
+ExprProcCall: Expr = {
+    <l:@L> <name:ProcPath> <r:@R> <args:ProcArgs>
+        => Expr::proc_call(Expr::unresolved_qvar(name).with_span(l, r), args),
+};
+
+ProcPath: Path = {
+    <absolute:"::"?> <mut modules:"mod_ident"*> <name:"proc_ident"> => {
+        modules.push(name);
+        if absolute.is_some() { Path::absolute(modules) } else { Path::relative(modules) }
+    },
+};
+
+ProcArgs: Vec<Expr> = {
+    "()" => vec![],
+    "(" <SepByComma0<Expr>> ")",
 };
 
 ExprArray: Expr = {

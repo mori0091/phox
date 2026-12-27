@@ -20,6 +20,7 @@ pub enum ResolutionError {
     InvalidBinding(Symbol),
     DuplicateBinding(String),
     UnsupportedBlockDeclaration,
+    UnsupportedProcedure,
     UnknownTraitMember { trait_name: Symbol, name: String },
     InvalidImpl { trait_name: Symbol, reason: ImplValidationError },
     UnusedTraitParameters { trait_name: String, parameters: Vec<String> },
@@ -356,6 +357,7 @@ impl Resolver<'_> {
 
     fn expr(&mut self, expr: &mut Expr) -> Result<(), ResolutionError> {
         match &mut expr.body {
+            ExprBody::Proc(..) | ExprBody::ProcCall(..) => Err(ResolutionError::UnsupportedProcedure),
             ExprBody::Lit(_)
             | ExprBody::Builtin(_)
             | ExprBody::RawTraitRecord(_)

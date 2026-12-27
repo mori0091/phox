@@ -2,10 +2,10 @@
 
 ## 現在の状態
 
-R1〜R5 の再レビューが完了し、言語設計者の正式承認を得て Stage 0 を完了した。Stage 1 の実装着手と検証は承認済み。
+R1〜R5 の再レビューと言語設計者の承認を経て Stage 0 を完了した。Stage 1 の実装と S1-R1／S1-R2 の再レビューが完了し、言語設計者の正式承認を得た。Stage 2 の着手と検証は承認済み。
 
-- 作業ブランチは `codex/procedure-system`。基準コミットと現在の HEAD はともに `fc5bcf09e49b767e36da9efaa8886b0ab89e7cf3`（PR #44 のマージ）。
-- 作業開始時の作業ツリーは clean。終了時の変更は本ディレクトリの `spec.md`、`plan.md`、`handoff.md` の未追跡ファイル三つ。ステージ済みファイルはない。ブランチの切り替え、コミット、push、PR 作成は行っていない。
+- 作業ブランチは `codex/procedure-system`。調査時の基準は `fc5bcf09e49b767e36da9efaa8886b0ab89e7cf3`（PR #44 のマージ）。Stage 0 のコミットは `972ff64a0dac536cce529a553c54bef47b90d608`。
+- 本コミットに Stage 1 の実装、テスト、レビュー対応を収録する。
 - [仕様](spec.md) は、非第一級の手続き定義・呼び出し、式の純粋性と評価規則、ホストとの責務分離についての合意事項を記す。[実装計画](plan.md) は、現行コード上の統合箇所、旧 PR の参照箇所、各 Stage の依存・完了条件、テストを記す。
 
 ## 調査・検証
@@ -17,11 +17,24 @@ R1〜R5 の再レビューが完了し、言語設計者の正式承認を得て
 - R4 はホスト用 AST submission と REPL の `:run` までを実装範囲とし、CLI は既存スクリプト実行の回帰確認を対象とする。
 - R5 は共通 submission の内部起動項目を有力候補とし、具体的な AST 表現、インターフェース、一時エントリの寿命を Stage 4〜5 で決める。
 - 基準ツリーで `cargo test -r --offline --features test-fixtures --lib --test regression-suite --no-fail-fast` が成功。unit 24 件と回帰 336 件が成功、回帰 1 件は既存の ignore。`cargo test -r --offline --doc` は成功（対象 0 件）。
-- `git diff --exit-code` と `git diff --cached --exit-code` で追跡済み・ステージ済みの差分がないことを確認した。
+
+## Stage 1 の実装と検証
+
+- 字句・構文、`ExprBody::Proc`／`ProcCall`、`RawType::Proc`／`Type::Proc` と型操作を追加した。名前解決以降への暫定ガードと実装判断は [計画](plan.md#stage-1-の実装判断) を参照。
+- 字句境界、構文、型操作、型・オーバーロード属性の保持、公開 submission の拒否に関するテストを回帰スイートへ登録した。
+- `cargo build -r --offline` が成功。指定の unit／回帰スイートは unit 24 件、回帰 344 件（追加 8 件）が成功し、既存の ignore 1 件を維持した。`cargo test -r --offline --doc` は成功（対象 0 件）。`git diff --check` も成功した。
+- 一時ディレクトリのファイルモジュールを CLI からロードする確認では、手続きの未対応診断で終了コード 1 を返し、同じ submission に先行する `print` は実行されなかった。
+
+## Stage 1 のレビュー対応
+
+- S1-R1 は Stage 0 と旧 PR #43 の字句定義を同じ Logos で比較した。独立規則での `x!=y` と `x!+y` の退行を確認し、共通方式を維持した。後続の演算子を既存 lexer で先読みし、文字集合の重複を除去した。暫定ガードも識別子形に絞り、`(!!)` の定義と末尾が `!` の演算子の import・alias を回帰テストした。
+- S1-R2 は直接 AST の手続き名参照、既存型付き `ProcCall` の早期 return、手続き型を直接付けた配列の lowering の panic を対象に、Stage 1 の制限を明示する診断を追加した。正式な AST validation、型・注釈・候補のメタデータ検査、purity analysis は Stage 2 で行う。
+- 再検証では release build、unit 24 件、回帰 348 件（レビューで 4 件追加、既存の ignore 1 件）が成功した。字句の別試験では演算子列 182 通りが Stage 0 と一致した。doc test（対象 0 件）と `git diff --check` も成功した。
+- 詳細な比較、再現と API 境界は [実装計画](plan.md#stage-1-レビューでの再調査) を参照。
 
 ## 次の作業
 
-作業ブランチと差分を確認し、[計画の Stage 1](plan.md#マイルストーンと完了条件) に進む。最初に Logos の `x!=y` の字句境界、`foo!()` のユニットトークン、既存の引数パターンと import alias の構文を確認する。表現の追加後も公開経路を安全に診断できる状態でレビューに出す。
+Stage 1 のレビューと承認後に、[計画の Stage 2](plan.md#マイルストーンと完了条件) で AST validation と purity analysis を実装する。discovery が実際に採用する子モジュールの AST と、直接構築された AST の両方を対象にする。
 
 自己再帰・前方参照は既存 Starlet の挙動を基準に調査し、仕様判断が必要な場合は報告する。保留中の実装詳細は [実装計画](plan.md#ホスト実行の要件と実装候補) を参照。
 

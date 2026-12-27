@@ -255,7 +255,8 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
         ExprBody::Record(fields) => fields.iter().all(|(_, e)| closed_expr(e, bound, open_metadata)),
         ExprBody::TupleAccess(e, _) | ExprBody::FieldAccess(e, _) => closed_expr(e, bound, open_metadata),
         ExprBody::Lit(_) | ExprBody::Builtin(_) => true,
-        ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => false,
+        ExprBody::Proc(..) | ExprBody::ProcCall(..)
+        | ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => false,
     }
 }
 

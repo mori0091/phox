@@ -29,6 +29,7 @@ pub enum Token {
     #[token("trait", priority = 10)] Trait,
     #[token("impl" , priority = 10)] Impl,
     #[token("*let" , priority = 10)] Starlet,
+    #[token("proc" , priority = 10)] Proc,
     #[token("let"  , priority = 10)] Let,
     #[token("rec"  , priority = 10)] Rec,
     #[token("if"   , priority = 10)] If,
@@ -101,8 +102,11 @@ pub enum Token {
     #[regex(r"[a-z_]([-]*[a-zA-Z0-9_]+)*::", |lex| lex.slice().trim_end_matches("::").to_string())]
     ModIdent(String),
 
-    #[regex(r"[a-z_]([-]*[a-zA-Z0-9_]+)*['?]*", |lex| lex.slice().to_string())]
+    #[regex(r"[a-z_]([-]*[a-zA-Z0-9_]+)*['?]*", parse_ident)]
+    #[doc(hidden)]
+    Identifier,
     Ident(String),
+    ProcIdent(String),
 
     #[regex(r"[A-Z][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
     ConIdent(String),
@@ -139,6 +143,16 @@ impl fmt::Display for Token {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{:?}", self)
     }
+}
+
+fn parse_ident(lex: &mut logos::Lexer<Token>) -> Token {
+    let suffix = lex.remainder();
+    // Use the same longest-match and priority rules as the main lexer.
+    if suffix.starts_with('!') && matches!(Token::lexer(suffix).next(), Some(Ok(Token::ExclamationMark))) {
+        lex.bump(1);
+        return Token::ProcIdent(lex.slice().to_string());
+    }
+    Token::Ident(lex.slice().to_string())
 }
 
 fn parse_u8_literal(s: &str) -> Result<u8, LexicalError> {
