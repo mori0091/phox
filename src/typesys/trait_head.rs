@@ -54,7 +54,7 @@ impl fmt::Display for TraitHead {
                     .iter()
                     .map(|ty| {
                         match ty {
-                            Type::App(_, _) | Type::Fun(_, _) => {
+                            Type::App(_, _) | Type::Fun(_, _) | Type::Proc(_, _) => {
                                 format!("({})", ty)
                             }
                             _ => {

@@ -49,6 +49,8 @@ mod operators;
 mod overload_candidates;
 #[path = "../tests/pipeline.rs"]
 mod pipeline;
+#[path = "../tests/procedure_system.rs"]
+mod procedure_system;
 #[path = "../tests/provider_type_info.rs"]
 mod provider_type_info;
 #[path = "../tests/reference_items.rs"]

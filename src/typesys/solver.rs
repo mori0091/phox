@@ -196,6 +196,7 @@ impl Solver for TypeConstraint {
                         ty: Some(ty),
                         ty_annotated: None,
                         overload: None,
+                        purity: None,
                     })
                 }
             }
@@ -303,6 +304,7 @@ fn solve_resolved_overloaded(
             ty: Some(repr_ty),
             ty_annotated: None,
             overload: Some(OverloadState::Pending(site)),
+            purity: None,
         }));
     }
     if matches.len() > 1 {

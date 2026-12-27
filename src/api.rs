@@ -26,6 +26,7 @@ mod candidate_application;
 mod overload_candidates;
 mod provider_types;
 mod compilation;
+mod validation;
 pub(crate) mod module_compilation;
 #[cfg(feature = "test-fixtures")]
 mod boot_fixture;
@@ -211,6 +212,17 @@ impl PhoxEngine {
     }
 }
 
+enum Submission<'a> {
+    Module(&'a mut Vec<Item>),
+    Host(Expr),
+}
+
+#[derive(Clone, Copy)]
+enum PreparedInput {
+    Module,
+    HostEntry,
+}
+
 impl PhoxEngine {
     // Internal phases receive resolved or indexed input from the submission pipeline.
     fn infer_item(&mut self, module: &RefModule, item: &mut Item) -> Result<Type, Error> {
@@ -229,7 +241,7 @@ impl PhoxEngine {
         apply_items_cached(self, module, items)
     }
 
-    fn compile_prepared_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<TypeScheme, Error> {
+    fn compile_prepared_items(&mut self, module: &RefModule, items: &mut [Item], input: PreparedInput) -> Result<TypeScheme, Error> {
         #[cfg(feature = "debug-log")]
         {
             let mod_path = module.borrow().path();
@@ -247,7 +259,7 @@ impl PhoxEngine {
 
         // -------------------------------------------------------------------
         // === resolve, infer, register ===
-        let ty = self.infer_module_items(module, items)?;
+        let ty = self.infer_module_items(module, items, input)?;
 
         // -------------------------------------------------------------------
         #[cfg(feature = "debug-log")]
@@ -259,7 +271,9 @@ impl PhoxEngine {
         self.freeze_overload_items(items)?;
 
         #[cfg(test)]
-        if self.inference_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
+        if self.inference_overloads.as_ref().is_some_and(|state|
+            state.stop == compilation::CompilationStop::AfterSelection
+        ) {
             let icx = &mut self.get_infer_ctx(module);
             return Ok(generalize(&mut self.ctx, icx, &ty));
         }
@@ -297,7 +311,7 @@ impl PhoxEngine {
     }
 
     /// Lower (compiled) items into VM code.
-    fn lower_items(&mut self, items: &mut Vec<Item>) -> Result<vm::Code, Error> {
+    fn lower_items(&mut self, items: &[Item]) -> Result<vm::Code, Error> {
         let mut core = CoreIR::new();
         core.lower(items)?;
         let mut vmir = VMIR::new();
@@ -311,8 +325,12 @@ impl PhoxEngine {
         vm::VM::run(&self.globals, code.clone())
     }
 
-    pub(crate) fn run_prepared_items(&mut self, module: &RefModule, items: &mut Vec<Item>) -> Result<(vm::Term, TypeScheme), Error> {
-        let sch = self.compile_prepared_items(module, items)?;
+    pub(crate) fn run_prepared_items(&mut self, module: &RefModule, items: &mut [Item]) -> Result<(vm::Term, TypeScheme), Error> {
+        self.run_prepared(module, items, PreparedInput::Module)
+    }
+
+    fn run_prepared(&mut self, module: &RefModule, items: &mut [Item], input: PreparedInput) -> Result<(vm::Term, TypeScheme), Error> {
+        let sch = self.compile_prepared_items(module, items, input)?;
         #[cfg(test)]
         if self.inference_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
             return Ok((vm::Term::Val(vm::Value::Unit), sch));
@@ -335,17 +353,39 @@ impl PhoxEngine {
         module: &RefModule,
         items: &mut Vec<Item>,
     ) -> Result<(vm::Term, TypeScheme), Error> {
+        self.submit(module, Submission::Module(items))
+    }
+
+    pub(crate) fn run_host_expression(
+        &mut self,
+        module: &RefModule,
+        body: Expr,
+    ) -> Result<(vm::Term, TypeScheme), Error> {
+        self.submit(module, Submission::Host(body))
+    }
+
+    fn submit(
+        &mut self,
+        module: &RefModule,
+        input: Submission<'_>,
+    ) -> Result<(vm::Term, TypeScheme), Error> {
+        let items = match input {
+            Submission::Module(items) => items,
+            Submission::Host(body) => {
+                let mut entry = [validation::prepare_host_entry(body)?];
+                return self.with_submission_state(false, |engine| {
+                    engine.run_prepared(module, &mut entry, PreparedInput::HostEntry)
+                });
+            }
+        };
         // Discovery and validation do not change the engine. Errors here leave
         // the retained specialization cache untouched.
         self.validate_new_declarations(module, items)?;
         let root_path = module.borrow().path();
-        let discovered = discovery::discover_module_items(&root_path, items)?;
+        let mut discovered = discovery::discover_module_items(&root_path, items)?;
+        validation::analyze_submission(items, &mut discovered)?;
         let local_cache = items.iter().any(Self::invalidates_specializations);
-        let submit = |engine: &mut Self| {
-            if local_cache { engine.clear_specialization_cache(); }
-            // A declaration-bearing submission uses temporary caches throughout,
-            // including recursively compiled modules.
-            let retained = if local_cache { engine.specialization_cache.take() } else { None };
+        self.with_submission_state(local_cache, |engine| {
             let result = (|| {
                 engine.discovered_module_items = discovered;
                 for path in engine.discovered_module_items.keys() {
@@ -382,6 +422,21 @@ impl PhoxEngine {
                 engine.run_prepared_items(module, items)
             })();
             engine.discovered_module_items.clear();
+            result
+        })
+    }
+
+    fn with_submission_state<T>(
+        &mut self,
+        local_cache: bool,
+        run: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let submit = |engine: &mut Self| {
+            if local_cache { engine.clear_specialization_cache(); }
+            // Declaration-bearing submissions use temporary caches, including
+            // when compiling their children.
+            let retained = if local_cache { engine.specialization_cache.take() } else { None };
+            let result = run(engine);
             if local_cache { engine.specialization_cache = retained; }
             // From indexing onward, even an error may have changed the environment.
             if result.is_err() { engine.clear_specialization_cache(); }
@@ -443,10 +498,12 @@ impl PhoxEngine {
 // -------------------------------------------------------------
 /// Parse an expression. (for test)
 pub fn parse_expr(src: &str) -> Result<Expr, Error> {
+    parse_expression(src).map_err(|e| Error::Message(format!("parse error: {e:?}")))
+}
+
+pub(crate) fn parse_expression(src: &str) -> Result<Expr, ParseError<usize, Token, LexicalError>> {
     let mut lexer = Lexer::new(src);
-    ExprParser::new()
-        .parse(&mut lexer)
-        .map_err(|e| Error::Message(format!("parse error: {e:?}")))
+    ExprParser::new().parse(&mut lexer)
 }
 
 /// Parse a type signature.

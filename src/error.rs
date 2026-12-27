@@ -6,6 +6,7 @@ use crate::typesys::*;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Error {
     Message(String),
+    InvalidAst(&'static str),
 
     // ---- from `resolve_*`
     UnknownPath(Path),
@@ -78,6 +79,8 @@ impl fmt::Display for Error {
             Error::Message(msg) => {
                 write!(f, "{}", msg)
             }
+
+            Error::InvalidAst(reason) => write!(f, "invalid AST: {reason}"),
 
             // ---- resolve errors
             Error::UnknownPath(path) => {

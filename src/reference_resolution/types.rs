@@ -113,6 +113,7 @@ impl<'a> TypeResolver<'a> {
             RawType::Fun(a, b) => {
                 Type::fun(self.resolve_type(a, params)?, self.resolve_type(b, params)?)
             }
+            RawType::Proc(..) => return Err(ResolutionError::InternalProcedureType),
             RawType::Array(t) => Type::array(self.resolve_type(t, params)?),
             RawType::Tuple(ts) => Type::Tuple(
                 ts.iter()
@@ -259,7 +260,7 @@ impl<'a> TypeResolver<'a> {
         Ok(NamedStarlet { name: self.declared_symbol(&raw.name), expr })
     }
 
-    fn resolve_expression_with_providers(
+    pub(crate) fn resolve_expression_with_providers(
         &mut self,
         expr: &Expr,
     ) -> Result<(Expr, Vec<DeclarationId>), ResolutionError> {
@@ -330,10 +331,17 @@ impl<'a> TypeResolver<'a> {
             expr.ty_annotated = Some(TypeAnnotation::Named(self.resolve_type(raw, params)?));
         }
         match &mut expr.body {
+            ExprBody::ProcCall(callee, args) => {
+                self.expression_types(callee, params)?;
+                for arg in args {
+                    self.expression_types(arg, params)?;
+                }
+            }
             ExprBody::RawTraitRecord(raw) => {
                 expr.body = ExprBody::TraitRecord(self.resolve_head(raw, params)?);
             }
             ExprBody::Abs(_, body)
+            | ExprBody::Proc(_, body)
             | ExprBody::TupleAccess(body, _)
             | ExprBody::FieldAccess(body, _) => {
                 self.expression_types(body, params)?;

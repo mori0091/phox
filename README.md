@@ -975,6 +975,20 @@ cargo run
 :load <path>, :l <path>
     load and evaluate Phox source file specified by <path>.
 
+:run <expr>
+    evaluate a Phox expression in a procedure body.
+
+```
+
+Define a procedure with `*let name! = proc(...)` in ordinary REPL input.
+Call it from another procedure body or use `:run` to evaluate a call or a block in the current module.
+Each call supplies all arguments, which Phox evaluates once each from left to right.
+
+```text
+> *let pair! = proc(x, y) { (x, y) };
+=> (): ()
+> :run { let x = 42; pair!(x, true) }
+=> (42, true): (Int, Bool)
 ```
 
 ### Run a program file
@@ -1028,7 +1042,7 @@ Example programs are available in the `examples/` directory.
 - [ ] ~~Nat kind (type-level natural numbers)~~
 
 ### Proc system
-- [ ] Procedures with side-effects
+- [X] Procedure definitions, calls, and REPL execution
 - [ ] Dynamic arrays (mutable / growable arrays)
 
 ### Optimization

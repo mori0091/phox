@@ -1,7 +1,7 @@
 //! Specialized expressions owned by one engine, cleared when declarations change.
 use std::collections::{HashMap, HashSet};
 use crate::module::Symbol;
-use crate::syntax::ast::{Expr, ExprBody, ItemBody, Pat, Stmt, TypeAnnotation};
+use crate::syntax::ast::{Expr, ExprBody, ItemBody, Pat, Stmt, TypeAnnotation, Purity};
 use crate::typesys::{FreeVars, Repr, TraitHead, Type, UnifiedContext};
 
 #[cfg(any(test, feature = "performance-tools"))]
@@ -144,7 +144,8 @@ impl SpecializationCache {
     }
 
     pub(crate) fn insert(
-        &mut self, key: CacheKey, expression: &Expr, ctx: &mut UnifiedContext, template_closed: bool,
+        &mut self, key: CacheKey, expression: &Expr, template_purity: Option<Purity>,
+        ctx: &mut UnifiedContext, template_closed: bool,
     ) {
         if self.disabled || !key.ground() { return; }
         if !template_closed {
@@ -157,7 +158,9 @@ impl SpecializationCache {
             self.count(&key, |s| s.open_result += 1);
             return;
         }
-        let expression = expression.repr(ctx);
+        let mut expression = expression.repr(ctx);
+        // The replacement root belongs to the template, not the call site.
+        expression.purity = template_purity;
         let mut open_metadata = false;
         if !closed_expr(&expression, &HashSet::new(), &mut open_metadata) {
             if open_metadata { self.count(&key, |s| s.open_result += 1); }
@@ -216,6 +219,15 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
             bind(p, &mut inner);
             closed_expr(body, &inner, open_metadata)
         }
+        ExprBody::Proc(params, body) => {
+            let mut inner = bound.clone();
+            for param in params {
+                bind(param, &mut inner);
+            }
+            closed_expr(body, &inner, open_metadata)
+        }
+        ExprBody::ProcCall(callee, args) => closed_expr(callee, bound, open_metadata)
+            && args.iter().all(|arg| closed_expr(arg, bound, open_metadata)),
         ExprBody::Block(items) => {
             let mut inner = bound.clone();
             for item in items {
@@ -263,6 +275,97 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
 mod tests {
     use super::*;
     use crate::api::PhoxEngine;
+    #[test]
+    fn procedure_cache_closure_checks_parameters_and_call_arguments() {
+        let parameter = Symbol::local("parameter");
+        let captured = Symbol::local("captured");
+        let procedure = |symbol| Expr::proc(
+            vec![Pat::Var(parameter.clone())],
+            Expr::expr(ExprBody::Var(symbol)),
+        );
+        let closed = procedure(parameter.clone());
+        let open = procedure(captured.clone());
+        let call = Expr::proc_call(
+            closed.clone(),
+            vec![Expr::expr(ExprBody::Var(captured))],
+        );
+
+        assert!(closed_expr(&closed, &HashSet::new(), &mut false));
+        assert!(!closed_expr(&open, &HashSet::new(), &mut false));
+        assert!(!closed_expr(&call, &HashSet::new(), &mut false));
+    }
+
+
+    #[test]
+    fn cache_root_uses_template_purity() {
+        let mut cache = SpecializationCache::new();
+        let mut ctx = UnifiedContext::new();
+        let key = CacheKey::Starlet(crate::module::DeclarationId {
+            module: crate::module::Path::absolute(vec!["m"]),
+            occurrence: 0,
+        }, Type::int());
+        let mut expression = Expr::int(1);
+        expression.purity = Some(Purity::Impure);
+        cache.insert(key.clone(), &expression, Some(Purity::Pure), &mut ctx, true);
+        assert_eq!(cache.get(&key).unwrap().purity, Some(Purity::Pure));
+        assert_eq!(expression.purity, Some(Purity::Impure));
+    }
+
+    #[test]
+    fn record_replacement_preserves_purity_without_caching_the_use_site() {
+        use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
+        use crate::syntax::ast::{Decl, Item, OverloadState, TypedImpl};
+        use crate::typesys::{apply_items_cached, register_decl, Scheme};
+
+        let mut engine = PhoxEngine::with_boot_fixture();
+        engine.run(r"
+            trait PurityReview a { purity_member: a; };
+            impl PurityReview Bool { purity_member = true; };
+        ").unwrap();
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let head = TraitHead {
+            name: Symbol::Unique(root.borrow().path().concat_str(&["PurityReview"])),
+            params: vec![Type::int()],
+        };
+
+        // An implementation registered through the low-level API may carry an
+        // unanalysed field. It contributes no purity information at the use site.
+        let mut field = Expr::int(5);
+        field.ty = Some(Type::int());
+        let implementation = TypedImpl {
+            head: head.clone(),
+            members: vec![(Symbol::local("purity_member"), field, Type::int())],
+        };
+        register_decl(&mut engine, &root, &mut Decl::SchImpl(Scheme::mono(implementation))).unwrap();
+
+        let (_, stats) = measure_specializations(true, true, || {
+            for first in [Purity::Impure, Purity::Pure] {
+                engine.clear_specialization_cache();
+                for use_site in [first, Purity::Pure] {
+                    let mut expression = Expr::expr(ExprBody::TraitRecord(head.clone()));
+                    expression.ty = Some(Type::Record(vec![("purity_member".into(), Type::int())]));
+                    expression.overload = Some(OverloadState::TraitRecord);
+                    expression.purity = Some(use_site);
+                    let mut items = [Item::expr(expression)];
+                    apply_items_cached(&mut engine, &root, &mut items).unwrap();
+                    let ItemBody::Expr(expr) = &items[0].body else { panic!("expected expression") };
+                    let ExprBody::Record(fields) = &expr.body else { panic!("expected record") };
+                    assert_eq!(expr.purity, Some(use_site));
+                    assert_eq!(fields[0].1.purity, None);
+                }
+            }
+            for _ in 0..2 {
+                let mut items = parse("@{PurityReview Bool}").unwrap();
+                engine.run_items(&root, &mut items).unwrap();
+                let ItemBody::Expr(expr) = &items[0].body else { panic!("expected expression") };
+                let ExprBody::Record(fields) = &expr.body else { panic!("expected record") };
+                assert_eq!(expr.purity, Some(Purity::Pure));
+                assert_eq!(fields[0].1.purity, Some(Purity::Pure));
+            }
+        });
+        assert_eq!(stats.record.misses, 3);
+        assert_eq!(stats.record.hits, 3);
+    }
 
     #[test]
     fn cache_hits_preserve_selected_types_and_owners() {

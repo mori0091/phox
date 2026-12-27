@@ -37,6 +37,9 @@ pub enum RawType {
     /// 関数型 (例: "a -> b")
     Fun(Box<RawType>, Box<RawType>),
 
+    /// Internal procedure signature.
+    Proc(Vec<RawType>, Box<RawType>),
+
     /// 配列型 (例: "@[]", "@[a]")
     Array(Box<RawType>),
 
@@ -65,6 +68,12 @@ impl RawTrait {
                 RawType::App(a, b) | RawType::Fun(a, b) => {
                     collect(a, names);
                     collect(b, names);
+                }
+                RawType::Proc(args, result) => {
+                    for arg in args {
+                        collect(arg, names);
+                    }
+                    collect(result, names);
                 }
                 RawType::Array(ty) => collect(ty, names),
                 RawType::Tuple(types) => {

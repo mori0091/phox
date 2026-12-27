@@ -114,6 +114,9 @@ pub fn infer_decl(
             Ok((Type::unit(), vec![]))
         }
 
+        Decl::RawStarlet(raw) if matches!(raw.expr.body, ExprBody::Proc(..)) => {
+            Err(Error::InvalidAst("procedure declarations must be resolved before inference"))
+        }
         Decl::RawStarlet(_) => {
             unreachable!();
         }
@@ -321,16 +324,46 @@ pub fn infer_stmt(
 
 /// Infer a name-resolved expression. The caller supplies valid resolved
 /// symbols, patterns and type annotations, and consistent inference metadata.
+/// Infer a resolved expression. If the caller supplies an already inferred
+/// type, reuse it without generating constraints for the expression again.
 pub fn infer_expr(
     phox: &mut PhoxEngine,
     module: &RefModule,
     icx: &mut InferCtx,
     expr: &mut Expr
 ) -> Result<(Type, Vec<Constraint>), Error> {
-    if let Some(ty) = expr.ty.clone() {
-        return Ok((ty, vec![]))
+    if let Some(ty) = &expr.ty {
+        return Ok((ty.clone(), vec![]));
     }
     let (ty, mut cs) = match &mut expr.body {
+        ExprBody::Proc(params, body) => {
+            let mut body_context = icx.duplicate();
+            let mut param_types = Vec::with_capacity(params.len());
+            let mut constraints = Vec::new();
+            let mut bindings = Vec::new();
+            for param in params {
+                let ty = phox.ctx.fresh_type_for_pattern(param);
+                constraints.extend(phox.ctx.match_pattern(
+                    &mut body_context, param, &ty, true, &mut bindings,
+                )?);
+                param_types.push(ty);
+            }
+            let (result, body_constraints) = infer_expr(phox, module, &mut body_context, body)?;
+            constraints.extend(body_constraints);
+            (Type::proc(param_types, result), constraints)
+        }
+        ExprBody::ProcCall(callee, args) => {
+            let (callee_ty, mut constraints) = infer_expr(phox, module, icx, callee)?;
+            let mut arg_types = Vec::with_capacity(args.len());
+            for arg in args {
+                let (ty, arg_constraints) = infer_expr(phox, module, icx, arg)?;
+                arg_types.push(ty);
+                constraints.extend(arg_constraints);
+            }
+            let result = Type::Var(phox.ctx.ty.fresh_var_id());
+            constraints.push(Constraint::type_eq(&callee_ty, &Type::proc(arg_types, result.clone())));
+            (result, constraints)
+        }
         ExprBody::Var(Symbol::WithCandidates { symbol, declarations }) => {
             let site = phox.allocate_overload_site()?;
             let ty = Type::Var(phox.ctx.ty.fresh_var_id());

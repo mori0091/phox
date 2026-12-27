@@ -3,8 +3,10 @@ use super::*;
 use crate::reference_resolution::TypeResolver;
 use crate::reference_resolution::ResolutionError;
 
-fn resolution_error(error: ResolutionError) -> Error {
+pub(super) fn resolution_error(error: ResolutionError) -> Error {
     match error {
+        ResolutionError::InternalProcedureType => Error::InvalidAst("internal procedure types are not source types"),
+        ResolutionError::InvalidProcedureCallee => Error::InvalidAst("a procedure call requires a procedure name as its callee"),
         ResolutionError::Unknown(path) => Error::UnboundVariable(Symbol::Unresolved(path)),
         ResolutionError::DuplicateBinding(name) => Error::DuplicatePatternBinding(name),
         ResolutionError::UnusedTraitParameters { trait_name, parameters } =>
@@ -18,6 +20,15 @@ fn resolution_error(error: ResolutionError) -> Error {
         other => Error::Message(format!("name resolution: {other:?}")),
     }
 }
+#[cfg(test)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CompilationStop {
+    #[default]
+    Run,
+    AfterSelection,
+    AfterSpecialization,
+}
+
 /// Selections belong to one compilation, including its child modules.
 #[derive(Default)]
 pub(super) struct InferenceOverloads {
@@ -25,12 +36,14 @@ pub(super) struct InferenceOverloads {
     selections: HashMap<OverloadSiteId, OverloadSelection>,
     #[cfg(test)]
     inspection: Option<Vec<(OverloadSiteId, Vec<DeclarationId>)>>,
+    #[cfg(test)]
+    pub(super) stop: CompilationStop,
 }
 
 impl InferenceOverloads {
     #[cfg(test)]
     pub(super) fn inspect_only(&self) -> bool {
-        self.inspection.is_some()
+        self.stop != CompilationStop::Run
     }
 }
 
@@ -40,16 +53,23 @@ fn unsupported(detail: &str) -> Error {
 
 // Visit immediate expression children only. Blocks have item-level handling
 // at each call site, and patterns and scope changes belong to the caller.
-fn visit_expression_children(
+pub(super) fn visit_expression_children(
     expr: &mut Expr,
     mut visit: impl FnMut(&mut Expr) -> Result<(), Error>,
 ) -> Result<(), Error> {
     match &mut expr.body {
-        ExprBody::Abs(_, body) | ExprBody::TupleAccess(body, _) | ExprBody::FieldAccess(body, _) =>
+        ExprBody::Abs(_, body) | ExprBody::Proc(_, body)
+        | ExprBody::TupleAccess(body, _) | ExprBody::FieldAccess(body, _) =>
             visit(body)?,
         ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
             visit(a)?;
             visit(b)?;
+        }
+        ExprBody::ProcCall(callee, args) => {
+            visit(callee)?;
+            for arg in args {
+                visit(arg)?;
+            }
         }
         ExprBody::If(a, b, c) => {
             visit(a)?;
@@ -403,7 +423,8 @@ impl PhoxEngine {
     pub(super) fn infer_module_items(
         &mut self,
         module: &RefModule,
-        items: &mut Vec<Item>,
+        items: &mut [Item],
+        input: PreparedInput,
     ) -> Result<Type, Error> {
         let path = module.borrow().path();
         // Track all value declarations in this submission, including destructuring.
@@ -476,6 +497,15 @@ impl PhoxEngine {
                         (Item::decl(Decl::NamedStarlet(named)), Vec::new())
                     }
                     ItemBody::Decl(_) => return Err(unsupported("resolved declarations")),
+                    ItemBody::Expr(entry) if matches!(input, PreparedInput::HostEntry) => {
+                        // HostEntry consists of the single call created after validation.
+                        let ExprBody::ProcCall(callee, _) = &entry.body else { unreachable!() };
+                        let (callee, providers) = resolver.resolve_expression_with_providers(callee)
+                            .map_err(resolution_error)?;
+                        let mut call = Expr::proc_call(callee, vec![]);
+                        call.purity = entry.purity;
+                        (Item::expr(call), providers)
+                    }
                     _ => {
                         resolver.resolve_ordinary_item_with_providers(item)
                             .map_err(resolution_error)?
@@ -552,6 +582,7 @@ mod tests {
     fn inspect_indexed(engine: &mut PhoxEngine, src: &str) -> (Result<(), Error>, InferenceOverloads) {
         let old = engine.inference_overloads.replace(InferenceOverloads {
             inspection: Some(Vec::new()),
+            stop: CompilationStop::AfterSelection,
             ..Default::default()
         });
         let result = engine.run(src).map(|_| ());
@@ -828,3 +859,9 @@ mod tests {
             .contains("ambiguous type environment key"));
     }
 }
+
+#[cfg(test)]
+mod procedure_tests;
+
+#[cfg(test)]
+mod procedure_execution;
