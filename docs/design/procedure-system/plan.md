@@ -2,7 +2,7 @@
 
 ## ゴールと調査範囲
 
-[仕様](spec.md)を PR #44 後の通常のコンパイル経路で実現する。定義の登録からモジュール間の呼び出し、型推論・特殊化、評価までを同じ経路で扱う。調査した現行 HEAD は `fc5bcf09e49b767e36da9efaa8886b0ab89e7cf3`、旧 PR #43 の先端は `81fded897817d31898fa72f69cb1458c938c77bf`、共通祖先は `cbe1a78599375f19c352930835d240c8fd841aa0`。旧実装の差分は共通祖先からの変更と、現行コードとの対応を調べた。
+[仕様](spec.md)を PR #44 後の通常のコンパイル経路で実現する。定義の登録からモジュール間の呼び出し、型推論・特殊化、評価までを同じ経路で扱う。調査の基準コミットは `fc5bcf09e49b767e36da9efaa8886b0ab89e7cf3`、旧 PR #43 の先端は `81fded897817d31898fa72f69cb1458c938c77bf`、共通祖先は `cbe1a78599375f19c352930835d240c8fd841aa0`。旧実装の差分は共通祖先からの変更と、基準コードとの対応を調べた。各段階の設計案と判断の経緯を本文に記録し、最終的な実装と検証の対応は [Stage 6 の仕様照合](#stage-6-の仕様照合) にまとめる。
 
 ## 現行コードの経路と統合箇所
 
@@ -54,7 +54,7 @@
 
 条件と match は対象の評価が先で、選ばれた分岐のみを評価する。添字は `Code::index_access` の `CSeq` で基底から添字へ進む。ブロックは `lower_local_items` と `let_p0` により、途中の式や未使用の束縛の右辺も順に評価する。
 
-### 現行 HEAD での実測
+### 基準コミットでの実測
 
 `cargo build -r --offline` でビルドした CLI に `target/release/phox -` でソースを渡した。`mark` は `let _ = ::std::io::print s;` を評価してから値を返す。各式の左・右のマーカーを下表のとおりに置き、通常適用の関数式にも `F` を置いた。全結果を局所変数に順に束縛し、最後にまとめて表示した。
 
@@ -381,4 +381,25 @@ Stage 4b と S4b-R1・R2 は正式承認済み。Stage 4 は完了した。
 - `PhoxEngine::run_host_expression` は crate 内の橋渡しで、現在のモジュールと式を `Submission::Host` に渡す。REPL は起動用 AST を生成せず、既存の実行結果とエラー表示を共有する。Stage 4b の未使用属性を撤去した。
 - REPL の subprocess を使う回帰テストは、定義、import・alias、単行と複数行の起動、値と型、手続き呼び出しの文脈制約、エラーからの復帰、局所束縛の非永続化、ヘルプ、ロードとコマンドの境界を検証する。
 
-Stage 5 は正式承認済み。Stage 6 の総合検証と文書整備に進む。
+Stage 5 は正式承認済み。実装とレビュー結果は `03a40ac610e9ed960515a4225792cf263b38520a` に収録した。
+
+## Stage 6 の仕様照合
+
+| フェーズ | 入力と引き渡す保証 | 主な検証 |
+| --- | --- | --- |
+| 字句・構文 | `token.rs` と `grammar.lalrpop` が既存の演算子境界を保ち、モジュールレベルの手続き定義と名前による呼び出しを AST にする。引数には既存のパターン構文を使用する。 | `tests/procedure_system.rs` の字句・構文・演算子テスト。ゼロ・複数引数、修飾名、import、alias、値としての参照、trait／impl メンバー、手続き型構文を確認する。 |
+| Submission と純粋性 | `api/validation.rs` がルートと discovery が採用した子 AST を索引更新前に検査する。手続きの構造、非第一級性、呼び出し文脈を確定し、評価対象式に属性を付ける。直接 AST も同じ入口を通る。ホストの最外起動式は入力本体の検査後に生成する。 | `api/validation/tests.rs` と `tests/procedure_system.rs` で通常ラムダ、偽装メタデータ、inline／file-backed モジュール、分岐と入れ子、属性保存、失敗時の索引・状態を確認する。 |
+| 参照解決 | `reference_resolution/lexical.rs` が検査済みの呼び出しを Starlet 候補集合に解決する。既存の宣言 ID と import index を共有し、修飾名、explicit／wildcard import、alias、再公開を扱う。 | `procedure_calls_use_the_resolved_import_provider` で直接名・修飾名・再公開経由の候補 ID を照合し、`host_executes_specialized_types_and_resolves_the_current_module` で値と型まで確認する。 |
+| 推論と制約解決 | `typesys/infer.rs` がパターン・本体を推論し、callee の型を引数列と結果から作る `Type::Proc` と単一化する。`api/compilation.rs` の既存フローが制約を解決して候補を確定する。通常コンパイルで構文、文脈、purity を再検査しない。 | `tests/procedure_system.rs` の内部型テストおよび `api/compilation/procedure_tests.rs` で部分適用、アリティ、引数型・結果型、trait 制約、曖昧性、既存の `*let` と同じ登録順の制限を確認する。 |
+| 特殊化 | `typesys/apply_trait_impls.rs` が確定した型と保持された候補集合を使い、実行位置の callee を具体化した `Proc` に置換する。呼び出し自体と impure 属性を保持し、キャッシュには呼び出し箇所との合成前の属性を保存する。 | `polymorphic_procedure_bodies_specialize_nested_calls` が各階層の型・本体・purity と選択の解消を確認する。キャッシュの無効・miss・hit、型別の分離、閉包性も検証する。 |
+| Lowering と実行 | `coreir.rs` が特殊化済みの呼び出しを、Unit 適用で隔離した `Let` 列と既存の `Lam`／`App` に変換する。引数を左から一度ずつ評価し、全引数の完了後に照合し、本体を実行する。IR は purity を参照せず、VMIR と VM は既存の処理を使う。 | `specialized_calls_lower_to_scoped_strict_bindings` と `api/compilation/procedure_execution.rs` で引数・照合失敗、本体の実行回数、局所環境、クロージャ、通常式の既存順、キャッシュ間での出力と結果の一致を確認する。 |
+| ホストと REPL | `repl.rs` が `:run` の式を現在モジュールの非公開のホスト submission に渡し、`api.rs` が共通のコンパイルと実行を行う。起動名やグローバル束縛を登録せず、値と型を返す。 | 実行テストが失敗・反復後の状態を、`repl_runs_procedure_bodies_and_recovers_after_errors` がバイナリで異常系からの復帰、通常入力、ロード、単行・複数行起動を検証する。 |
+
+Stage 1〜3 の `ProceduresUnavailable`、公開 submission の暫定拒否、テスト用の許可ゲートは撤去済み。Stage 4b のホスト起動に付けた `allow(dead_code)` は Stage 5 で撤去済み。名前付き callee の構造診断と `CoreIR::lower` の未特殊化 callee・単独の `Proc` に対する診断は、独自に呼べる低レベル API の入力契約を維持する。テストビルドの `CompilationStop` は選択後・特殊化後の保証を評価前に観測するために使用する。旧 PR #43 の専用ブロック、pure／impure の文法分離、型ベースの purity 制約、DynArray は導入されていない。VMIR、VM、CLI のエントリポイントに基準コミットからの差分はない。
+
+既存テストとこの対応表を照合し、Stage 6 での処理系変更や同じ検証を繰り返すテストの追加は不要と判断した。基準コミットとのテスト差分は新規テストと、既存の AST／型走査で新しい variant を扱う分岐の追加だった。既存テストの削除、期待値の弱体化、新規の ignore はない。
+
+### 残存課題
+
+- VMIR の局所環境と括弧内の型注釈に関する既存不具合は [VMIR の局所環境](../../issues/vmir-local-environment-leakage.md) と [括弧内の型注釈の消失](../../issues/parenthesized-type-annotation-loss.md) に記録済み。
+- `::std::io` の改訂後に purity に基づく静的評価・最適化を検討する。RTE／RTS、CLI の新しい起動方式、および宣言 ID の寿命と関連するオブジェクトファイル・差分コンパイル・リンカ／ローダは別工程。
