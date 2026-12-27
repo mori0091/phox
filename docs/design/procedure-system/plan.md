@@ -167,3 +167,61 @@ Stage 0 形式と独立規則のトークン列を現行式パーサーにも渡
 | ホスト・回帰 | 通常入力で定義と純粋式の評価、通常入力の call 拒否、`:run` の単行・複数行・任意式・失敗後の継続、反復時の一時状態を確認する。`:l`／`:load` と CLI のファイル・標準入力の評価を確認する。 |
 
 CI と同じ `cargo build -r`、`cargo test -r --features test-fixtures --lib --test regression-suite --no-fail-fast`、`cargo test -r --doc`、`examples/*.phx` の通常実行を最終確認に用いる。既存の型推論、trait、候補解決、module discovery・索引、特殊化キャッシュ、block、VM 配列の回帰を含める。観測には既存 I/O とテストハーネスを利用し、言語機能や VM 命令の追加を必要としない。
+
+## Stage 3a の調査と Stage 3b の実装案
+
+### 宣言索引と参照解決
+
+- 現行の `src/api/discovery.rs` の `index_source_items` は `RawStarlet` を名前と出現位置ごとに索引化する。`src/api/compilation.rs` の `source_starlet_ids` と `record_starlet_template` が source occurrence と推論済み scheme を同じ `DeclarationId` で結ぶ。手続きも末尾の `!` を含む名前で既存の `Starlet` 名前空間に登録する。新しい宣言種別や索引は不要。
+- `src/reference_resolution/lexical.rs` の `Resolver::expr` に定義と呼び出しの分岐を追加する。定義の引数パターンは一つの局所スコープで既存のパターン解決を共有し、構築子の provider も収集する。呼び出しの callee は同ファイルの `reference` に `[Ns::Starlet]` と局所変数検索なしで渡し、引数は通常の式として解決する。単独候補でも Starlet の `WithCandidates` 経路を使う。callee が参照形であることは validation の保証を使う。
+- `src/reference_resolution/types.rs` の `expression_types` では本体・callee・引数を既存の型注釈・trait record 解決へ通す。ソースの `RawType::Proc` を拒否する境界は維持する。修飾・明示 import・alias・ワイルドカード・再公開は既存の import index の経路を使い、別名や経路が異なっても同じ provider ID に到達することを確認する。実際の import 登録は `module_compilation.rs` の既存 Starlet 転送とモジュール処理順に従う。
+- 公開の途中フェーズ入口は、それぞれの入力契約を明示する。手続き対応の内部コアを共有する場合も、validation 相当の前提がない入口から、検査済み構造への依存を理由に panic しないようにする。通常のパイプラインに構造検査を追加する必要はない。
+
+### 型推論と制約解決
+
+- `src/typesys/infer.rs` の `infer_expr` に PR #43 の型等式を移植する。定義では `Abs` と同じ `fresh_type_for_pattern` と `match_pattern` で、複製した一つの推論環境に全パラメータを単相束縛する。本体の型と制約から `Type::Proc(params, result)` を構成する。ゼロ引数は空ベクタとして扱う。
+- 呼び出しでは callee の `WithCandidates` が生成する fresh 型と制約、各引数の型と制約を取得する。fresh な結果型を返し、callee 型と `Type::Proc(arg_types, result)` の等式を追加する。手続き型の既存単一化がアリティを比較し、引数・戻り値の文脈を候補の絞り込みに反映する。部分適用も候補不一致となる。診断には呼び出し名と型またはアリティが分かる情報を使い、別の候補探索は追加しない。既存の推論済み型の早期 return と暫定拒否は、途中フェーズの入力契約に合わせて見直す。
+- `infer_decl_named_starlet` の solve／残余 trait 制約／一般化を共有する。`solver.rs` の `solve_resolved_overloaded` は候補を複製した型環境で試し、選んだ scheme を実環境で具体化する。手続きが呼ぶ通常の trait member も同じ経路を通る。複数候補が絞れない場合は既存 Starlet と同様に診断する。曖昧な overload 自体を残余として一般化する規則は追加しない。
+- `freeze_expression_selections` は既に `Proc`／`ProcCall` の子を走査する。現行の通常 Starlet は freeze 後も候補列を保持し、`prepare_reference` が具体化後の型で候補を選び直す。手続きでもこの経路を共有する。選択の整合性が成立する条件と、その範囲は下記の S3-R1 に記す。選択状態が確定する前にインライン展開しない。
+
+### 特殊化、キャッシュと purity
+
+- `src/typesys/apply_trait_impls.rs` の `apply_expr_cached` で `ProcCall` の callee と引数を処理し、既存の `apply_overloaded_expr`／`prepare_reference` を通して callee を特殊化済みの `Proc` に置換する。その本体を再帰的に特殊化する。呼び出しノードは評価順を表すため保持する。`apply_item_cached` は宣言を処理しないため、未使用の宣言や登録済みの多相テンプレートの具体化は不要。
+- キーは `CacheKey::Starlet(DeclarationId, 正規化済みの手続き型)` を使う。引数型と戻り値型の両方がキーに含まれる。`specialization_cache.rs` の `closed_expr` は `Proc` のパターン全体を束縛として本体を判定し、`ProcCall` の callee と全引数を判定する。解決済み候補や開いた型メタデータの取り扱いは既存の安全条件を維持する。保存可否を判断する時点と、保存する特殊化済み本体の双方を確認する。
+- 名前解決・推論は解析済み `Expr` の属性を保持する。定義ラッパーと置換後の callee の `None` は評価対象外、呼び出しとその評価を含む式は `Some(Impure)` のままとする。本体と引数の属性は個別に保つ。cache hit と miss の双方で、保存する属性はテンプレートに由来し、呼び出し箇所の属性を保存前に混入させない。後段で式全体の purity analysis を再実行する必要はない。
+
+### 再帰と前方参照
+
+- 現行の `infer_module_items` は索引で名前を事前に知っていても、`record_starlet_template` は各宣言の推論後にのみ呼ぶ。`overload_candidates` は候補 ID 全体に対して登録済みのテンプレートを要求し、未登録 ID を `MissingStarlet` とする。後続オーバーロードが候補に含まれるだけでも影響する。普通の `let rec` 用の例外は Starlet に適用されない。モジュールと import の準備にもソース順がある。
+- Stage 2 の release ライブラリを使い、一時的な Rust プローブから `PhoxEngine::with_boot_fixture().run(source)` を実行した。`*let f = \x. x; f 1` は `1`。自己再帰、先の定義を呼ぶ前方参照、相互再帰、既存定義と同名の二つ目の定義からの自己参照は、いずれも `MissingStarlet` だった。`f` の登録後に `g` から `f` を呼ぶと成功し、その後ろに二つ目の `f` を追加すると、`g` の推論でその未登録 ID を報告した。モジュール `b` で `::__main__::a::f as g` を import し、ルートで `b::g as h` として呼び出す再公開例も成功した。
+- S3-R2 で、手続きにも現行の `*let` と同じ可用性を適用する方針が正式に承認された。自己再帰、相互再帰、前方参照、未登録の後続オーバーロードを含む候補集合に対する既存の制限を維持する。依存順の再編、再帰群の推論・特殊化、および後続候補の除外による可視性の変更は今回の範囲外。
+
+### 境界と実装順序
+
+1. 参照解決と型推論を追加し、宣言 ID、単相パターン束縛、アリティと結果型を検証する。
+2. 既存 solver と Starlet scheme の登録・選択・特殊化に接続する。用例に対する特殊化済み AST は、型が正規化され、呼び出し結果は値型、callee は選択済みの具体化された `Proc`、パラメータは解決済み、実行位置に `Pending` 選択はない状態とする。宣言側の scheme には一般化変数と許容された trait 制約が残り得る。Stage 4 はこの区別を前提として lowering する。
+3. 公開 submission と Core IR の暫定ゲートを維持する。テスト用入口から共通の submission を通し、特殊化後の AST を調べる。具体的な停止点は下記の S3-R3 に記す。
+
+### Stage 3b の検証
+
+- 参照解決の検査では、相対・絶対修飾、inline／file-backed、明示 import・alias・ワイルドカード・再公開で選択した provider ID と引数パターンの束縛を確認する。未定義、既存 Starlet と同じ先行登録制限、自己・相互再帰、前方参照と後続オーバーロードを個別に確認する。
+- 推論結果は `SchStarlet` と呼び出しの型を直接検査する。ゼロ・複数引数、構築子を含むパターン、型多相な手続きの異なる型での利用、誤った引数型・アリティ、部分適用、引数または結果の文脈で決まるオーバーロード、曖昧性、trait 制約の伝播と実装欠落を含める。
+- 特殊化結果は具体化済みの callee、本体、入れ子呼び出し、trait 実装の選択、purity を AST 上で比較する。キャッシュ無効時・miss・hit の等価性、別の具体型・宣言 ID の分離、閉包性による保存可否を確認する。ヒット検証では同一の型で二度呼び出し、宣言を含む submission の一時キャッシュの寿命を考慮する。
+- 公開経路では合法な手続き AST の未対応診断と状態の非変更、不正な AST の validation 診断を維持する。既存の release build、unit／回帰、doc test と `git diff --check` を実行する。評価順とランタイム結果のテストは Stage 4 で追加する。
+
+### S3-R1 の確認結果
+
+- `overload_candidates.rs` の `resolved_constraint` は、Starlet の各宣言 ID と、そのテンプレートの量化変数・制約・シグネチャを一対一で渡す。solver の `matching_overloads` は量化変数を fresh にした候補を複製型環境で単一化する。`solve_resolved_overloaded` が残す候補は、その時点の期待型と単一化できた候補の部分集合。唯一になったとき、同じシグネチャを実環境でも単一化し、宣言 ID を選択として記録する。trait 制約はその後の解決に渡され、候補の型だけでは曖昧な場合の優先順位には使われない。
+- `freeze_expression_selections` は `Pending` を解消するが、Starlet の参照に元の候補 ID 列を残す。`prepare_reference` はその列から登録済みテンプレートを引き、`constrain_overload_candidates` が同じシグネチャ投影と solver で正規化後の型を照合する。候補列は名前で再検索しない。登録済みテンプレートの上書きは `StarletCandidates::register` が拒否する。通常の submission で同名の Starlet を追加しても、既存参照の列に新しい ID は入らない。
+- 同一の候補 ID とシグネチャが有効で、callee 型が解決時の型をさらに具体化したものであることが、再選択の条件になる。候補を落とした時点で単一化解がなければ、型変数に追加の等式を課した後も解はない。選んだ候補は実環境で単一化済みなので、後段でその等式が保存される限り適合する。scheme の fresh 化は量化変数の改名と具体化で、元の等式を保存する。したがって、元の候補列を再入力しても同じ候補だけが適合する。制約の充足やキャッシュの利用可否はこの宣言 ID の一致とは別条件。
+- `Type::Proc` は双方で同じ `TypeContext::unify` を使い、固定アリティ、全引数、結果型の等式を課す。`Repr`・`ApplySubst`・`FreeVars`・occurs check は引数と結果を再帰的に扱う。手続きの選択に使う型は `ProcCall` の結果型に切り替えず、callee の全シグネチャを保持する。Stage 3b で共有する処理に、選択 ID の二重保存や再検査は不要。検証では、異なるアリティ、引数型、結果型による選択と、多相テンプレートを具体化した前後を比較する。
+- 候補の寿命は別の前提になる。ホストが公開の `roots.add` で同名ルートを差し替え、その子を再登録すると、`retire_module_tree` が古い ID を非アクティブ化する。既に保持した Starlet テンプレートには古い ID が残り、`prepare_reference` は候補の取得時に失敗し得る。Stage 2 の release ライブラリを使う一時プローブで、`mod a { *let f = \x. x + 1; *let f = \x. if (x) false else true; }; *let keep = \_. a::f 1; keep ()` は `2`。同じ engine で `roots.add(Module::new_root("__main__"))` の後に `mod a { 0 }; keep ()` を submit すると `resolved application: NoMatchingCandidate` になった。候補が失効した場合に別の宣言を選ぶ挙動は確認されていない。通常の submission は既存の同名子モジュールを拒否する。言語設計者は現行挙動の維持を承認した。今回の変更や暫定回避はなく、オブジェクトファイルへの成果物の永続化、差分コンパイル、リンカ／ローダの将来設計で扱う。
+- この根拠は Starlet 宣言選択に限定する。通常の trait member では solver が impl の scheme を候補とし、特殊化は確定した trait head から impl を適用する。手続き本体内の既存 trait member はその経路を使う。
+
+### S3-R3 の停止点
+
+- `InferenceOverloads` に `#[cfg(test)]` の停止点を持たせる案とする。値は通常実行、選択確定後、特殊化後。既存の `inspection` は候補の観測用として維持し、`inspect_indexed` は選択確定後を指定する。`compile_prepared_items` の solve／freeze 後の早期 return は選択確定後にだけ使い、特殊化後を指定した場合には通常の `apply_items` と結果型の一般化を通す。
+- `run_prepared_items` の既存 `inspect_only` 判定を、両方の停止点で真になる判定にする。この関数は `compile_prepared_items` が返った直後に停止し、内部の戻り値型を維持するため従来の Unit プレースホルダーを返す。テストは VM 戻り値を捨て、渡した `Vec<Item>` と結果型を調べる。
+- `run_items` の処理を小さな private 共通関数に切り出し、既存の discovery・validation・索引・import・型環境・キャッシュ準備を共有する。公開 `run_items` は従来どおり合法な手続き AST にも索引更新前に `ProceduresUnavailable` を返す。単体テスト専用の private helper だけが、一時的に特殊化後の停止点を設定し、validation に成功した手続き AST のゲートを通す。`#[cfg(test)]` の許可引数を使う場合は、公開入口からは常に false、テスト入口からは停止点を設定して true を渡す。helper は既存の `inspect_indexed` と同様に終了時に以前の推論状態を復元する。コンパイルが更新する宣言、モジュール、キャッシュは検証ごとに隔離した engine に留める。
+- `discover_module_items` は inline を複製し、ファイル由来のものを読み込んで解析し、共通のマップに入れる。どちらも `infer_module_items` → `compile_module` → `run_prepared_items` を通る。設定は root と子で共有するため、各呼び出しで `lower_items` と `eval_code` より先に停止する。子が返した AST は `Decl::Mod` に戻されるので、入れ子を含めてルートの AST から確認できる。選択の隔離は impl の試行推論だけに使われ、モジュールのコンパイルには入らない。
+- root、inline と file-backed の子に VM 上でのみ観測可能な式を置き、評価が起きないことと AST が特殊化済みであることを確認する。既存の選択確定後テストは停止位置を維持する。通常の経路と公開シグネチャに停止モードを追加せず、`compile_module`・lowering・VM の変更は不要。
