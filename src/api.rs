@@ -214,8 +214,6 @@ impl PhoxEngine {
 
 enum Submission<'a> {
     Module(&'a mut Vec<Item>),
-    // Stage 5 connects the REPL to this internal input.
-    #[allow(dead_code)]
     Host(Expr),
 }
 
@@ -358,6 +356,14 @@ impl PhoxEngine {
         self.submit(module, Submission::Module(items))
     }
 
+    pub(crate) fn run_host_expression(
+        &mut self,
+        module: &RefModule,
+        body: Expr,
+    ) -> Result<(vm::Term, TypeScheme), Error> {
+        self.submit(module, Submission::Host(body))
+    }
+
     fn submit(
         &mut self,
         module: &RefModule,
@@ -492,10 +498,12 @@ impl PhoxEngine {
 // -------------------------------------------------------------
 /// Parse an expression. (for test)
 pub fn parse_expr(src: &str) -> Result<Expr, Error> {
+    parse_expression(src).map_err(|e| Error::Message(format!("parse error: {e:?}")))
+}
+
+pub(crate) fn parse_expression(src: &str) -> Result<Expr, ParseError<usize, Token, LexicalError>> {
     let mut lexer = Lexer::new(src);
-    ExprParser::new()
-        .parse(&mut lexer)
-        .map_err(|e| Error::Message(format!("parse error: {e:?}")))
+    ExprParser::new().parse(&mut lexer)
 }
 
 /// Parse a type signature.

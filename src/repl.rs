@@ -19,27 +19,36 @@ pub fn repl() {
         }
         buffer.push_str(&line);
 
-        if buffer.starts_with(':') && !buffer.starts_with("::") {
-            match handle_command(&mut phox, &buffer) {
-                CommandResult::Exit => {
-                    println!();
-                    std::process::exit(0);
-                }
-                CommandResult::Continue => {
-                    buffer.clear();
-                    println!();
-                    continue;
-                }
-                CommandResult::Load(src) => {
-                    buffer.clear();
-                    buffer.push_str(&src);
+        let module = phox.roots.get(api::DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let result = if let Some(source) = run_source(&buffer) {
+            if source.is_empty() {
+                println!("Required an expression: :run <expr>\n");
+                buffer.clear();
+                prompt = "> ";
+                continue;
+            }
+            api::parse_expression(source).map(|expr| phox.run_host_expression(&module, expr))
+        } else {
+            if buffer.starts_with(':') && !buffer.starts_with("::") {
+                match handle_command(&mut phox, &buffer) {
+                    CommandResult::Exit => {
+                        println!();
+                        std::process::exit(0);
+                    }
+                    CommandResult::Continue => {
+                        buffer.clear();
+                        println!();
+                        continue;
+                    }
+                    CommandResult::Load(src) => buffer = src,
                 }
             }
-        }
-        match api::parse(&buffer) {
-            Ok(_) => {
-                let module = phox.roots.get(api::DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
-                match phox.run_mod(&module, &buffer) {
+            api::parse(&buffer).map(|mut items| phox.run_items(&module, &mut items))
+        };
+
+        match result {
+            Ok(outcome) => {
+                match outcome {
                     Err(e)         => println!("{}", e),
                     Ok((val, sch)) => println!("=> {}: {}", val, sch.pretty()),
                 }
@@ -61,6 +70,12 @@ pub fn repl() {
     }
 }
 
+fn run_source(input: &str) -> Option<&str> {
+    input.strip_prefix(":run")
+        .filter(|source| source.is_empty() || source.starts_with(char::is_whitespace))
+        .map(str::trim_start)
+}
+
 enum CommandResult {
     Continue,
     Exit,
@@ -77,6 +92,9 @@ fn help() {
 
 :load <path>, :l <path>
     load and evaluate Phox source file specified by <path>.
+
+:run <expr>
+    evaluate a Phox expression in a procedure body.
 
 :modules, :m
     print list of root modules.

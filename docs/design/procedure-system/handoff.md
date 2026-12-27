@@ -2,11 +2,11 @@
 
 ## 現在の状態
 
-R1〜R5 の再レビューと言語設計者の承認を経て Stage 0 を完了した。Stage 1 は正式承認済み。Stage 2 の実装と S2-R1〜S2-R3 のレビュー対応は言語設計者の承認済み。Stage 3a の設計と S3-R1〜S3-R3 は正式承認済み。Stage 3b の実装と S3b-R1・R2 は正式承認済み。Stage 3 は完了し、Stage 4a の調査・設計と S4a-R1〜R3 の追加確認を完了し、正式承認を得た。Stage 4a は完了し、Stage 4b の実装と S4b-R1・R2 は正式承認済み。Stage 4 が完了し、Stage 5 の着手が承認された。
+R1〜R5 の再レビューと言語設計者の承認を経て Stage 0 を完了した。Stage 1 は正式承認済み。Stage 2 の実装と S2-R1〜S2-R3 のレビュー対応は言語設計者の承認済み。Stage 3a の設計と S3-R1〜S3-R3 は正式承認済み。Stage 3b の実装と S3b-R1・R2 は正式承認済み。Stage 3 は完了し、Stage 4a の調査・設計と S4a-R1〜R3 の追加確認を完了し、正式承認を得た。Stage 4a は完了し、Stage 4b の実装と S4b-R1・R2 は正式承認済み。Stage 4 が完了し、Stage 5 は正式承認済み。Stage 6 の総合検証と文書整備を開始する。
 
 - 作業ブランチは `codex/procedure-system`。調査時の基準は `fc5bcf09e49b767e36da9efaa8886b0ab89e7cf3`（PR #44 のマージ）。Stage 0 のコミットは `972ff64a0dac536cce529a553c54bef47b90d608`。
 - Stage 1 のコミットは `e7a0fbc2bb66221a256a8b6ac2d04a5f209d54d5`。実装、テスト、S1-R1／S1-R2 のレビュー対応を収録した。
-- Stage 2 コミットは `d34e850810fd94ab16fda768afb51d3d264aee02`。Stage 3a コミットは `52c8f21b916f622364977a4bb2656df6ddb9a179`。Stage 3b コミットは `d6cec6eb78fa197963eb6af444df79df8b525d60`。Stage 4a コミットは `44d5f295ec73387ca048b026b3ee1825aa22bfa6`。
+- Stage 2 コミットは `d34e850810fd94ab16fda768afb51d3d264aee02`。Stage 3a コミットは `52c8f21b916f622364977a4bb2656df6ddb9a179`。Stage 3b コミットは `d6cec6eb78fa197963eb6af444df79df8b525d60`。Stage 4a コミットは `44d5f295ec73387ca048b026b3ee1825aa22bfa6`。Stage 4b コミットは `cc566efd4b561e6a15235b22fb655805e743aa54`。
 - [仕様](spec.md) は、非第一級の手続き定義・呼び出し、式の純粋性と評価規則、ホストとの責務分離についての合意事項を記す。[実装計画](plan.md) は、現行コード上の統合箇所、旧 PR の参照箇所、各 Stage の依存・完了条件、テストを記す。
 
 ## 調査・検証
@@ -101,3 +101,12 @@ R1〜R5 の再レビューと言語設計者の承認を経て Stage 0 を完了
 - S4b-R1 は内部ホスト submission の `pair!({ let y = 1; y }, x)` と通常の `Let` の RHS を実測した。両方とも `(1, 42)`。RHS 内部の `Match` では同じ既存の添字ずれが再現した。再現例と確認範囲を [VMIR の issue 文書](../../issues/vmir-local-environment-leakage.md) に追記し、一時プローブを削除した。
 - S4b-R2 は、局所束縛を含むホスト起動の成功直後にも、局所型スキームが存在しないこと、宣言・import の項目とグローバル環境が起動前と同じことを確認する。別の起動による参照の拒否も検査する。
 - 再検証は release build、unit 44 件、回帰 352 件（既存 ignore 1 件）、doc test（対象 0 件）、`git diff --check` がすべて成功した。承認済みの差分と一致することを確認し、Stage 4b を確定した。
+
+## Stage 5 の実装と引き継ぎ
+
+- REPL の `:run <expr>` を現在のモジュールで内部ホスト submission に接続した。式の EOF では入力を継続し、結果とエラーは既存の表示を使う。ヘルプに説明を追加した。
+- 実際の REPL バイナリを起動する回帰テストで、通常入力の定義と import、ゼロ・複数引数、複数行ブロック、通常の式、入力エラーと復帰、起動内束縛の非永続化を確認する。通常入力と `:l`／`:load` はモジュール入力のまま。
+- Stage 5 の実装とレビュー結果は正式承認済み。承認済み差分との一致を確認した。
+- release バイナリの REPL で、通常入力から定義した `identity!` を `:run identity!(42)` と複数行ブロックから起動し、どちらも `=> 42: Int` を確認した。同じ呼び出しは通常入力では validation が拒否し、その後も `:run` を受け付けた。
+- CLI のファイル入力と標準入力 `-` は引き続き `=> 42: Int` を返した。ファイルで定義した手続き本体に置いた出力は、ロード時に発生しなかった。
+- 最終検証は release build、unit 44 件、回帰 353 件（REPL テスト 1 件追加、既存 ignore 1 件）、doc test（対象 0 件）、`git diff --check` が成功した。

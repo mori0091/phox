@@ -596,3 +596,119 @@ fn specialized_calls_lower_to_scoped_strict_bindings() {
     assert!(matches!(*first_arg, CoreExpr::Var(name) if name == Symbol::local("?proc_arg0")));
     assert!(matches!(*second_arg, CoreExpr::Var(name) if name == Symbol::local("?proc_arg1")));
 }
+
+#[test]
+fn repl_runs_procedure_bodies_and_recovers_after_errors() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let directory = std::env::temp_dir().join(format!("phox-stage5-repl-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let fixture = Fixture(directory);
+    let library = fixture.0.join("procedures.phx");
+    let expression_file = fixture.0.join("expression.phx");
+    let command_file = fixture.0.join("command.phx");
+    std::fs::write(
+        &library,
+        "mod provider5 { *let provided5! = proc() { 51 }; };",
+    )
+    .unwrap();
+    std::fs::write(&expression_file, "54").unwrap();
+    std::fs::write(&command_file, ":run 999").unwrap();
+
+    let input = format!(
+        r#":help
+:modules
+:load {}
+:l {}
+:l {}
+*let identity! = proc(x) {{ x }};
+*let zero! = proc() {{ 53 }};
+*let pair! = proc(x, y) {{ (x, y) }};
+*let only_zero! = proc(0) {{ 0 }};
+use ::__main__::provider5::provided5! as alias5!;
+:run identity!(42)
+:run zero!()
+:run pair!(2, true)
+:run alias5!()
+:run {{
+    let temporary5 = identity!(43);
+    temporary5
+}}
+:run 44
+45
+identity!(1)
+:run
+:run )
+:run \x. identity!(x)
+:run missing5!()
+:run only_zero!(true)
+:run only_zero!(1)
+temporary5
+:runner 999
+:run identity!(46)
+:q
+"#,
+        library.display(),
+        expression_file.display(),
+        command_file.display(),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_phox"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut rest = stdout.as_str();
+    for expected in [
+        ":run <expr>",
+        "__main__",
+        "=> 54: Int",
+        "parse error:",
+        "=> 42: Int",
+        "=> 53: Int",
+        "=> (2, true): (Int, Bool)",
+        "=> 51: Int",
+        "| | | => 43: Int",
+        "=> 44: Int",
+        "=> 45: Int",
+        "procedure calls are allowed only",
+        "Required an expression: :run <expr>",
+        "parse error:",
+        "procedure calls are allowed only",
+        "missing5!",
+        "overload",
+        "runtime error:",
+        "temporary5",
+        "Unknown command: :runner 999",
+        "=> 46: Int",
+    ] {
+        rest = rest
+            .split_once(expected)
+            .unwrap_or_else(|| {
+                panic!("expected {expected:?} in the remaining REPL output:\n{rest}")
+            })
+            .1;
+    }
+    assert!(!stdout.contains("=> 999"), "{stdout}");
+}
