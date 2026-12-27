@@ -10,6 +10,8 @@ pub struct CoreIR {
     pub expressions: Vec<CoreExpr>,
 }
 
+pub(crate) const PROCEDURE_ARG_PREFIX: &str = "?proc_arg";
+
 pub type GlobalEnv = IndexMap<Symbol, CoreExpr>;
 
 pub type Label = String;        // label of record field or region
@@ -103,8 +105,9 @@ impl CoreIR {
         CoreIR { globals: globals(), expressions: Vec::new() }
     }
 
-    /// Convert top-level (global) AST items to `CoreExpr` and update `CoreIR`
-    /// with them.
+    /// Lower resolved, specialized top-level AST items into Core IR.
+    /// Procedure calls must carry a concrete procedure as their callee.
+    /// The `?proc_arg` prefix is reserved for lowering-generated locals.
     pub fn lower(&mut self, items: &[Item]) -> Result<(), Error> {
         for item in items {
             self.lower_global_item(item)?;
@@ -278,12 +281,37 @@ fn lower_local_items(items: &[Item]) -> Result<CoreExpr, Error> {
     }
 }
 
-fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
-    if matches!(expr.ty, Some(crate::typesys::Type::Proc(..))) {
-        return Err(Error::ProceduresUnavailable);
+fn lower_procedure_call(callee: &Expr, args: &[Expr]) -> Result<CoreExpr, Error> {
+    let ExprBody::Proc(params, body) = &callee.body else {
+        return Err(Error::InvalidAst("lowering a procedure call requires a specialized callee"));
+    };
+    let mut call = lower_expr(body)?;
+    if args.is_empty() {
+        return Ok(CoreExpr::app(CoreExpr::lam(Pat::Wildcard, call), CoreExpr::unit()));
     }
+
+    for param in params.iter().rev() {
+        call = CoreExpr::lam(param.clone(), call);
+    }
+
+    let mut bindings = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        let name = Symbol::local(format!("{PROCEDURE_ARG_PREFIX}{index}"));
+        bindings.push((Pat::Var(name.clone()), lower_expr(arg)?));
+        call = CoreExpr::app(call, CoreExpr::Var(name));
+    }
+    for (pat, arg) in bindings.into_iter().rev() {
+        call = CoreExpr::let_(pat, arg, call);
+    }
+    // The application lowers its function in a separate lexical environment.
+    // Keep the synthesized bindings inside that environment.
+    Ok(CoreExpr::app(CoreExpr::lam(Pat::Wildcard, call), CoreExpr::unit()))
+}
+
+fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
     match &expr.body {
-        ExprBody::Proc(..) | ExprBody::ProcCall(..) => Err(Error::ProceduresUnavailable),
+        ExprBody::Proc(..) => Err(Error::InvalidAst("a procedure cannot be lowered as a value")),
+        ExprBody::ProcCall(callee, args) => lower_procedure_call(callee, args),
         ExprBody::Var(sym) => {
             match sym {
                 Symbol::Local(_) => Ok(CoreExpr::Var(sym.clone())),
@@ -356,11 +384,10 @@ fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
             }
 
             use crate::typesys::*;
-            // let Some(Type::Array(elem_ty)) = &expr.ty else { unreachable!() };
             let elem_ty = match &expr.ty {
                 Some(Type::Array(ty)) => ty,
                 Some(Type::App(_, ty_expr)) => ty_expr.as_ref_type(),
-                _ => unreachable!(),
+                _ => return Err(Error::InvalidAst("lowering an array requires its inferred array type")),
             };
             let a = {
                 if elem_ty.is_int() {

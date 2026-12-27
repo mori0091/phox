@@ -1,6 +1,7 @@
 //! Validate and annotate parser-equivalent ASTs before compilation mutates the engine.
 use std::collections::{HashMap, HashSet};
 
+use crate::coreir::PROCEDURE_ARG_PREFIX;
 use crate::error::Error;
 use crate::module::{Path, PathComponent, Symbol};
 use crate::reference_resolution::ResolutionError;
@@ -15,25 +16,36 @@ enum Context {
     Procedure,
 }
 
-#[derive(Default)]
-struct Validator {
-    has_procedures: bool,
-}
+struct Validator;
 
 /// Analyze exactly the ASTs that will be compiled. Each module starts in the
 /// ordinary context, regardless of where its declaration was discovered.
 pub(super) fn analyze_submission(
     root: &mut [Item],
     discovered: &mut HashMap<Path, Vec<Item>>,
-) -> Result<bool, Error> {
-    let mut validator = Validator::default();
+) -> Result<(), Error> {
+    let mut validator = Validator;
     validator.module(root)?;
     let mut children: Vec<_> = discovered.iter_mut().collect();
     children.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     for (_, items) in children {
         validator.module(items)?;
     }
-    Ok(validator.has_procedures)
+    Ok(())
+}
+
+/// Build the internal call only after validating the supplied procedure body.
+pub(super) fn prepare_host_entry(body: Expr) -> Result<Item, Error> {
+    let block = if matches!(body.body, ExprBody::Block(_)) {
+        body
+    } else {
+        Expr::block(vec![Item::expr(body)])
+    };
+    let mut callee = Expr::proc(vec![], block);
+    Validator.procedure(&mut callee)?;
+    let mut call = Expr::proc_call(callee, vec![]);
+    call.purity = Some(Purity::Impure);
+    Ok(Item::expr(call))
 }
 
 impl Validator {
@@ -72,7 +84,6 @@ impl Validator {
                     }
                     if procedure {
                         procedure_name(&alias)?;
-                        self.has_procedures = true;
                     }
                 }
                 Ok(())
@@ -163,7 +174,6 @@ impl Validator {
         self.expression(body, Context::Procedure)?;
         // The definition wrapper is not an evaluated expression.
         expr.purity = None;
-        self.has_procedures = true;
         Ok(())
     }
 
@@ -195,7 +205,6 @@ impl Validator {
                 if matches!(context, Context::Ordinary) {
                     return Err(Error::InvalidAst("procedure calls are allowed only in a procedure body, outside ordinary lambdas"));
                 }
-                self.has_procedures = true;
                 for arg in args {
                     self.expression(arg, context)?;
                 }
@@ -410,6 +419,17 @@ fn ordinary_path(path: &Path) -> Result<(), Error> {
 }
 
 fn ordinary_symbol(symbol: &Symbol) -> Result<(), Error> {
+    let local_name = match symbol {
+        Symbol::Local(name) => Some(name),
+        Symbol::Unresolved(Path::Relative(parts)) => match parts.as_slice() {
+            [PathComponent::Name(name)] => Some(name),
+            _ => None,
+        },
+        _ => None,
+    };
+    if local_name.is_some_and(|name| name.starts_with(PROCEDURE_ARG_PREFIX)) {
+        return Err(Error::InvalidAst("local name uses a reserved procedure argument prefix"));
+    }
     match symbol {
         Symbol::Local(name) => ordinary_name(name),
         // Canonical references are also produced by parser desugarings such as

@@ -5,7 +5,7 @@ fn compile(engine: &mut PhoxEngine, root: &RefModule, source: &str) -> Result<Ve
     let mut items = parse(source).unwrap();
     engine.with_compilation_state(|engine| {
         engine.inference_overloads.as_mut().unwrap().stop = CompilationStop::AfterSpecialization;
-        engine.submit_items(root, &mut items, true).map(|_| items)
+        engine.run_items(root, &mut items).map(|_| items)
     })
 }
 
@@ -271,19 +271,6 @@ fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
         probe("inline"), probe("root"),
     );
     let globals = engine.globals.len();
-    let mut submitted = parse(&source).unwrap();
-    assert!(matches!(
-        engine.run_items(&root, &mut submitted),
-        Err(Error::ProceduresUnavailable)
-    ));
-    assert_eq!(engine.globals.len(), globals);
-    assert!(engine
-        .declaration_index
-        .declarations_in(&root.borrow().path())
-        .is_empty());
-    assert!(root.get_submod("inline").is_none());
-    assert!(root.get_submod("file").is_none());
-
     let compiled = compile(&mut engine, &root, &source).unwrap();
     assert_eq!(engine.globals.len(), globals);
     assert!(engine.inference_overloads.is_none());

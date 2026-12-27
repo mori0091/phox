@@ -2,10 +2,10 @@ use super::*;
 use crate::api::{discovery, parse};
 use crate::typesys::{ApplySubst, RenameForPretty, Repr, Subst, UnifiedContext, VarNameMap};
 
-fn analyze(source: &str) -> (Vec<Item>, bool) {
+fn analyze(source: &str) -> Vec<Item> {
     let mut items = parse(source).unwrap();
-    let procedures = analyze_submission(&mut items, &mut HashMap::new()).unwrap();
-    (items, procedures)
+    analyze_submission(&mut items, &mut HashMap::new()).unwrap();
+    items
 }
 
 fn expr(item: &Item) -> &Expr {
@@ -18,7 +18,7 @@ fn expr(item: &Item) -> &Expr {
 
 #[test]
 fn procedure_body_aggregates_effects_from_all_evaluated_children() {
-    let (items, procedures) = analyze(
+    let items = analyze(
         r"
         *let work! = proc(x, y) {
             let unused = inner!(x, nested!());
@@ -39,7 +39,6 @@ fn procedure_body_aggregates_effects_from_all_evaluated_children() {
         *let zero! = proc() { 42 };
     ",
     );
-    assert!(procedures);
     let ItemBody::Decl(Decl::RawStarlet(first)) = &items[0].body else {
         panic!("expected a procedure definition");
     };
@@ -85,7 +84,7 @@ fn structural_constructor_children_and_purity_survive_ast_transforms() {
         name: "work!".into(),
         expr: Box::new(Expr::proc(vec![], Expr::block(vec![Item::expr(con)]))),
     }))];
-    assert!(analyze_submission(&mut items, &mut HashMap::new()).unwrap());
+    analyze_submission(&mut items, &mut HashMap::new()).unwrap();
     let ItemBody::Decl(Decl::RawStarlet(starlet)) = &items[0].body else {
         panic!("expected Starlet")
     };
@@ -129,9 +128,9 @@ fn analysis_ignores_purity_claims_for_expressions_and_callees() {
     };
     callee.purity = Some(Purity::Pure);
     args[0].purity = Some(Purity::Impure);
-    assert!(analyze_submission(&mut items, &mut HashMap::new()).unwrap());
+    analyze_submission(&mut items, &mut HashMap::new()).unwrap();
 
-    let (expected, _) = analyze("*let p! = proc() { q!(1) }; 2");
+    let expected = analyze("*let p! = proc() { q!(1) }; 2");
     assert_eq!(items, expected);
 
     let mut illegal = parse("q!(1)").unwrap();
@@ -150,7 +149,7 @@ fn discovered_copies_are_analyzed_with_fresh_module_context() {
     let root = Path::absolute(vec!["__main__"]);
     let mut items = parse("mod nested { *let p! = proc() { q!() }; 1 }; 0").unwrap();
     let mut discovered = discovery::discover_module_items(&root, &items).unwrap();
-    assert!(analyze_submission(&mut items, &mut discovered).unwrap());
+    analyze_submission(&mut items, &mut discovered).unwrap();
     let child = &discovered[&root.concat_str(&["nested"])];
     let ItemBody::Decl(Decl::RawStarlet(definition)) = &child[0].body else {
         panic!("expected Starlet")
@@ -214,18 +213,11 @@ fn file_backed_validation_is_atomic_and_compiles_the_analyzed_copy() {
         .is_empty());
     assert_eq!(engine.specialization_cache_entries(), cached);
 
-    fs::write(&file, "*let p! = proc() { q!() };").unwrap();
-    assert!(matches!(
-        engine.run_items(&module, &mut items),
-        Err(Error::ProceduresUnavailable)
-    ));
-    assert_eq!(engine.specialization_cache_entries(), cached);
-    assert!(module.get_submod("child").is_none());
-
-    fs::write(&file, "1").unwrap();
+    fs::write(&file, "*let p! = proc() { 42 }; 1").unwrap();
     engine.run_items(&module, &mut items).unwrap();
     let ItemBody::Decl(Decl::Mod(_, Some(child))) = &items[1].body else {
         panic!("expected the adopted file AST");
     };
-    assert_eq!(expr(&child[0]).purity, Some(Purity::Pure));
+    assert!(matches!(child[0].body, ItemBody::Decl(Decl::SchStarlet(_))));
+    assert_eq!(expr(&child[1]).purity, Some(Purity::Pure));
 }

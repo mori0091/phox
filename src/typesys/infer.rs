@@ -115,7 +115,7 @@ pub fn infer_decl(
         }
 
         Decl::RawStarlet(raw) if matches!(raw.expr.body, ExprBody::Proc(..)) => {
-            Err(Error::ProceduresUnavailable)
+            Err(Error::InvalidAst("procedure declarations must be resolved before inference"))
         }
         Decl::RawStarlet(_) => {
             unreachable!();

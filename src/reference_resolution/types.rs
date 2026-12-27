@@ -113,7 +113,7 @@ impl<'a> TypeResolver<'a> {
             RawType::Fun(a, b) => {
                 Type::fun(self.resolve_type(a, params)?, self.resolve_type(b, params)?)
             }
-            RawType::Proc(..) => return Err(ResolutionError::UnsupportedProcedure),
+            RawType::Proc(..) => return Err(ResolutionError::InternalProcedureType),
             RawType::Array(t) => Type::array(self.resolve_type(t, params)?),
             RawType::Tuple(ts) => Type::Tuple(
                 ts.iter()
@@ -260,7 +260,7 @@ impl<'a> TypeResolver<'a> {
         Ok(NamedStarlet { name: self.declared_symbol(&raw.name), expr })
     }
 
-    fn resolve_expression_with_providers(
+    pub(crate) fn resolve_expression_with_providers(
         &mut self,
         expr: &Expr,
     ) -> Result<(Expr, Vec<DeclarationId>), ResolutionError> {

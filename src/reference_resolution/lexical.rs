@@ -20,7 +20,7 @@ pub enum ResolutionError {
     InvalidBinding(Symbol),
     DuplicateBinding(String),
     UnsupportedBlockDeclaration,
-    UnsupportedProcedure,
+    InternalProcedureType,
     InvalidProcedureCallee,
     UnknownTraitMember { trait_name: Symbol, name: String },
     InvalidImpl { trait_name: Symbol, reason: ImplValidationError },

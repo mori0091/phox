@@ -6,7 +6,6 @@ use crate::typesys::*;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Error {
     Message(String),
-    ProceduresUnavailable,
     InvalidAst(&'static str),
 
     // ---- from `resolve_*`
@@ -82,7 +81,6 @@ impl fmt::Display for Error {
             }
 
             Error::InvalidAst(reason) => write!(f, "invalid AST: {reason}"),
-            Error::ProceduresUnavailable => write!(f, "procedures are not yet supported by the compiler"),
 
             // ---- resolve errors
             Error::UnknownPath(path) => {

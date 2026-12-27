@@ -276,18 +276,15 @@ fn procedure_types_and_ast_preserve_variables_and_metadata() {
 }
 
 #[test]
-fn public_submission_rejects_procedures_before_registering_or_evaluating() {
+fn public_submission_loads_procedures_and_rejects_ordinary_calls_atomically() {
     let mut engine = test_support::engine();
-    for source in [
-        "*let work! = proc() {};",
-        "*let outer! = proc() { work!() };",
-        "use ::m::work! as run!;",
-    ] {
-        assert!(
-            matches!(engine.run(source), Err(Error::ProceduresUnavailable)),
-            "{source}"
-        );
-    }
+    engine.run(r#"
+        *let work! = proc() {};
+        *let outer! = proc() { work!() };
+        mod m { *let imported! = proc() { 1 }; };
+        use ::__main__::m::imported! as run!;
+        *let alias_caller! = proc() { run!() };
+    "#).unwrap();
     for source in [
         "work!()",
         r"*let ordinary = \x. (x, work!());",
@@ -356,7 +353,7 @@ fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
         assert_eq!(expr, original);
         assert!(matches!(
             CoreIR::new().lower(&[Item::expr(expr.clone())]),
-            Err(Error::ProceduresUnavailable)
+            Err(Error::InvalidAst(_))
         ));
         assert!(matches!(
             engine.run_items(&root, &mut vec![Item::expr(expr)]),
@@ -368,7 +365,7 @@ fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
     array.ty = Some(Type::proc(vec![], Type::unit()));
     assert!(matches!(
         CoreIR::new().lower(&[Item::expr(array.clone())]),
-        Err(Error::ProceduresUnavailable)
+        Err(Error::InvalidAst(_))
     ));
     assert!(matches!(
         engine.run_items(&root, &mut vec![Item::expr(array)]),
@@ -378,7 +375,7 @@ fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
     let mut items = parse("*let work! = proc() {};").unwrap();
     assert!(matches!(
         infer_item(&mut engine, &root, &mut context, &mut items[0]),
-        Err(Error::ProceduresUnavailable)
+        Err(Error::InvalidAst(_))
     ));
 }
 
@@ -552,4 +549,50 @@ mod test_support {
         env!("CARGO_MANIFEST_DIR"),
         "/tests-support/test_helpers.rs"
     ));
+}
+
+#[test]
+fn specialized_calls_lower_to_scoped_strict_bindings() {
+    use phox::coreir::CoreExpr;
+
+    let call = |params, body, args| {
+        let mut core = CoreIR::new();
+        core.lower(&[Item::expr(Expr::proc_call(Expr::proc(params, body), args))])
+            .unwrap();
+        core.expressions.pop().unwrap()
+    };
+    let zero = call(vec![], Expr::int(42), vec![]);
+    let CoreExpr::App(function, unit) = zero else {
+        panic!("expected a Unit application")
+    };
+    assert!(matches!(*unit, CoreExpr::Lit(phox::vm::Lit::Unit)));
+    assert!(matches!(*function, CoreExpr::Lam(Pat::Wildcard, body)
+        if matches!(*body, CoreExpr::Lit(phox::vm::Lit::Int(42)))));
+
+    let multiple = call(vec![Pat::Wildcard, Pat::Wildcard], Expr::unit(), vec![Expr::int(1), Expr::int(2)]);
+    let CoreExpr::App(function, unit) = multiple else {
+        panic!("expected the argument bindings inside a Unit application")
+    };
+    assert!(matches!(*unit, CoreExpr::Lit(phox::vm::Lit::Unit)));
+    let CoreExpr::Lam(Pat::Wildcard, mut body) = *function else {
+        panic!("expected an isolated call body")
+    };
+    for (index, value) in [(0, 1), (1, 2)] {
+        let CoreExpr::Let(Pat::Var(name), argument, tail) = *body else {
+            panic!("expected an argument binding")
+        };
+        assert_eq!(name, Symbol::local(format!("?proc_arg{index}")));
+        assert!(matches!(*argument, CoreExpr::Lit(phox::vm::Lit::Int(n)) if n == value));
+        body = tail;
+    }
+    let CoreExpr::App(first, second_arg) = *body else {
+        panic!("expected application to the bound arguments")
+    };
+    let CoreExpr::App(callee, first_arg) = *first else {
+        panic!("expected curried procedure")
+    };
+    assert!(matches!(*callee, CoreExpr::Lam(Pat::Wildcard, inner)
+        if matches!(*inner, CoreExpr::Lam(Pat::Wildcard, _))));
+    assert!(matches!(*first_arg, CoreExpr::Var(name) if name == Symbol::local("?proc_arg0")));
+    assert!(matches!(*second_arg, CoreExpr::Var(name) if name == Symbol::local("?proc_arg1")));
 }

@@ -5,7 +5,7 @@ use crate::reference_resolution::ResolutionError;
 
 pub(super) fn resolution_error(error: ResolutionError) -> Error {
     match error {
-        ResolutionError::UnsupportedProcedure => Error::ProceduresUnavailable,
+        ResolutionError::InternalProcedureType => Error::InvalidAst("internal procedure types are not source types"),
         ResolutionError::InvalidProcedureCallee => Error::InvalidAst("a procedure call requires a procedure name as its callee"),
         ResolutionError::Unknown(path) => Error::UnboundVariable(Symbol::Unresolved(path)),
         ResolutionError::DuplicateBinding(name) => Error::DuplicatePatternBinding(name),
@@ -423,7 +423,8 @@ impl PhoxEngine {
     pub(super) fn infer_module_items(
         &mut self,
         module: &RefModule,
-        items: &mut Vec<Item>,
+        items: &mut [Item],
+        input: PreparedInput,
     ) -> Result<Type, Error> {
         let path = module.borrow().path();
         // Track all value declarations in this submission, including destructuring.
@@ -496,6 +497,15 @@ impl PhoxEngine {
                         (Item::decl(Decl::NamedStarlet(named)), Vec::new())
                     }
                     ItemBody::Decl(_) => return Err(unsupported("resolved declarations")),
+                    ItemBody::Expr(entry) if matches!(input, PreparedInput::HostEntry) => {
+                        // HostEntry consists of the single call created after validation.
+                        let ExprBody::ProcCall(callee, _) = &entry.body else { unreachable!() };
+                        let (callee, providers) = resolver.resolve_expression_with_providers(callee)
+                            .map_err(resolution_error)?;
+                        let mut call = Expr::proc_call(callee, vec![]);
+                        call.purity = entry.purity;
+                        (Item::expr(call), providers)
+                    }
                     _ => {
                         resolver.resolve_ordinary_item_with_providers(item)
                             .map_err(resolution_error)?
@@ -852,3 +862,6 @@ mod tests {
 
 #[cfg(test)]
 mod procedure_tests;
+
+#[cfg(test)]
+mod procedure_execution;
