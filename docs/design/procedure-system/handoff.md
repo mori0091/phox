@@ -2,12 +2,12 @@
 
 ## 現在の状態
 
-Stage 0〜5 の設計、実装、レビュー対応は正式承認済み。Stage 6 の総合検証と文書整備を行い、文書差分を最終レビューに渡す。
+Stage 0〜6 の設計、実装、総合検証、文書整備は正式承認済み。
 
 - 作業ブランチは `codex/procedure-system`。調査時の基準は `fc5bcf09e49b767e36da9efaa8886b0ab89e7cf3`（PR #44 のマージ）。Stage 0 のコミットは `972ff64a0dac536cce529a553c54bef47b90d608`。
 - Stage 1 のコミットは `e7a0fbc2bb66221a256a8b6ac2d04a5f209d54d5`。実装、テスト、S1-R1／S1-R2 のレビュー対応を収録した。
 - Stage 2 コミットは `d34e850810fd94ab16fda768afb51d3d264aee02`。Stage 3a コミットは `52c8f21b916f622364977a4bb2656df6ddb9a179`。Stage 3b コミットは `d6cec6eb78fa197963eb6af444df79df8b525d60`。Stage 4a コミットは `44d5f295ec73387ca048b026b3ee1825aa22bfa6`。Stage 4b コミットは `cc566efd4b561e6a15235b22fb655805e743aa54`。
-- HEAD は Stage 5 の `03a40ac610e9ed960515a4225792cf263b38520a`。Stage 6 の文書差分は未コミット。
+- Stage 5 のコミットは `03a40ac610e9ed960515a4225792cf263b38520a`。Stage 6 の確定コミットは `b800da46e5d27d927dcf5b57dd581806eb4cb936`。
 - [仕様](spec.md) は、非第一級の手続き定義・呼び出し、式の純粋性と評価規則、ホストとの責務分離についての合意事項を記す。[実装計画](plan.md) は、現行コード上の統合箇所、旧 PR の参照箇所、各 Stage の依存・完了条件、テストを記す。
 
 ## 調査・検証
@@ -93,13 +93,13 @@ Stage 0〜5 の設計、実装、レビュー対応は正式承認済み。Stage
 - 特殊化済み手続きの lowering は、実引数を左から右に束縛する `Let` 列と既存の `Lam`／`App` を使う。Unit 適用で一時束縛を囲い、ゼロ引数では直接起動する。予約名 `?proc_arg` の検査を共通 validation に追加した。
 - 非公開のホスト入力を用意し、本体の検査後に生成した一件の起動 call を、現在のモジュールで通常の推論・特殊化・実行に渡す。名前や宣言を登録せず、成功・失敗時の状態管理を共通化した。通常 submission は合法な定義・import を受理し、トップレベル呼び出しと偽装した起動項目を拒否する。
 - 実行プローブではキャッシュ無効・miss・hit の三回とも、引数 `a → b → unused`、本体 `body` の順に一回ずつ出力し、値 `22` と型 `Int` を返した。先頭パターン不一致では二つの引数を評価して本体を実行せず、引数内の失敗後は後続評価を停止した。通常適用、複合値の構築、分岐、捕捉するラムダも検証した。
-- 既存不具合は [VMIR の局所環境](../../issues/vmir-local-environment-leakage.md) と [括弧内の型注釈の消失](../../issues/parenthesized-type-annotation-loss.md) を個別に記録した。両方とも未修正。
+- 既存不具合は [VMIR の局所環境](https://github.com/mori0091/phox/issues/45) と [括弧内の型注釈の消失](https://github.com/mori0091/phox/issues/47) を個別に記録した。両方とも未修正。
 - Stage 5 で、既存の内部 submission に REPL の起動入力を接続する。
 - 最終検証は release build、unit 44 件（5 件追加）、回帰 352 件（1 件追加、既存 ignore 1 件）、doc test（対象 0 件）、`git diff --check` がすべて成功した。
 
 ## Stage 4b のレビュー対応
 
-- S4b-R1 は内部ホスト submission の `pair!({ let y = 1; y }, x)` と通常の `Let` の RHS を実測した。両方とも `(1, 42)`。RHS 内部の `Match` では同じ既存の添字ずれが再現した。再現例と確認範囲を [VMIR の issue 文書](../../issues/vmir-local-environment-leakage.md) に追記し、一時プローブを削除した。
+- S4b-R1 は内部ホスト submission の `pair!({ let y = 1; y }, x)` と通常の `Let` の RHS を実測した。両方とも `(1, 42)`。RHS 内部の `Match` では同じ既存の添字ずれが再現した。再現例と確認範囲を [VMIR の GitHub Issue](https://github.com/mori0091/phox/issues/45) に追記し、一時プローブを削除した。
 - S4b-R2 は、局所束縛を含むホスト起動の成功直後にも、局所型スキームが存在しないこと、宣言・import の項目とグローバル環境が起動前と同じことを確認する。別の起動による参照の拒否も検査する。
 - 再検証は release build、unit 44 件、回帰 352 件（既存 ignore 1 件）、doc test（対象 0 件）、`git diff --check` がすべて成功した。承認済みの差分と一致することを確認し、Stage 4b を確定した。
 
@@ -119,4 +119,4 @@ Stage 0〜5 の設計、実装、レビュー対応は正式承認済み。Stage
 - release バイナリで `:load`、手続き定義、入れ子の呼び出し、複数行の `:run` を確認した。`:run pair!(identity!(42), identity!(true))` は `=> (42, true): (Int, Bool)`。通常入力での `identity!(1)` は検査で拒否され、その直後の複数行の起動は `=> 42: Int` を返した。既存 CLI はファイル入力と標準入力 `-` の双方で `=> 42: Int` を返した。定義した `main!` 本体の出力はファイル入力・標準入力・REPL でのロード時にいずれも発生しなかった。
 - オフラインの release build、全 unit 44 件、回帰 353 件、doc test（対象 0 件）が成功した。基準コミットは unit 24 件、回帰 336 件、doc test 0 件だった。既存の ignore は `corrected_declaration_after_failed_submission` の 1 件。
 - release バイナリで `examples/*.phx` 全15本を実行し、すべて正常終了した。Stage 5 と導入前の基準コミットを起点とする両方の差分で `git diff --check` が成功した。
-- 既存の二件の不具合と別工程の課題は [計画の残存課題](plan.md#残存課題) を参照。Stage 6 の文書差分と基準コミットからの完全差分を最終レビューに渡し、言語設計者の承認を待つ。
+- S6-R1 の [推論失敗後の Starlet 宣言 ID の残留](https://github.com/mori0091/phox/issues/46) は、導入前の通常の `*let` と手続きで再現した。既存不具合3件と別工程の課題は [計画の残存課題](plan.md#残存課題) を参照。
