@@ -116,12 +116,17 @@ fn apply_expr_cached(
 
     // 再帰的に子ノードを処理
     match &mut expr.body {
-        ExprBody::Proc(..) | ExprBody::ProcCall(..) => return Err(Error::ProceduresUnavailable),
+        ExprBody::ProcCall(callee, args) => {
+            apply_expr_cached(phox, module, cache, callee)?;
+            for arg in args {
+                apply_expr_cached(phox, module, cache, arg)?;
+            }
+        }
         ExprBody::App(f, a) => {
             apply_expr_cached(phox, module, cache, f)?;
             apply_expr_cached(phox, module, cache, a)?;
         }
-        ExprBody::Abs(_, body) => {
+        ExprBody::Abs(_, body) | ExprBody::Proc(_, body) => {
             apply_expr_cached(phox, module, cache, body)?;
         }
         ExprBody::If(cond, then_, else_) => {

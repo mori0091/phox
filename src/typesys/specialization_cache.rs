@@ -219,6 +219,15 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
             bind(p, &mut inner);
             closed_expr(body, &inner, open_metadata)
         }
+        ExprBody::Proc(params, body) => {
+            let mut inner = bound.clone();
+            for param in params {
+                bind(param, &mut inner);
+            }
+            closed_expr(body, &inner, open_metadata)
+        }
+        ExprBody::ProcCall(callee, args) => closed_expr(callee, bound, open_metadata)
+            && args.iter().all(|arg| closed_expr(arg, bound, open_metadata)),
         ExprBody::Block(items) => {
             let mut inner = bound.clone();
             for item in items {
@@ -258,8 +267,7 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
         ExprBody::Record(fields) => fields.iter().all(|(_, e)| closed_expr(e, bound, open_metadata)),
         ExprBody::TupleAccess(e, _) | ExprBody::FieldAccess(e, _) => closed_expr(e, bound, open_metadata),
         ExprBody::Lit(_) | ExprBody::Builtin(_) => true,
-        ExprBody::Proc(..) | ExprBody::ProcCall(..)
-        | ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => false,
+        ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => false,
     }
 }
 
@@ -267,6 +275,26 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
 mod tests {
     use super::*;
     use crate::api::PhoxEngine;
+    #[test]
+    fn procedure_cache_closure_checks_parameters_and_call_arguments() {
+        let parameter = Symbol::local("parameter");
+        let captured = Symbol::local("captured");
+        let procedure = |symbol| Expr::proc(
+            vec![Pat::Var(parameter.clone())],
+            Expr::expr(ExprBody::Var(symbol)),
+        );
+        let closed = procedure(parameter.clone());
+        let open = procedure(captured.clone());
+        let call = Expr::proc_call(
+            closed.clone(),
+            vec![Expr::expr(ExprBody::Var(captured))],
+        );
+
+        assert!(closed_expr(&closed, &HashSet::new(), &mut false));
+        assert!(!closed_expr(&open, &HashSet::new(), &mut false));
+        assert!(!closed_expr(&call, &HashSet::new(), &mut false));
+    }
+
 
     #[test]
     fn cache_root_uses_template_purity() {

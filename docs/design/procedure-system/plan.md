@@ -225,3 +225,18 @@ CI と同じ `cargo build -r`、`cargo test -r --features test-fixtures --lib --
 - `run_items` の処理を小さな private 共通関数に切り出し、既存の discovery・validation・索引・import・型環境・キャッシュ準備を共有する。公開 `run_items` は従来どおり合法な手続き AST にも索引更新前に `ProceduresUnavailable` を返す。単体テスト専用の private helper だけが、一時的に特殊化後の停止点を設定し、validation に成功した手続き AST のゲートを通す。`#[cfg(test)]` の許可引数を使う場合は、公開入口からは常に false、テスト入口からは停止点を設定して true を渡す。helper は既存の `inspect_indexed` と同様に終了時に以前の推論状態を復元する。コンパイルが更新する宣言、モジュール、キャッシュは検証ごとに隔離した engine に留める。
 - `discover_module_items` は inline を複製し、ファイル由来のものを読み込んで解析し、共通のマップに入れる。どちらも `infer_module_items` → `compile_module` → `run_prepared_items` を通る。設定は root と子で共有するため、各呼び出しで `lower_items` と `eval_code` より先に停止する。子が返した AST は `Decl::Mod` に戻されるので、入れ子を含めてルートの AST から確認できる。選択の隔離は impl の試行推論だけに使われ、モジュールのコンパイルには入らない。
 - root、inline と file-backed の子に VM 上でのみ観測可能な式を置き、評価が起きないことと AST が特殊化済みであることを確認する。既存の選択確定後テストは停止位置を維持する。通常の経路と公開シグネチャに停止モードを追加せず、`compile_module`・lowering・VM の変更は不要。
+
+### Stage 3b の実装記録
+
+- 既存 Starlet の候補列に手続き名を載せ、callee を Starlet 名前空間で解決する。引数パターンを一つのスコープで解決し、本体を既存の参照・型注釈解決へ通す。定義と呼び出しの型等式は既存 solver に渡す。候補 ID の追加保存は不要だった。手続きから呼ぶ Starlet の残余 trait 制約は呼び出し側へ伝播する。具象型の未充足制約も既存のテンプレート処理では scheme に残り得るため、対応する impl がない場合の失敗は実際に特殊化して検証する。
+- 特殊化は既存の Starlet 適用で callee を具体化済みの `Proc` に置換し、引数と本体を特殊化する。`ProcCall` とその型および purity を残す。`CacheKey::Starlet` に既存の正規化済みシグネチャを使い、閉包性ではパラメータ束縛、本体、callee、引数を扱う。
+- 索引更新前の公開ゲートを残し、テストビルドでのみ private の共通 submission に検査済み手続きの通過を指定できる。選択確定後と特殊化後の停止点は `InferenceOverloads` で管理し、モジュールの既存経路を共有する。
+- 合法なソースのモジュール項目に評価対象の `ProcCall` は現れず、宣言の scheme は既存設計どおり遅延特殊化される。特殊化の検査では、submission が登録した手続きの型付きテンプレートを複製し、既存 `apply_items` に渡して本体の呼び出しを特殊化する。テスト用の起動 AST は導入しない。別のテストで root と inline／file-backed の子を通し、通常の評価対象式が特殊化され、lowering と評価が行われずに停止することを検証する。
+
+### Stage 3b のレビュー対応
+
+- **S3b-R1。** `infer.rs` の `FieldAccess`、`IndexAccess`、`TupleAccess` は基底式を推論してから、単一フィールド構築子で包まれた値を処理する分岐で、推論済み基底式を一時ブロックへ複製して再度 `infer_expr` に渡す。基底式が `ProcCall` の場合も同じ経路を通り、`IndexAccess` は推論済み添字も複製する。定義の `Proc` は Starlet の推論で型が付き、呼び出し位置に具体化済みの `Proc` が現れるのは apply 段階である。通常の処理でその定義ノードを再推論する経路は確認されなかった。
+- Stage 1 より前から、低レベル `infer_expr` は解決済み式を受け取り、`Expr.ty` があれば制約を再生成せずに返す。`has_inference_overloads` は `solver.rs` の選択追跡用で、検査済み AST を示す情報は持たない。Stage 1 の暫定拒否から引き継いだ分岐を撤去し、既存の早期 return に統一した。型付き手続き AST を低レベル推論へ再入力するテストと、ラップ型への三種のアクセスを検証するテストを追加・更新した。公開 submission の入力契約と索引更新前のゲート、Core IR の暫定拒否は維持する。
+- **S3b-R2。** 多相な `relay!` が多相な `id!` を呼ぶテンプレートを既存のテスト用入口で推論し、`Int` と `Bool` の両方で特殊化した。各階層で本体の由来、パターン、引数・戻り値型、overload の確定、pure／impure／評価対象外の属性を検証する。キャッシュ無効時、4 件の miss 時、具体化済みの入れ子ごと再利用する 2 件の外側 hit 時の AST が等価であることも確認する。この検証に伴う特殊化処理の変更はない。
+
+Stage 3b と S3b-R1・R2 は正式承認済み。Stage 3 は完了した。

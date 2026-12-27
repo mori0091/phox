@@ -260,7 +260,9 @@ impl PhoxEngine {
         self.freeze_overload_items(items)?;
 
         #[cfg(test)]
-        if self.inference_overloads.as_ref().is_some_and(|state| state.inspect_only()) {
+        if self.inference_overloads.as_ref().is_some_and(|state|
+            state.stop == compilation::CompilationStop::AfterSelection
+        ) {
             let icx = &mut self.get_infer_ctx(module);
             return Ok(generalize(&mut self.ctx, icx, &ty));
         }
@@ -336,12 +338,23 @@ impl PhoxEngine {
         module: &RefModule,
         items: &mut Vec<Item>,
     ) -> Result<(vm::Term, TypeScheme), Error> {
+        self.submit_items(module, items, #[cfg(test)] false)
+    }
+
+    fn submit_items(
+        &mut self,
+        module: &RefModule,
+        items: &mut Vec<Item>,
+        #[cfg(test)] allow_procedures: bool,
+    ) -> Result<(vm::Term, TypeScheme), Error> {
         // Discovery and validation do not change the engine. Errors here leave
         // the retained specialization cache untouched.
         self.validate_new_declarations(module, items)?;
         let root_path = module.borrow().path();
         let mut discovered = discovery::discover_module_items(&root_path, items)?;
-        if validation::analyze_submission(items, &mut discovered)? {
+        #[cfg(not(test))]
+        let allow_procedures = false;
+        if validation::analyze_submission(items, &mut discovered)? && !allow_procedures {
             return Err(Error::ProceduresUnavailable);
         }
         let local_cache = items.iter().any(Self::invalidates_specializations);

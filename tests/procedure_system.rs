@@ -339,23 +339,33 @@ fn direct_procedure_references_are_rejected_before_resolution() {
 }
 
 #[test]
-fn pretyped_procedure_inputs_stop_at_low_level_boundaries() {
+fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
     let mut engine = test_support::engine();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let mut context = InferCtx::new();
+
     let mut call = parse_expr("work!()").unwrap();
     call.ty = Some(Type::int());
-    assert!(matches!(
-        infer_expr(&mut engine, &root, &mut context, &mut call),
-        Err(Error::ProceduresUnavailable)
-    ));
+    let mut definition = Expr::proc(vec![], Expr::block(vec![Item::expr(Expr::unit())]));
+    definition.ty = Some(Type::proc(vec![], Type::unit()));
+    for mut expr in [call, definition] {
+        let original = expr.clone();
+        let (ty, constraints) = infer_expr(&mut engine, &root, &mut context, &mut expr).unwrap();
+        assert_eq!(Some(ty), original.ty);
+        assert!(constraints.is_empty());
+        assert_eq!(expr, original);
+        assert!(matches!(
+            CoreIR::new().lower(&[Item::expr(expr.clone())]),
+            Err(Error::ProceduresUnavailable)
+        ));
+        assert!(matches!(
+            engine.run_items(&root, &mut vec![Item::expr(expr)]),
+            Err(Error::InvalidAst(_))
+        ));
+    }
 
     let mut array = Expr::array(vec![]);
     array.ty = Some(Type::proc(vec![], Type::unit()));
-    assert!(matches!(
-        infer_expr(&mut engine, &root, &mut context, &mut array),
-        Err(Error::ProceduresUnavailable)
-    ));
     assert!(matches!(
         CoreIR::new().lower(&[Item::expr(array.clone())]),
         Err(Error::ProceduresUnavailable)

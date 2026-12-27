@@ -1,0 +1,443 @@
+use super::*;
+use crate::typesys::measure_specializations;
+
+fn compile(engine: &mut PhoxEngine, root: &RefModule, source: &str) -> Result<Vec<Item>, Error> {
+    let mut items = parse(source).unwrap();
+    engine.with_compilation_state(|engine| {
+        engine.inference_overloads.as_mut().unwrap().stop = CompilationStop::AfterSpecialization;
+        engine.submit_items(root, &mut items, true).map(|_| items)
+    })
+}
+
+fn scheme(item: &Item) -> &Scheme<TypedStarlet> {
+    let ItemBody::Decl(Decl::SchStarlet(scheme)) = &item.body else {
+        panic!("expected an inferred Starlet");
+    };
+    scheme
+}
+
+fn expression(item: &Item) -> &Expr {
+    let ItemBody::Expr(expr) = &item.body else {
+        panic!("expected an expression");
+    };
+    expr
+}
+
+fn body(expr: &Expr) -> &[Item] {
+    let ExprBody::Proc(_, block) = &expr.body else {
+        panic!("expected a procedure");
+    };
+    let ExprBody::Block(items) = &block.body else {
+        panic!("expected a block");
+    };
+    items
+}
+
+fn call(expr: &Expr) -> (&Expr, &[Expr]) {
+    assert_eq!(expr.purity, Some(Purity::Impure));
+    let ExprBody::ProcCall(callee, args) = &expr.body else {
+        panic!("expected a procedure call");
+    };
+    assert_eq!(callee.purity, None);
+    (callee, args)
+}
+
+// No surface program can call a procedure in an executable module item.
+// Inspect a copy of an inferred template with the same application pass
+// that specializes an actual call, without introducing a host entrypoint.
+fn specialize(engine: &mut PhoxEngine, root: &RefModule, template: &Expr) -> Expr {
+    let mut items = [Item::expr(template.clone())];
+    engine.apply_items(root, &mut items).unwrap();
+    expression(&items[0]).clone()
+}
+
+#[test]
+fn procedure_inference_and_specialization_reuse_starlet_templates() {
+    let mut engine = test_engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let items = compile(
+        &mut engine,
+        &root,
+        r"
+        *let id! = proc(x) { x };
+        *let choose! = proc() { 11 };
+        *let choose! = proc() { true };
+        *let choose! = proc(x, y) { (x, y) };
+        *let pick! = proc(x) { (x) : Int };
+        *let pick! = proc(x) { (x) : Bool };
+        *let unwrap! = proc(Some(x)) { x };
+        *let main! = proc() {
+            let left = (choose!()) : Int;
+            let right = (choose!()) : Bool;
+            (id!(left), id!(right), choose!(left, right), unwrap!(Some (pick!(1))), pick!(true))
+        };
+    ",
+    )
+    .unwrap();
+
+    let identity = scheme(&items[0]);
+    assert_eq!(identity.vars.len(), 1);
+    let Type::Proc(params, result) = &identity.target.ty else {
+        panic!("expected proc type")
+    };
+    assert_eq!(params, &[result.as_ref().clone()]);
+    let template = &scheme(&items[7]).target.expr;
+    let off = measure_specializations(false, true, || specialize(&mut engine, &root, template)).0;
+    let ((miss, hit), stats) = measure_specializations(true, true, || {
+        let miss = specialize(&mut engine, &root, template);
+        let hit = specialize(&mut engine, &root, template);
+        (miss, hit)
+    });
+    assert_eq!(off, miss);
+    assert_eq!(miss, hit);
+    assert_eq!(stats.starlet.misses, 8);
+    assert_eq!(stats.starlet.hits, 8);
+    let result = expression(body(&hit).last().unwrap());
+    assert_eq!(result.purity, Some(Purity::Impure));
+    let ExprBody::Tuple(parts) = &result.body else {
+        panic!("expected tuple");
+    };
+    for (expr, params, result) in [
+        (&parts[0], vec![Type::int()], Type::int()),
+        (&parts[1], vec![Type::bool_()], Type::bool_()),
+        (&parts[4], vec![Type::bool_()], Type::bool_()),
+    ] {
+        let (callee, _) = call(expr);
+        assert_eq!(expr.ty, Some(result.clone()));
+        assert_eq!(callee.ty, Some(Type::proc(params, result)));
+        assert!(callee.overload.is_none());
+        assert_eq!(expression(&body(callee)[0]).purity, Some(Purity::Pure));
+    }
+    let (_, args) = call(&parts[3]);
+    let ExprBody::App(_, nested) = &args[0].body else {
+        panic!("expected Some application");
+    };
+    assert_eq!(
+        call(nested).0.ty,
+        Some(Type::proc(vec![Type::int()], Type::int()))
+    );
+}
+
+#[test]
+fn procedure_calls_use_the_resolved_import_provider() {
+    let mut engine = test_engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let items = compile(
+        &mut engine,
+        &root,
+        r"
+        mod provider { *let id! = proc(x) { x }; };
+        mod facade { use ::__main__::provider::id! as alias!; };
+        use facade::*;
+        *let via_import! = proc(x) { alias!(x) };
+        *let via_paths! = proc(x) { (::__main__::provider::id!(x), provider::id!(x)) };
+    ",
+    )
+    .unwrap();
+    let provider = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME, "provider"]);
+    let ids =
+        engine
+            .declaration_index
+            .ids_in_namespace(&provider, DeclarationNamespace::Starlet, "id!");
+    assert_eq!(ids.len(), 1);
+    let alias = expression(&body(&scheme(&items[3]).target.expr)[0]);
+    let tuple = expression(&body(&scheme(&items[4]).target.expr)[0]);
+    let ExprBody::Tuple(paths) = &tuple.body else {
+        panic!("expected two qualified calls");
+    };
+    for expr in std::iter::once(alias).chain(paths) {
+        let (callee, _) = call(expr);
+        let ExprBody::Var(Symbol::WithCandidates { declarations, .. }) = &callee.body else {
+            panic!("expected declaration candidates");
+        };
+        assert_eq!(declarations, &ids);
+    }
+}
+
+#[test]
+fn procedure_trait_requirements_are_generalized_and_applied() {
+    let mut engine = test_engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let declarations = r"
+        trait StageThree a { stage_three: a -> a; };
+        impl StageThree Int { stage_three = \x. x + 1; };
+        impl StageThree Bool { stage_three = \x. !x; };
+        *let constrained! = proc(x) { @{StageThree a}.stage_three (x : a) };
+    ";
+    let items = compile(&mut engine, &root, declarations).unwrap();
+    assert_eq!(scheme(&items[3]).constraints.requires.len(), 1);
+    let items = compile(
+        &mut engine,
+        &root,
+        "*let main! = proc() { constrained!(1) };",
+    )
+    .unwrap();
+    let specialized = specialize(&mut engine, &root, &scheme(&items[0]).target.expr);
+    let (callee, _) = call(expression(&body(&specialized)[0]));
+    assert_eq!(callee.ty, Some(Type::proc(vec![Type::int()], Type::int())));
+    let applied = expression(&body(callee)[0]);
+    let ExprBody::App(function, _) = &applied.body else {
+        panic!("expected method application");
+    };
+    let ExprBody::FieldAccess(record, _) = &function.body else {
+        panic!("expected record field");
+    };
+    assert!(matches!(record.body, ExprBody::Record(_)));
+
+    let items = compile(
+        &mut engine,
+        &root,
+        "*let bad! = proc() { constrained!(()) };",
+    )
+    .unwrap();
+    let mut use_site = [Item::expr(scheme(&items[0]).target.expr.clone())];
+    let error = engine.apply_items(&root, &mut use_site).unwrap_err();
+    assert!(error.to_string().contains("StageThree"), "{error}");
+}
+
+#[test]
+fn procedure_errors_follow_starlet_availability_and_overload_rules() {
+    for (source, expected) in [
+        ("*let use_it! = proc() { missing!() };", "missing!"),
+        ("*let f! = proc() { f!() };", "MissingStarlet"),
+        (
+            "*let f! = proc() { g!() }; *let g! = proc() { f!() };",
+            "MissingStarlet",
+        ),
+        (
+            "*let f! = proc() { g!() }; *let g! = proc() { 1 };",
+            "MissingStarlet",
+        ),
+        (
+            "*let f! = proc() { 1 }; *let g! = proc() { f!() }; *let f! = proc() { true };",
+            "MissingStarlet",
+        ),
+        (
+            "*let f! = proc(x, y) { x }; *let g! = proc() { f!(1) };",
+            "overload",
+        ),
+        (
+            "*let f! = proc() { 1 }; *let g! = proc() { f!(1) };",
+            "overload",
+        ),
+        (
+            "*let f! = proc(x) { (x) : Bool }; *let g! = proc() { f!(1) };",
+            "overload",
+        ),
+        (
+            "*let f! = proc() { 1 }; *let f! = proc() { true }; *let g! = proc() { f!() };",
+            "ambiguous",
+        ),
+    ] {
+        let mut engine = test_engine();
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let error = compile(&mut engine, &root, source).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .to_lowercase()
+                .contains(&expected.to_lowercase()),
+            "{source}: {error}"
+        );
+    }
+}
+
+#[test]
+fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
+    let mut engine = test_engine();
+    let name = format!("stage_three_inspection_{}", std::process::id());
+    let path = std::path::PathBuf::from(&name);
+    std::fs::create_dir(&path).unwrap();
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0.join("file.phx"));
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    let fixture = Fixture(path);
+    let probe = |location: &str| {
+        format!(
+            r"*let stage3_{location}_id = \x. x; *let stage3_{location}_mark! = proc() {{ 41 }};
+          let marker = 1; stage3_{location}_id (match (true) {{ false => 0 }})"
+        )
+    };
+    std::fs::write(fixture.0.join("file.phx"), probe("file")).unwrap();
+
+    let root = Module::new_root(&name);
+    engine.roots.add(root.clone());
+    let source = format!(
+        "mod inline {{ {} }}; mod file; *let from_file! = proc() {{ file::stage3_file_mark!() }}; {}",
+        probe("inline"), probe("root"),
+    );
+    let globals = engine.globals.len();
+    let mut submitted = parse(&source).unwrap();
+    assert!(matches!(
+        engine.run_items(&root, &mut submitted),
+        Err(Error::ProceduresUnavailable)
+    ));
+    assert_eq!(engine.globals.len(), globals);
+    assert!(engine
+        .declaration_index
+        .declarations_in(&root.borrow().path())
+        .is_empty());
+    assert!(root.get_submod("inline").is_none());
+    assert!(root.get_submod("file").is_none());
+
+    let compiled = compile(&mut engine, &root, &source).unwrap();
+    assert_eq!(engine.globals.len(), globals);
+    assert!(engine.inference_overloads.is_none());
+    let inspect = |items: &[Item]| {
+        let ExprBody::App(function, _) = &expression(items.last().unwrap()).body else {
+            panic!("expected application");
+        };
+        assert!(matches!(function.body, ExprBody::Abs(..)));
+        assert_eq!(
+            scheme(&items[items.len() - 3]).target.ty,
+            Type::proc(vec![], Type::int())
+        );
+    };
+    inspect(&compiled);
+    let from_file = specialize(&mut engine, &root, &scheme(&compiled[2]).target.expr);
+    assert_eq!(
+        call(expression(&body(&from_file)[0])).0.ty,
+        Some(Type::proc(vec![], Type::int())),
+    );
+    for item in &compiled[..2] {
+        let ItemBody::Decl(Decl::Mod(_, Some(children))) = &item.body else {
+            panic!("expected the compiled module AST");
+        };
+        inspect(children);
+    }
+}
+
+#[test]
+fn polymorphic_procedure_bodies_specialize_nested_calls() {
+    let mut engine = test_engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let items = compile(
+        &mut engine,
+        &root,
+        "
+        *let id! = proc(value) { value };
+        *let relay! = proc(input) { id!(input) };
+        *let main! = proc() { (relay!(1), relay!(true)) };
+        ",
+    )
+    .unwrap();
+
+    let identity = scheme(&items[0]);
+    let relay = scheme(&items[1]);
+    let entry = &scheme(&items[2]).target.expr;
+    for template in [identity, relay] {
+        assert_eq!(template.vars.len(), 1);
+        assert_eq!(template.target.expr.purity, None);
+    }
+    assert_eq!(entry.purity, None);
+    let off = measure_specializations(false, true, || specialize(&mut engine, &root, entry)).0;
+    let ((miss, hit), stats) = measure_specializations(true, true, || {
+        let miss = specialize(&mut engine, &root, entry);
+        let hit = specialize(&mut engine, &root, entry);
+        (miss, hit)
+    });
+    assert_eq!(off, miss);
+    assert_eq!(miss, hit);
+    assert_eq!(stats.starlet.misses, 4);
+    // Hitting relay retrieves its already specialized id call.
+    assert_eq!(stats.starlet.hits, 2);
+
+    let ExprBody::Proc(params, block) = &hit.body else {
+        panic!("expected the entry procedure");
+    };
+    assert!(params.is_empty());
+    assert_eq!(hit.purity, None);
+    assert_eq!(hit.overload, None);
+    let tuple_type = Type::Tuple(vec![Type::int(), Type::bool_()]);
+    assert_eq!(hit.ty, Some(Type::proc(vec![], tuple_type.clone())));
+    assert_eq!(block.ty, Some(tuple_type.clone()));
+    assert_eq!(block.purity, Some(Purity::Impure));
+    assert_eq!(block.overload, None);
+    let tuple = expression(&body(&hit)[0]);
+    assert_eq!(tuple.ty, Some(tuple_type));
+    assert_eq!(tuple.purity, Some(Purity::Impure));
+    assert_eq!(tuple.overload, None);
+    let ExprBody::Tuple(calls) = &tuple.body else {
+        panic!("expected the two relay calls");
+    };
+    assert_eq!(calls.len(), 2);
+
+    for (outer, (ty, literal)) in calls
+        .iter()
+        .zip([(Type::int(), Lit::Int(1)), (Type::bool_(), Lit::Bool(true))])
+    {
+        let (relay_callee, args) = call(outer);
+        let [arg] = args else {
+            panic!("expected one relay argument")
+        };
+        assert!(matches!(&arg.body, ExprBody::Lit(actual) if actual == &literal));
+        assert_eq!(arg.ty.as_ref(), Some(&ty));
+        assert_eq!(arg.purity, Some(Purity::Pure));
+        assert_eq!(arg.overload, None);
+
+        let nested = expression(&body(relay_callee)[0]);
+        let (id_callee, args) = call(nested);
+        let [arg] = args else {
+            panic!("expected one id argument")
+        };
+        assert!(matches!(&arg.body, ExprBody::Var(Symbol::Local(name)) if name == "input"));
+        assert_eq!(arg.ty.as_ref(), Some(&ty));
+        assert_eq!(arg.purity, Some(Purity::Pure));
+        assert_eq!(arg.overload, None);
+
+        for (invocation, callee, template, param, purity) in [
+            (outer, relay_callee, relay, "input", Purity::Impure),
+            (nested, id_callee, identity, "value", Purity::Pure),
+        ] {
+            assert_eq!(invocation.ty.as_ref(), Some(&ty));
+            assert_eq!(invocation.overload, None);
+            assert_eq!(callee.ty, Some(Type::proc(vec![ty.clone()], ty.clone())));
+            assert_eq!(callee.overload, None);
+            let ExprBody::Proc(params, block) = &callee.body else {
+                panic!("expected a concrete procedure");
+            };
+            assert_eq!(params, &[Pat::Var(Symbol::local(param))]);
+            let ExprBody::Proc(_, original_block) = &template.target.expr.body else {
+                panic!("expected a procedure template");
+            };
+            assert_eq!(block.span, original_block.span);
+            assert_eq!(block.ty.as_ref(), Some(&ty));
+            assert_eq!(block.purity, Some(purity));
+            assert_eq!(block.overload, None);
+        }
+
+        let result = expression(&body(id_callee)[0]);
+        assert!(matches!(&result.body, ExprBody::Var(Symbol::Local(name)) if name == "value"));
+        assert_eq!(result.ty.as_ref(), Some(&ty));
+        assert_eq!(result.purity, Some(Purity::Pure));
+        assert_eq!(result.overload, None);
+    }
+}
+
+#[test]
+fn procedure_call_types_survive_inference_of_wrapped_accesses() {
+    let mut engine = test_engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let items = compile(
+        &mut engine,
+        &root,
+        "
+        type WrappedTuple = (Int, Bool);
+        type WrappedRecord = @{ value: Int };
+        type WrappedArray = @[Int];
+        *let tuple! = proc() { WrappedTuple(1, true) };
+        *let record! = proc() { WrappedRecord@{value=2} };
+        *let array! = proc() { WrappedArray@[3] };
+        *let read! = proc() { ((tuple!()).0, (record!()).value, (array!())[0]) };
+        ",
+    )
+    .unwrap();
+    assert_eq!(
+        scheme(&items[6]).target.ty,
+        Type::proc(vec![], Type::Tuple(vec![Type::int(); 3])),
+    );
+}

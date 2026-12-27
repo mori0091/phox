@@ -331,11 +331,17 @@ impl<'a> TypeResolver<'a> {
             expr.ty_annotated = Some(TypeAnnotation::Named(self.resolve_type(raw, params)?));
         }
         match &mut expr.body {
-            ExprBody::Proc(..) | ExprBody::ProcCall(..) => return Err(ResolutionError::UnsupportedProcedure),
+            ExprBody::ProcCall(callee, args) => {
+                self.expression_types(callee, params)?;
+                for arg in args {
+                    self.expression_types(arg, params)?;
+                }
+            }
             ExprBody::RawTraitRecord(raw) => {
                 expr.body = ExprBody::TraitRecord(self.resolve_head(raw, params)?);
             }
             ExprBody::Abs(_, body)
+            | ExprBody::Proc(_, body)
             | ExprBody::TupleAccess(body, _)
             | ExprBody::FieldAccess(body, _) => {
                 self.expression_types(body, params)?;

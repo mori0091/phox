@@ -6,6 +6,7 @@ use crate::reference_resolution::ResolutionError;
 pub(super) fn resolution_error(error: ResolutionError) -> Error {
     match error {
         ResolutionError::UnsupportedProcedure => Error::ProceduresUnavailable,
+        ResolutionError::InvalidProcedureCallee => Error::InvalidAst("a procedure call requires a procedure name as its callee"),
         ResolutionError::Unknown(path) => Error::UnboundVariable(Symbol::Unresolved(path)),
         ResolutionError::DuplicateBinding(name) => Error::DuplicatePatternBinding(name),
         ResolutionError::UnusedTraitParameters { trait_name, parameters } =>
@@ -19,6 +20,15 @@ pub(super) fn resolution_error(error: ResolutionError) -> Error {
         other => Error::Message(format!("name resolution: {other:?}")),
     }
 }
+#[cfg(test)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CompilationStop {
+    #[default]
+    Run,
+    AfterSelection,
+    AfterSpecialization,
+}
+
 /// Selections belong to one compilation, including its child modules.
 #[derive(Default)]
 pub(super) struct InferenceOverloads {
@@ -26,12 +36,14 @@ pub(super) struct InferenceOverloads {
     selections: HashMap<OverloadSiteId, OverloadSelection>,
     #[cfg(test)]
     inspection: Option<Vec<(OverloadSiteId, Vec<DeclarationId>)>>,
+    #[cfg(test)]
+    pub(super) stop: CompilationStop,
 }
 
 impl InferenceOverloads {
     #[cfg(test)]
     pub(super) fn inspect_only(&self) -> bool {
-        self.inspection.is_some()
+        self.stop != CompilationStop::Run
     }
 }
 
@@ -560,6 +572,7 @@ mod tests {
     fn inspect_indexed(engine: &mut PhoxEngine, src: &str) -> (Result<(), Error>, InferenceOverloads) {
         let old = engine.inference_overloads.replace(InferenceOverloads {
             inspection: Some(Vec::new()),
+            stop: CompilationStop::AfterSelection,
             ..Default::default()
         });
         let result = engine.run(src).map(|_| ());
@@ -836,3 +849,6 @@ mod tests {
             .contains("ambiguous type environment key"));
     }
 }
+
+#[cfg(test)]
+mod procedure_tests;
