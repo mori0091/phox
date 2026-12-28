@@ -659,7 +659,7 @@ fn discover_children(
             None => {
                 let (file, src) = load_module_src(&child)?;
                 parse(&src).map_err(|e| {
-                    Error::Message(format!("parse error `{}` {:?}", file.display(), e))
+                    Error::Message(format!("parse error `{}` {e}", file.display()))
                 })?
             }
         };

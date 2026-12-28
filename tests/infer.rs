@@ -220,7 +220,7 @@ fn duplicate_expression_annotations_are_parse_errors() {
     for source in ["(1 : Int) : Int", "(1 : Bool) : Int", "(((1 : Int))) : Bool"] {
         let start = source.rfind(':').unwrap();
         let expected = format!(
-            "parse error: User {{ error: DuplicateTypeAnnotation {{ span: ({start}, {}) }} }}",
+            "parse error: DuplicateTypeAnnotation {{ span: ({start}, {}) }}",
             source.len()
         );
         assert_eq!(parse_expr(source).unwrap_err().to_string(), expected);

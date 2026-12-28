@@ -344,7 +344,7 @@ impl PhoxEngine {
 
     /// Parse, compile and evaluate a source submission.
     pub fn run_mod(&mut self, module: &RefModule, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
-        let mut items = parse(src).map_err(|e| Error::Message(format!("parse error: {e:?}")))?;
+        let mut items = parse(src).map_err(|e| Error::Message(format!("parse error: {e}")))?;
         self.run_items(module, &mut items)
     }
 
@@ -527,7 +527,7 @@ impl PhoxEngine {
 // -------------------------------------------------------------
 /// Parse an expression. (for test)
 pub fn parse_expr(src: &str) -> Result<Expr, Error> {
-    parse_expression(src).map_err(|e| Error::Message(format!("parse error: {e:?}")))
+    parse_expression(src).map_err(|e| Error::Message(format!("parse error: {e}")))
 }
 
 pub(crate) fn parse_expression(src: &str) -> Result<Expr, ParseError<usize, Token, LexicalError>> {
@@ -540,7 +540,7 @@ pub fn parse_type(src: &str) -> Result<RawType, Error> {
     let mut lexer = Lexer::new(src);
     TypeParser::new()
         .parse(&mut lexer)
-        .map_err(|e| Error::Message(format!("parse error: {e:?}")))
+        .map_err(|e| Error::Message(format!("parse error: {e}")))
 }
 
 // -------------------------------------------------------------

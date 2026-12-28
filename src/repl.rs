@@ -61,7 +61,7 @@ pub fn repl() {
                 prompt = "| ";
             }
             Err(e) => {
-                println!("parse error: {:?}", e);
+                println!("parse error: {e}");
                 println!();
                 buffer.clear();
                 prompt = "> ";
