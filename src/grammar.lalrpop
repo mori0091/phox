@@ -548,7 +548,21 @@ ExprApp: Expr = {
 
 // 原子的な式
 Atom: Expr = {
-    <l:@L> <e:Atom0> <annot:(":" <TypeAnnotation>)?> <r:@R> => Expr { span: (l, r), body: e.body, ty: None, ty_annotated: annot, overload: None, purity: None },
+    <l:@L> <mut e:Atom0> <annot:SpannedTypeAnnotation?> <r:@R> =>? {
+        if let Some((span, annotation)) = annot {
+            if e.ty_annotated.is_some() {
+                return Err(lalrpop_util::ParseError::User {
+                    error: LexicalError::DuplicateTypeAnnotation { span },
+                });
+            }
+            e.ty_annotated = Some(annotation);
+        }
+        Ok(e.with_span(l, r))
+    },
+};
+
+SpannedTypeAnnotation: ((usize, usize), TypeAnnotation) = {
+    <l:@L> ":" <annotation:TypeAnnotation> <r:@R> => ((l, r), annotation),
 };
 
 TypeAnnotation: TypeAnnotation = {
