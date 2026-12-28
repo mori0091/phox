@@ -387,10 +387,14 @@ fn polymorphic_procedure_bodies_specialize_nested_calls() {
             let ExprBody::Proc(params, block) = &callee.body else {
                 panic!("expected a concrete procedure");
             };
-            assert_eq!(params, &[Pat::local_var(param)]);
-            let ExprBody::Proc(_, original_block) = &template.target.expr.body else {
+            let [actual_param] = params.as_slice() else {
+                panic!("expected one parameter");
+            };
+            assert_eq!(actual_param.body, PatBody::Var(Symbol::local(param)));
+            let ExprBody::Proc(original_params, original_block) = &template.target.expr.body else {
                 panic!("expected a procedure template");
             };
+            assert_eq!(params, original_params);
             assert_eq!(block.span, original_block.span);
             assert_eq!(block.ty.as_ref(), Some(&ty));
             assert_eq!(block.purity, Some(purity));

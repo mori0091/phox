@@ -152,10 +152,14 @@ fn resolves_module_items_with_forward_names_and_global_patterns() {
         panic!("pattern")
     };
     assert_eq!(*con, root.concat_str(&["Boxed"]));
-    assert_eq!(
-        args,
-        &vec![Pat::pat(PatBody::Var(Symbol::Unique(root.concat_str(&["x"]))))]
-    );
+    let [arg] = args.as_slice() else {
+        panic!("expected one constructor argument");
+    };
+    assert_eq!(arg.body, PatBody::Var(Symbol::Unique(root.concat_str(&["x"]))));
+    let ItemBody::Stmt(Stmt::Let(Pat { body: PatBody::Con(_, original), .. }, _)) = &items[3].body else {
+        panic!("expected parsed constructor pattern");
+    };
+    assert_eq!(arg.span, original[0].span);
     assert!(
         matches!(&result[4].body, Body::Expr(e) if matches!(&e.body, phox::syntax::ast::ExprBody::Var(Symbol::Unique(path)) if *path == root.concat_str(&["x"])))
     );

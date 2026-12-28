@@ -757,61 +757,64 @@ Pat0: Pat = {
 };
 
 PatCon: Pat = {
-    <name:PathCon> <args:PatConArg*> => Pat::unresolved_qcon(name, args),
+    <l:@L> <name:PathCon> <args:PatConArg*> <r:@R>
+        => Pat::unresolved_qcon(name, args).with_span(l, r),
 };
 
 PatConArg: Pat = {
     PatAtom,
-    <name:PathCon> => Pat::unresolved_qcon(name, vec![]),
+    <l:@L> <name:PathCon> <r:@R> => Pat::unresolved_qcon(name, vec![]).with_span(l, r),
 };
 
 PatAtom: Pat = {
-    "_" => Pat::pat(PatBody::Wildcard),
-    Lit => Pat::pat(PatBody::Lit(<>)),
+    <l:@L> "_" <r:@R> => Pat::pat(PatBody::Wildcard).with_span(l, r),
+    <l:@L> <lit:Lit> <r:@R> => Pat::pat(PatBody::Lit(lit)).with_span(l, r),
     PatVar,
     PatParen,
     PatTuple,
     PatRecord,
     PatArray,
-    <"LitUnicodeScalarValue"> => Pat::unicode_scalar_value(<>),
+    <l:@L> <value:"LitUnicodeScalarValue"> <r:@R>
+        => Pat::unicode_scalar_value(value).with_span(l, r),
     // <"LitUTF8"> => Expr::unicode_scalar_string(<>),
 };
 
 PatVar: Pat = {
-    Ident => Pat::unresolved_var(<>),
+    <l:@L> <name:Ident> <r:@R> => Pat::unresolved_var(name).with_span(l, r),
 };
 
 PatParen: Pat = {
-    "(" <p:Pat> ")" => p,
+    <l:@L> "(" <p:Pat> ")" <r:@R> => p.with_span(l, r),
 };
 
 PatTuple: Pat = {
-    "(" <ps:SepByComma<Pat>> ")" => Pat::pat(PatBody::Tuple(ps)),
+    <l:@L> "(" <ps:SepByComma<Pat>> ")" <r:@R> => Pat::pat(PatBody::Tuple(ps)).with_span(l, r),
 };
 
 PatRecord: Pat = {
-    "@" "{" <fields:SepByComma0<PatRecordField>> "}"
-        => Pat::pat(PatBody::Record(fields))
+    <l:@L> "@" "{" <fields:SepByComma0<PatRecordField>> "}" <r:@R>
+        => Pat::pat(PatBody::Record(fields)).with_span(l, r)
 };
 
 PatRecordField: (String, Pat) = {
     <name:Ident> "=" <pat:Pat> => (name, pat),
-    <name:Ident> => (name.clone(), Pat::unresolved_var(name)) // 省略形
+    <l:@L> <name:Ident> <r:@R> => (name.clone(), Pat::unresolved_var(name).with_span(l, r)) // 省略形
 };
 
 PatArray: Pat = {
-    "@[]" => {
-        Pat::pat(PatBody::Array(vec![], None))
-    },
-    "@" "[" <mut ps:(<Pat> ",")*> <last:Pat> "]" => {
+    <l:@L> "@[]" <r:@R> => Pat::pat(PatBody::Array(vec![], None)).with_span(l, r),
+    <l:@L> "@" "[" <mut ps:(<Pat> ",")*> <last:Pat> "]" <r:@R> => {
         ps.push(last);
-        Pat::pat(PatBody::Array(ps, None))
+        Pat::pat(PatBody::Array(ps, None)).with_span(l, r)
     },
-    "@" "[" <ps:(<Pat> ",")*> <rest:(<Ident?> "..")?> "]" => match rest {
-        None => Pat::pat(PatBody::Array(ps, None)),
-        Some(None) => Pat::pat(PatBody::Array(ps, Some(PatRest::rest(PatRestBody::Any)))),
-        Some(Some(name)) => Pat::pat(PatBody::Array(ps, Some(PatRest::rest(PatRestBody::Named(Symbol::unresolved(name)))))),
-    }
+    <l:@L> "@" "[" <ps:(<Pat> ",")*> <rest:PatArrayRest?> "]" <r:@R>
+        => Pat::pat(PatBody::Array(ps, rest)).with_span(l, r),
+};
+
+PatArrayRest: PatRest = {
+    <l:@L> <name:Ident> ".." <r:@R>
+        => PatRest::rest(PatRestBody::Named(Symbol::unresolved(name))).with_span(l, r),
+    <l:@L> ".." <r:@R> => PatRest::rest(PatRestBody::Any).with_span(l, r),
 };
 
 // === literal ===

@@ -52,6 +52,11 @@ impl Pat {
         Self { span: (0, 0), body }
     }
 
+    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
+        self.span = (start, end);
+        self
+    }
+
     /// Visit variable bindings in source order, including named array rests.
     pub(crate) fn visit_bindings(&self, visit: &mut impl FnMut(&Symbol)) {
         match &self.body {
@@ -112,6 +117,11 @@ impl Pat {
 impl PatRest {
     pub fn rest(body: PatRestBody) -> Self {
         Self { span: (0, 0), body }
+    }
+
+    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
+        self.span = (start, end);
+        self
     }
 }
 
