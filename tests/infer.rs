@@ -196,6 +196,66 @@ fn test_seq() {
     assert_eq!(sch.pretty(), "Int");
 }
 
+#[test]
+fn expression_annotations_survive_grouping() {
+    let mut engine = test_support::engine();
+    for depth in 0..=4 {
+        let group = |source| format!("{}{source}{}", "(".repeat(depth), ")".repeat(depth));
+        let valid = group("1 : Int");
+        let expr = parse_expr(&valid).unwrap();
+        assert_eq!(expr.ty_annotated, parse_expr("1 : Int").unwrap().ty_annotated);
+        assert_eq!(expr.span, (0, valid.len()));
+        assert_eq!(engine.run(&valid).unwrap().0.to_string(), "1");
+
+        let invalid = group("1 : Bool");
+        let expr = parse_expr(&invalid).unwrap();
+        assert_eq!(expr.ty_annotated, parse_expr("1 : Bool").unwrap().ty_annotated);
+        let error = engine.run(&invalid).unwrap_err().to_string();
+        assert!(error.contains("type mismatch"), "{invalid}: {error}");
+    }
+}
+
+#[test]
+fn duplicate_expression_annotations_are_parse_errors() {
+    for source in ["(1 : Int) : Int", "(1 : Bool) : Int", "(((1 : Int))) : Bool"] {
+        let start = source.rfind(':').unwrap();
+        let expected = format!(
+            "parse error: User {{ error: DuplicateTypeAnnotation {{ span: ({start}, {}) }} }}",
+            source.len()
+        );
+        assert_eq!(parse_expr(source).unwrap_err().to_string(), expected);
+        assert_eq!(
+            test_support::engine().run(source).unwrap_err().to_string(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn distinct_expressions_can_each_have_an_annotation() {
+    let mut engine = test_support::engine();
+    for (source, expected) in [
+        ("((1 : Int), (true : Bool)) : (Int, Bool)", "(1, true)"),
+        (r"((\x. x) (1 : Int)) : Int", "1"),
+    ] {
+        assert_eq!(engine.run(source).unwrap().0.to_string(), expected, "{source}");
+    }
+}
+
+#[test]
+fn grouped_annotations_disambiguate_integer_addition() {
+    let mut engine = test_support::engine();
+    for (name, source) in [
+        ("result_annotation", r"\x. ((x + x) : Int)"),
+        ("operand_annotation", r"\x. (x : Int) + x"),
+    ] {
+        let expr = parse_expr(source).unwrap();
+        assert_eq!(engine.infer_expr_scheme(&expr).unwrap().pretty(), "Int -> Int");
+        let program = format!("let {name} = {source}; {name} 21");
+        assert_eq!(engine.run(&program).unwrap().0.to_string(), "42");
+    }
+}
+
 mod test_support {
     #![allow(dead_code)]
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
