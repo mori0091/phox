@@ -101,7 +101,7 @@ pub fn measure_specializations_mode<R>(
     (result, stats)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct SpecializationCache {
     entries: HashMap<CacheKey, Expr>,
     disabled: bool,
@@ -467,11 +467,13 @@ mod tests {
         let (_, after_preflight) = measure_specializations_mode(CacheMode::Engine, true, ||
             engine.run("lifetime_id 3").unwrap());
         assert!(after_preflight.starlet.hits > 0, "{after_preflight:?}");
-        // Resolution occurs after indexing and can leave the environment changed.
+        // Resolution fails after indexing, so this exercises cache rollback.
         assert!(engine.run("let failed_lifetime = unknown_lifetime; 0").is_err());
-        assert_eq!(engine.specialization_cache_entries(), 0);
+        assert_eq!(engine.specialization_cache_entries(), retained);
         assert_eq!(other.specialization_cache_entries(), 0);
-        engine.run("lifetime_id 4").unwrap();
+        let (_, after_rollback) = measure_specializations_mode(CacheMode::Engine, true, ||
+            engine.run("lifetime_id 4").unwrap());
+        assert!(after_rollback.starlet.hits > 0, "{after_rollback:?}");
     }
 
     #[test]

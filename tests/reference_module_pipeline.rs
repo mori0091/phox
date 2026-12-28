@@ -362,49 +362,6 @@ fn resolves_complete_module_tree_without_raw_references() {
     };
     assert_eq!(*path, model.concat_str(&["Boxed"]));
 
-    // Index construction records the conflict before compilation rejects it.
-    let _ = engine.run(
-        r#"
-        mod left_c5 { let shared = 1; };
-        mod right_c5 { let shared = 2; };
-        mod collision_c5 {
-            use ::__main__::left_c5::*;
-            use ::__main__::right_c5::*;
-        };
-        0
-    "#,
-    );
-    let collision = root.concat_str(&["collision_c5"]);
-    let mut resolver = TypeResolver::new(
-        engine.declaration_index(),
-        engine.import_index(),
-        &collision,
-        &mut context,
-    );
-    let error = resolver
-        .resolve_module_tree(
-            &parse_items("let result = shared;").unwrap(),
-            &HashMap::new(),
-        )
-        .unwrap_err();
-    let ResolutionError::Conflict(path, conflict) = error else {
-        panic!("expected import conflict")
-    };
-    assert_eq!(path, Path::relative(vec!["shared"]));
-    assert_eq!(conflict.namespace, Some(Ns::Value));
-    let mut providers: Vec<_> = conflict
-        .providers
-        .iter()
-        .map(|id| id.module.clone())
-        .collect();
-    providers.sort();
-    assert_eq!(
-        providers,
-        vec![
-            root.concat_str(&["left_c5"]),
-            root.concat_str(&["right_c5"])
-        ]
-    );
 }
 
 #[test]

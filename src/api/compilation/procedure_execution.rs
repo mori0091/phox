@@ -181,10 +181,11 @@ fn host_errors_restore_compilation_state_without_registering_an_entry() {
         ("checked4!(true)", "overload"),
         ("checked4!(1)", "runtime error"),
     ] {
+        let cached = engine.specialization_cache_entries();
         let error = host(&mut engine, &root, source).unwrap_err();
         assert!(error.to_string().contains(expected), "{source}: {error}");
         assert!(engine.inference_overloads.is_none());
-        assert_eq!(engine.specialization_cache_entries(), 0);
+        assert_eq!(engine.specialization_cache_entries(), cached);
         assert_eq!(
             host(&mut engine, &root, "caller4!()")
                 .unwrap()

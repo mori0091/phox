@@ -7,6 +7,7 @@ use super::*;
 pub type RefModule = Rc<RefCell<Module>>;
 pub type WeakRefModule = Weak<RefCell<Module>>;
 
+#[derive(Clone)]
 pub struct Module {
     pub name: String,
     pub trait_members: HashMap<String, Vec<String>>, // ex. `{"Eq": ["==", "!="]}`

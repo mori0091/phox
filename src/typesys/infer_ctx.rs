@@ -69,14 +69,12 @@ pub struct InferCtx {
     in_template_body: bool,
 }
 
-#[cfg(feature = "test-fixtures")]
 pub(crate) struct InferSnapshot {
     inner: InnerInferCtx,
     local: bool,
     in_template_body: bool,
 }
 
-#[cfg(feature = "test-fixtures")]
 impl InferCtx {
     pub(crate) fn snapshot(&self) -> InferSnapshot {
         InferSnapshot {
@@ -85,11 +83,18 @@ impl InferCtx {
         }
     }
 
+    #[cfg(feature = "test-fixtures")]
     pub(crate) fn restore(snapshot: &InferSnapshot) -> Self {
         Self {
             inner: Rc::new(RefCell::new(snapshot.inner.clone())),
             local: snapshot.local, in_template_body: snapshot.in_template_body,
         }
+    }
+
+    pub(crate) fn restore_in_place(&mut self, snapshot: InferSnapshot) {
+        *self.inner.borrow_mut() = snapshot.inner;
+        self.local = snapshot.local;
+        self.in_template_body = snapshot.in_template_body;
     }
 }
 
