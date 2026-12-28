@@ -514,6 +514,7 @@ impl PhoxEngine {
                 providers.extend(resolver.take_additional_providers());
                 (resolved, providers, named_trait)
             };
+            resolved.span = item.span;
             self.prepare_providers(module, &resolved, &binding_ids, &pending, providers)?;
             self.register_resolved_symbols(module, &resolved, named_trait.as_ref())?;
             let ty = self.infer_item(module, &mut resolved)

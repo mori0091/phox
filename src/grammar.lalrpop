@@ -119,8 +119,8 @@ pub Program: Vec<Item> = {
 // ----------------------------------------------
 // === items ===
 pub ItemList: Vec<Item> = {
-    <mut v:(<Item> ";")*> <tail:Expr> => {
-        v.push(Item::expr(tail));
+    <mut v:(<Item> ";")*> <tail:ExprItem> => {
+        v.push(tail);
         v
     },
     <mut v:(<Item> ";")+> => {
@@ -130,15 +130,15 @@ pub ItemList: Vec<Item> = {
 };
 
 pub Item: Item = {
-    Decl => Item::decl(<>),
-    Stmt => Item::stmt(<>),
-    Expr => Item::expr(<>),
+    <l:@L> <decl:Decl> <r:@R> => Item::decl(decl).with_span(l, r),
+    StmtItem,
+    ExprItem,
 };
 
 // === block local items ===
 pub LocalItemList: Vec<Item> = {
-    <mut v:(<LocalItem> ";")*> <tail:Expr> => {
-        v.push(Item::expr(tail));
+    <mut v:(<LocalItem> ";")*> <tail:ExprItem> => {
+        v.push(tail);
         v
     },
     <mut v:(<LocalItem> ";")+> => {
@@ -148,8 +148,16 @@ pub LocalItemList: Vec<Item> = {
 };
 
 pub LocalItem: Item = {
-    Stmt => Item::stmt(<>),
-    Expr => Item::expr(<>),
+    StmtItem,
+    ExprItem,
+};
+
+StmtItem: Item = {
+    <l:@L> <stmt:Stmt> <r:@R> => Item::stmt(stmt).with_span(l, r),
+};
+
+ExprItem: Item = {
+    <l:@L> <expr:Expr> <r:@R> => Item::expr(expr).with_span(l, r),
 };
 
 // ----------------------------------------------
@@ -165,11 +173,12 @@ Decl: Decl = {
 
 DeclMod: Decl = {
     "mod" <m:"identifier"> <items:ModBlock> => Decl::Mod(m, items),
+    "mod" <m:"identifier"> => Decl::Mod(m, None),
 };
 
 ModBlock: Option<Vec<Item>> = {
     "{" "}" => None,
-    <("{" <ItemList> "}")?>,
+    "{" <items:ItemList> "}" => Some(items),
 };
 
 DeclUse: Decl = {

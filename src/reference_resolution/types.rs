@@ -302,6 +302,7 @@ impl<'a> TypeResolver<'a> {
         providers.extend(self.take_additional_providers());
         Ok((
             Item {
+                span: item.span,
                 body,
                 constraints: item.constraints.clone(),
             },

@@ -16,6 +16,7 @@ use crate::typesys::Constraint;
 /// Its final representation can be revisited when the compiler path consumes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedItem {
+    pub span: (usize, usize),
     pub body: ResolvedItemBody,
     pub constraints: Vec<Constraint>,
 }
@@ -118,6 +119,7 @@ impl TypeResolver<'_> {
                     ),
                 };
                 Ok(ResolvedItem {
+                    span: item.span,
                     body,
                     constraints: item.constraints.clone(),
                 })

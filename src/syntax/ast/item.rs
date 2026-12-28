@@ -5,8 +5,9 @@ use std::fmt;
 use crate::typesys::*;
 use super::{Decl, Stmt, Expr};
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Item {
+    pub span: (usize, usize),
     pub body: ItemBody,
     pub constraints: Vec<Constraint>,
 }
@@ -20,13 +21,27 @@ pub enum ItemBody {
 
 impl Item {
     pub fn decl(d: Decl) -> Item {
-        Item { body: ItemBody::Decl(d), constraints: vec![] }
+        Item { span: (0, 0), body: ItemBody::Decl(d), constraints: vec![] }
     }
     pub fn stmt(s: Stmt) -> Item {
-        Item { body: ItemBody::Stmt(s), constraints: vec![] }
+        Item { span: (0, 0), body: ItemBody::Stmt(s), constraints: vec![] }
     }
     pub fn expr(e: Expr) -> Item {
-        Item { body: ItemBody::Expr(e), constraints: vec![] }
+        Item { span: (0, 0), body: ItemBody::Expr(e), constraints: vec![] }
+    }
+    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
+        self.span = (start, end);
+        self
+    }
+}
+
+impl fmt::Debug for Item {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Declaration display uses Debug for bodies that can contain nested items.
+        f.debug_struct("Item")
+            .field("body", &self.body)
+            .field("constraints", &self.constraints)
+            .finish()
     }
 }
 
@@ -68,7 +83,7 @@ impl Repr for Item {
                 ItemBody::Expr(expr)
             }
         };
-        Item { body, constraints }
+        Item { span: self.span, body, constraints }
     }
 }
 
@@ -91,7 +106,7 @@ impl ApplySubst for Item {
                 ItemBody::Expr(expr)
             }
         };
-        Item { body, constraints }
+        Item { span: self.span, body, constraints }
     }
 }
 
@@ -114,7 +129,7 @@ impl RenameForPretty for Item {
                 ItemBody::Expr(expr)
             }
         };
-        Item { body, constraints }
+        Item { span: self.span, body, constraints }
     }
 }
 
