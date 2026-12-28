@@ -441,8 +441,8 @@ ExprMatch: Expr = {
         => Expr::match_(scrut, arms).with_span(l, r)
 };
 
-MatchArm: (Pat, Expr) = {
-    <p:Pat> "=>" <e:Expr> => (p, e)
+MatchArm: MatchArm = {
+    <l:@L> <p:Pat> "=>" <e:Expr> <r:@R> => MatchArm::new(p, e).with_span(l, r)
 };
 
 Expr1: Expr = {

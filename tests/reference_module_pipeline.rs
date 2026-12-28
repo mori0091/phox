@@ -159,9 +159,9 @@ fn expr(e: &Expr, declarations: &DeclarationIndex, counts: &mut Counts) {
         }
         ExprBody::Match(value, arms) => {
             expr(value, declarations, counts);
-            for (p, e) in arms {
-                pattern(p, declarations, counts);
-                expr(e, declarations, counts);
+            for arm in arms {
+                pattern(&arm.pat, declarations, counts);
+                expr(&arm.expr, declarations, counts);
             }
         }
         ExprBody::Block(items) => {

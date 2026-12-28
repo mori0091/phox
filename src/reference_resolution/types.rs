@@ -358,8 +358,8 @@ impl<'a> TypeResolver<'a> {
             }
             ExprBody::Match(value, arms) => {
                 self.expression_types(value, params)?;
-                for (_, body) in arms {
-                    self.expression_types(body, params)?;
+                for arm in arms {
+                    self.expression_types(&mut arm.expr, params)?;
                 }
             }
             ExprBody::Block(items) => {

@@ -78,7 +78,7 @@ pub(super) fn visit_expression_children(
         }
         ExprBody::Match(value, arms) => {
             visit(value)?;
-            for (_, body) in arms { visit(body)?; }
+            for arm in arms { visit(&mut arm.expr)?; }
         }
         ExprBody::Con(_, args) | ExprBody::Array(args) | ExprBody::Tuple(args) => {
             for arg in args { visit(arg)?; }

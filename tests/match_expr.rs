@@ -1,4 +1,150 @@
 use phox::api::*;
+use phox::module::Symbol;
+use phox::syntax::ast::{Decl, Expr, ExprBody, ItemBody, MatchArm, PatBody};
+use phox::typesys::{ApplySubst, RenameForPretty, Repr, Subst, Type, Var, VarNameMap};
+
+fn assert_span(source: &str, span: (usize, usize), start: usize, text: &str) {
+    assert_eq!(span, (start, start + text.len()));
+    assert_eq!(&source[span.0..span.1], text);
+}
+
+fn lambda_arm(expr: &Expr) -> &MatchArm {
+    let ExprBody::Abs(_, body) = &expr.body else {
+        panic!("expected lambda");
+    };
+    let ExprBody::Match(_, arms) = &body.body else {
+        panic!("expected match");
+    };
+    let [arm] = arms.as_slice() else {
+        panic!("expected one arm");
+    };
+    arm
+}
+
+#[test]
+fn match_arm_spans_exclude_surrounding_trivia_and_commas() {
+    let source = "match (x) { /* lead */ (Some (a, b)) /* gap */ => /* body */ { match (a) { 'é' => (b) /* tail */ } } /* end */, None => (0), }";
+    let matched = parse_expr(source).unwrap();
+    let ExprBody::Match(_, arms) = &matched.body else {
+        panic!("expected outer match");
+    };
+    let [some, none] = arms.as_slice() else {
+        panic!("expected two arms");
+    };
+    assert_span(source, matched.span, 0, source);
+    assert_span(source, some.span, 23, "(Some (a, b)) /* gap */ => /* body */ { match (a) { 'é' => (b) /* tail */ } }");
+    assert_span(source, some.pat.span, 23, "(Some (a, b))");
+    assert_span(source, some.expr.span, 61, "{ match (a) { 'é' => (b) /* tail */ } }");
+    assert_span(source, none.span, 113, "None => (0)");
+    assert_span(source, none.pat.span, 113, "None");
+    assert_span(source, none.expr.span, 121, "(0)");
+
+    let ExprBody::Block(items) = &some.expr.body else {
+        panic!("expected block");
+    };
+    let ItemBody::Expr(nested) = &items[0].body else {
+        panic!("expected trailing match expression");
+    };
+    let ExprBody::Match(_, inner_arms) = &nested.body else {
+        panic!("expected nested match");
+    };
+    let [inner] = inner_arms.as_slice() else {
+        panic!("expected one nested arm");
+    };
+    assert_span(source, nested.span, 63, "match (a) { 'é' => (b) /* tail */ }");
+    assert_span(source, inner.span, 75, "'é' => (b)");
+    assert_span(source, inner.pat.span, 75, "'é'");
+    assert_span(source, inner.expr.span, 83, "(b)");
+}
+
+#[test]
+fn arm_spans_survive_resolution_and_type_reconstruction() {
+    let source = "λx. match (x) { y => y }";
+    let mut items = parse_items(source).unwrap();
+    let ItemBody::Expr(parsed) = &items[0].body else {
+        panic!("expected expression item");
+    };
+    let parsed_arm = lambda_arm(parsed).clone();
+    assert_eq!(parsed_arm.pat.body, PatBody::Var(Symbol::unresolved("y")));
+    assert!(parsed_arm.expr.ty.is_none());
+
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    engine.run_items(&root, &mut items).unwrap();
+    let ItemBody::Expr(compiled) = &items[0].body else {
+        panic!("expected compiled expression item");
+    };
+    let check_arm = |arm: &MatchArm| {
+        assert_eq!(arm.span, parsed_arm.span);
+        assert_eq!(arm.pat.span, parsed_arm.pat.span);
+        assert_eq!(arm.expr.span, parsed_arm.expr.span);
+        assert_span(source, arm.span, 17, "y => y");
+        assert_eq!(arm.pat.body, PatBody::Var(Symbol::local("y")));
+        assert!(matches!(&arm.expr.body, ExprBody::Var(symbol) if *symbol == Symbol::local("y")));
+    };
+    let arm = lambda_arm(compiled);
+    check_arm(arm);
+    let Some(Type::Var(var)) = arm.expr.ty else {
+        panic!("expected inferred type variable");
+    };
+
+    let substituted = compiled.apply_subst(&Subst::from([(Var::Ty(var), Type::int())]));
+    check_arm(lambda_arm(&substituted));
+    assert_eq!(lambda_arm(&substituted).expr.ty, Some(Type::int()));
+    let renamed = compiled.rename_var(&mut VarNameMap::new());
+    check_arm(lambda_arm(&renamed));
+    assert!(matches!(lambda_arm(&renamed).expr.ty, Some(Type::Con(_))));
+    engine.ctx.ty.unify(&Type::Var(var), &Type::int()).unwrap();
+    let normalized = compiled.repr(&mut engine.ctx);
+    check_arm(lambda_arm(&normalized));
+    assert_eq!(lambda_arm(&normalized).expr.ty, Some(Type::int()));
+}
+
+#[test]
+fn specialized_arm_keeps_its_span_without_changing_display_or_evaluation() {
+    let source = "*let span_choose = λx. match (x) { y => y }; span_choose 42";
+    let mut located = parse_items(source).unwrap();
+    let mut unlocated = located.clone();
+    let ItemBody::Decl(Decl::RawStarlet(decl)) = &mut unlocated[0].body else {
+        panic!("expected starlet declaration");
+    };
+    let ExprBody::Abs(_, body) = &mut decl.expr.body else {
+        panic!("expected lambda");
+    };
+    let ExprBody::Match(_, arms) = &mut body.body else {
+        panic!("expected match");
+    };
+    let parsed_arm = arms[0].clone();
+    arms[0] = MatchArm::new(parsed_arm.pat.clone(), parsed_arm.expr.clone());
+    assert_eq!(arms[0].span, (0, 0));
+    assert_ne!(located, unlocated);
+    assert_eq!(format!("{located:?}"), format!("{unlocated:?}"));
+    assert_eq!(located[0].to_string(), unlocated[0].to_string());
+
+    let run = |items: &mut Vec<_>| {
+        let mut engine = test_support::engine();
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        engine.run_items(&root, items).unwrap()
+    };
+    let (plain_value, plain_type) = run(&mut unlocated);
+    let (value, ty) = run(&mut located);
+    assert_eq!(value.to_string(), "42");
+    assert_eq!(value.to_string(), plain_value.to_string());
+    assert_eq!(ty, plain_type);
+    let ItemBody::Expr(call) = &located[1].body else {
+        panic!("expected call expression");
+    };
+    let ExprBody::App(specialized, _) = &call.body else {
+        panic!("expected application");
+    };
+    let arm = lambda_arm(specialized);
+    assert_eq!(arm.span, parsed_arm.span);
+    assert_eq!(arm.pat.span, parsed_arm.pat.span);
+    assert_eq!(arm.expr.span, parsed_arm.expr.span);
+    assert_span(source, arm.span, 36, "y => y");
+    assert_eq!(arm.pat.body, PatBody::Var(Symbol::local("y")));
+    assert_eq!(arm.expr.ty, Some(Type::int()));
+}
 
 #[test]
 fn test_match_bool() {

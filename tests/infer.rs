@@ -254,7 +254,7 @@ fn nested_direct_expression_spans_use_utf8_byte_offsets() {
     let ExprBody::Match(scrutinee, arms) = &matching.body else {
         panic!("expected match");
     };
-    let annotated = &arms[0].1;
+    let annotated = &arms[0].expr;
     assert!(annotated.ty_annotated.is_some());
     assert_span(source, &lambda, (12, 67), "λx. if (x) { f x y } else match (x) { _ => (x : Int) }");
     assert_span(source, branch, (17, 67), "if (x) { f x y } else match (x) { _ => (x : Int) }");

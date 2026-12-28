@@ -254,10 +254,10 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
             }
             true
         }
-        ExprBody::Match(e, arms) => closed_expr(e, bound, open_metadata) && arms.iter().all(|(p, body)| {
+        ExprBody::Match(e, arms) => closed_expr(e, bound, open_metadata) && arms.iter().all(|arm| {
             let mut inner = bound.clone();
-            bind(p, &mut inner);
-            closed_expr(body, &inner, open_metadata)
+            bind(&arm.pat, &mut inner);
+            closed_expr(&arm.expr, &inner, open_metadata)
         }),
         ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) =>
             closed_expr(a, bound, open_metadata) && closed_expr(b, bound, open_metadata),

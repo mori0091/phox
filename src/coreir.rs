@@ -345,9 +345,9 @@ fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
         ExprBody::Match(scrut, arms) => {
             let scrut = lower_expr(scrut)?;
             let mut xs = Vec::new();
-            for (p, e) in arms.iter() {
-                let e = lower_expr(e)?;
-                xs.push((p.clone(), e))
+            for arm in arms {
+                let e = lower_expr(&arm.expr)?;
+                xs.push((arm.pat.clone(), e))
             }
             Ok(CoreExpr::match_(scrut, xs))
         }

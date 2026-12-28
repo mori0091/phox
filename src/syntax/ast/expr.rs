@@ -96,6 +96,31 @@ pub struct Expr {
     pub purity: Option<Purity>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct MatchArm {
+    pub span: (usize, usize),
+    pub pat: Pat,
+    pub expr: Expr,
+}
+
+impl MatchArm {
+    pub fn new(pat: Pat, expr: Expr) -> Self {
+        Self { span: (0, 0), pat, expr }
+    }
+
+    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
+        self.span = (start, end);
+        self
+    }
+}
+
+// Declaration display can expose arms through derived Debug on its bodies.
+impl fmt::Debug for MatchArm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&(&self.pat, &self.expr), f)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ExprBody {
     Lit(Lit),
@@ -113,7 +138,7 @@ pub enum ExprBody {
     Proc(Vec<Pat>, Box<Expr>),
     ProcCall(Box<Expr>, Vec<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
-    Match(Box<Expr>, Vec<(Pat, Expr)>),
+    Match(Box<Expr>, Vec<MatchArm>),
     Block(Vec<Item>),               // ex. `{stmt; stmt; expr; expr}`
     IndexAccess(Box<Expr>, Box<Expr>), // ex. `p.0`
     TupleAccess(Box<Expr>, usize),  // ex. `p.0`
@@ -215,7 +240,7 @@ impl Expr {
     pub fn if_(e1: Expr, e2: Expr, e3: Expr) -> Self {
         Expr::expr(ExprBody::If(Box::new(e1), Box::new(e2), Box::new(e3)))
     }
-    pub fn match_(e: Expr, arms: Vec<(Pat, Expr)>) -> Self {
+    pub fn match_(e: Expr, arms: Vec<MatchArm>) -> Self {
         Expr::expr(ExprBody::Match(Box::new(e), arms))
     }
 
@@ -288,8 +313,8 @@ impl FreeVars for Expr {
             }
             ExprBody::Match(expr, arms) => {
                 expr.free_vars(ctx, acc);
-                for (_pat, e) in arms {
-                    e.free_vars(ctx, acc);
+                for arm in arms {
+                    arm.expr.free_vars(ctx, acc);
                 }
             }
             ExprBody::Block(items) => {
@@ -381,7 +406,11 @@ impl Repr for Expr {
             }
             ExprBody::Match(expr, arms) => {
                 let expr = expr.repr(ctx);
-                let arms = arms.iter().map(|(p, e)| (p.clone(), e.repr(ctx))).collect();
+                let arms = arms.iter().map(|arm| MatchArm {
+                    span: arm.span,
+                    pat: arm.pat.clone(),
+                    expr: arm.expr.repr(ctx),
+                }).collect();
                 Expr::match_(expr, arms)
             }
             ExprBody::Block(items) => {
@@ -471,7 +500,11 @@ impl ApplySubst for Expr {
             }
             ExprBody::Match(expr, arms) => {
                 let expr = expr.apply_subst(subst);
-                let arms = arms.iter().map(|(p, e)| (p.clone(), e.apply_subst(subst))).collect();
+                let arms = arms.iter().map(|arm| MatchArm {
+                    span: arm.span,
+                    pat: arm.pat.clone(),
+                    expr: arm.expr.apply_subst(subst),
+                }).collect();
                 Expr::match_(expr, arms)
             }
             ExprBody::Block(items) => {
@@ -562,7 +595,7 @@ impl fmt::Display for Expr {
             ExprBody::Match(expr, arms) => {
                 let s: Vec<String>
                     = arms.iter()
-                          .map(|(p, e)| format!("  {} => {},", p, e))
+                          .map(|arm| format!("  {} => {},", arm.pat, arm.expr))
                           .collect();
                 write!(f, "match ({}) {{\n{}\n}}", *expr, s.join("\n"))
             }
@@ -687,7 +720,11 @@ impl RenameForPretty for Expr {
             }
             ExprBody::Match(expr, arms) => {
                 let expr = expr.rename_var(map);
-                let arms = arms.iter().map(|(p, e)| (p.clone(), e.rename_var(map))).collect();
+                let arms = arms.iter().map(|arm| MatchArm {
+                    span: arm.span,
+                    pat: arm.pat.clone(),
+                    expr: arm.expr.rename_var(map),
+                }).collect();
                 Expr::match_(expr, arms)
             }
             ExprBody::Block(items) => {

@@ -407,10 +407,10 @@ impl Resolver<'_> {
             }
             ExprBody::Match(scrutinee, arms) => {
                 self.expr(scrutinee)?;
-                for (pat, body) in arms {
+                for arm in arms {
                     self.scopes.push(HashSet::new());
-                    self.pattern(pat)?;
-                    self.expr(body)?;
+                    self.pattern(&mut arm.pat)?;
+                    self.expr(&mut arm.expr)?;
                     self.scopes.pop();
                 }
                 Ok(())

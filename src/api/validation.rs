@@ -267,7 +267,7 @@ fn validate_expr_metadata(expr: &Expr) -> Result<(), Error> {
 fn validate_expression_parts(body: &ExprBody) -> Result<(), Error> {
     match body {
         ExprBody::Var(symbol) | ExprBody::Con(symbol, _) => ordinary_symbol(symbol),
-        ExprBody::Match(_, arms) => arms.iter().try_for_each(|(pat, _)| pattern(pat)),
+        ExprBody::Match(_, arms) => arms.iter().try_for_each(|arm| pattern(&arm.pat)),
         ExprBody::RawTraitRecord(head) => {
             ordinary_symbol(&head.name)?;
             head.params.iter().try_for_each(raw_type)

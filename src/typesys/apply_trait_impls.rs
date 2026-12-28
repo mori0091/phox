@@ -136,8 +136,8 @@ fn apply_expr_cached(
         }
         ExprBody::Match(scrutinee, arms) => {
             apply_expr_cached(phox, module, cache, scrutinee)?;
-            for (_, arm_expr) in arms.iter_mut() {
-                apply_expr_cached(phox, module, cache, arm_expr)?;
+            for arm in arms {
+                apply_expr_cached(phox, module, cache, &mut arm.expr)?;
             }
         }
         ExprBody::Builtin(_) => {

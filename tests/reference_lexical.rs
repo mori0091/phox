@@ -3,7 +3,7 @@ use phox::api::{
 };
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, resolve_expression, ReferenceLookup, ResolutionError};
-use phox::syntax::ast::{Expr, ExprBody, Item, ItemBody, Pat, PatBody, PatRest, PatRestBody, Stmt};
+use phox::syntax::ast::{Expr, ExprBody, Item, ItemBody, MatchArm, Pat, PatBody, PatRest, PatRestBody, Stmt};
 
 fn root() -> Path {
     Path::absolute(vec!["__main__"])
@@ -40,8 +40,8 @@ fn symbols(expr: &Expr) -> Vec<Symbol> {
             }
             ExprBody::Match(value, arms) => {
                 visit(value, out);
-                for (_, body) in arms {
-                    visit(body, out);
+                for arm in arms {
+                    visit(&arm.expr, out);
                 }
             }
             ExprBody::Block(items) => {
@@ -128,14 +128,14 @@ fn match_arms_and_nested_blocks_do_not_leak_bindings() {
         Expr::match_(
             var("x"),
             vec![
-                (
+                MatchArm::new(
                     Pat::unresolved_var("a"),
                     Expr::block(vec![
                         Item::stmt(Stmt::Let(Pat::unresolved_var("x"), Box::new(var("a")))),
                         Item::expr(var("x")),
                     ]),
                 ),
-                (
+                MatchArm::new(
                     Pat::unresolved_var("b"),
                     Expr::tuple(vec![var("x"), var("b")]),
                 ),
@@ -149,8 +149,8 @@ fn match_arms_and_nested_blocks_do_not_leak_bindings() {
     let leaking = Expr::match_(
         Expr::unit(),
         vec![
-            (Pat::unresolved_var("a"), var("a")),
-            (Pat::pat(PatBody::Wildcard), var("a")),
+            MatchArm::new(Pat::unresolved_var("a"), var("a")),
+            MatchArm::new(Pat::pat(PatBody::Wildcard), var("a")),
         ],
     );
     assert!(matches!(
@@ -309,8 +309,8 @@ fn spans_are_set_in_top_level_and_local_pattern_sites() {
         panic!("expected match");
     };
     assert_eq!(arms.len(), 2);
-    assert_pattern_span(source, arms[0].0.span, 99, "b");
-    assert_pattern_span(source, arms[1].0.span, 107, "_");
+    assert_pattern_span(source, arms[0].pat.span, 99, "b");
+    assert_pattern_span(source, arms[1].pat.span, 107, "_");
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn public_expression_api_resolves_raw_names_types_and_patterns() {
             params: vec![],
         }), "MissingTraitE6d"),
         (Expr::con(Symbol::unresolved("MissingConE6d"), vec![]), "MissingConE6d"),
-        (Expr::match_(Expr::int(1), vec![(
+        (Expr::match_(Expr::int(1), vec![MatchArm::new(
             Pat::unresolved_con("MissingConE6d", vec![]), Expr::int(2),
         )]), "MissingConE6d"),
         (Expr::expr(ExprBody::Block(parse_items("type BadE6d = BadE6d;").unwrap())),

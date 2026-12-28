@@ -442,7 +442,7 @@ pub fn infer_expr(
 
             // 各アームの式型を集める
             let mut result_types = vec![];
-            for (pat, body) in arms.iter_mut() {
+            for MatchArm { pat, expr: body, .. } in arms {
                 // パターンに対応する型を生成（型変数を含む構造）
                 let t_pat = phox.ctx.fresh_type_for_pattern(&pat);
 
