@@ -443,7 +443,8 @@ Expr1: Expr = {
 
 // 論理演算
 ExprBool: Expr = {
-    <l:Expr1> <op:LogicalOp> <r:Expr2> => Expr::app(Expr::app(Expr::unresolved_var(op), l), r),
+    <start:@L> <l:Expr1> <op:SpannedOperator<LogicalOp>> <r:Expr2> <end:@R>
+        => Expr::app(Expr::app(op, l), r).with_span(start, end),
 };
 
 Expr2: Expr = {
@@ -453,7 +454,8 @@ Expr2: Expr = {
 
 // 比較演算子 (infix)
 ExprCmp: Expr = {
-    <l:Expr3> <op:CmpOp> <r:Expr3> => Expr::app(Expr::app(Expr::unresolved_var(op), l), r),
+    <start:@L> <l:Expr3> <op:SpannedOperator<CmpOp>> <r:Expr3> <end:@R>
+        => Expr::app(Expr::app(op, l), r).with_span(start, end),
 };
 
 Expr3: Expr = {
@@ -463,7 +465,8 @@ Expr3: Expr = {
 
 // 加減算 (infixl)
 ExprAdd: Expr = {
-    <l:Expr3> <op:AddSubOp> <r:Expr4> => Expr::app(Expr::app(Expr::unresolved_var(op), l), r),
+    <start:@L> <l:Expr3> <op:SpannedOperator<AddSubOp>> <r:Expr4> <end:@R>
+        => Expr::app(Expr::app(op, l), r).with_span(start, end),
 };
 
 Expr4: Expr = {
@@ -474,7 +477,8 @@ Expr4: Expr = {
 
 // 乗除算 (infixl)
 ExprMul: Expr = {
-    <l:Expr4> <op:MulDivOp> <r:Expr5> => Expr::app(Expr::app(Expr::unresolved_var(op), l), r),
+    <start:@L> <l:Expr4> <op:SpannedOperator<MulDivOp>> <r:Expr5> <end:@R>
+        => Expr::app(Expr::app(op, l), r).with_span(start, end),
 };
 
 Expr5: Expr = {
@@ -484,9 +488,8 @@ Expr5: Expr = {
 
 // 中置構文
 ExprInfixApp: Expr = {
-    <l:Expr5> "`" <f:Atom> "`" <r:Expr6> => {
-        Expr::app(Expr::app(f, l), r)
-    },
+    <start:@L> <l:Expr5> "`" <f:Atom> "`" <r:Expr6> <end:@R>
+        => Expr::app(Expr::app(f, l), r).with_span(start, end),
 };
 
 Expr6: Expr = {
@@ -495,9 +498,8 @@ Expr6: Expr = {
 };
 
 ExprInfixOp: Expr = {
-    <l:Expr6> <op:"infixOp"> <r:Expr7> => {
-        Expr::app(Expr::app(Expr::unresolved_var(op), l), r)
-    },
+    <start:@L> <l:Expr6> <op:SpannedOperator<"infixOp">> <r:Expr7> <end:@R>
+        => Expr::app(Expr::app(op, l), r).with_span(start, end),
 };
 
 Expr7: Expr = {
@@ -506,7 +508,8 @@ Expr7: Expr = {
 };
 
 ExprPipeL: Expr = {
-    <f:Expr8> <op:PipeLOp> <x:Expr7> => Expr::app(Expr::app(Expr::unresolved_var(op), f), x),
+    <start:@L> <f:Expr8> <op:SpannedOperator<PipeLOp>> <x:Expr7> <end:@R>
+        => Expr::app(Expr::app(op, f), x).with_span(start, end),
 };
 
 Expr8: Expr = {
@@ -515,7 +518,8 @@ Expr8: Expr = {
 };
 
 ExprPipeR: Expr = {
-    <x:Expr8> <op:PipeROp> <f:Expr9> => Expr::app(Expr::app(Expr::unresolved_var(op), x), f),
+    <start:@L> <x:Expr8> <op:SpannedOperator<PipeROp>> <f:Expr9> <end:@R>
+        => Expr::app(Expr::app(op, x), f).with_span(start, end),
 };
 
 Expr9: Expr = {
@@ -524,7 +528,8 @@ Expr9: Expr = {
 };
 
 ExprCompose: Expr = {
-    <f:Expr9> <op:CompositionOp> <g:Expr10> => Expr::app(Expr::app(Expr::unresolved_var(op), f), g),
+    <start:@L> <f:Expr9> <op:SpannedOperator<CompositionOp>> <g:Expr10> <end:@R>
+        => Expr::app(Expr::app(op, f), g).with_span(start, end),
 };
 
 Expr10: Expr = {
@@ -534,8 +539,10 @@ Expr10: Expr = {
 
 // 単項演算子 (prefix)
 ExprUnary: Expr = {
-    "-" <r:Expr10> => Expr::app(Expr::unresolved_var("negate"), r),
-    "!" <r:Expr10> => Expr::app(Expr::unresolved_var("not"), r),
+    <start:@L> "-" <op_end:@R> <r:Expr10> <end:@R>
+        => Expr::app(Expr::unresolved_var("negate").with_span(start, op_end), r).with_span(start, end),
+    <start:@L> "!" <op_end:@R> <r:Expr10> <end:@R>
+        => Expr::app(Expr::unresolved_var("not").with_span(start, op_end), r).with_span(start, end),
 };
 
 Expr11: Expr = {
@@ -594,62 +601,62 @@ Atom0: Expr = {
 };
 
 ExprSectionL: Expr = {
-    "|(" <l:Atom> "`" <op:Atom> "`" "_"? ")" => {
+    <start:@L> "|(" <l:Atom> "`" <op:Atom> "`" "_"? ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__rhs__"),
             Expr::app(Expr::app(op, l), Expr::unresolved_var("__rhs__"))
-        )
+        ).with_span(start, end)
     },
-    "|(" <l:Atom> <op:InfixOps> "_"? ")" => {
+    <start:@L> "|(" <l:Atom> <op:SpannedOperator<InfixOps>> "_"? ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__rhs__"),
-            Expr::app(Expr::app(Expr::unresolved_var(op), l), Expr::unresolved_var("__rhs__"))
-        )
+            Expr::app(Expr::app(op, l), Expr::unresolved_var("__rhs__"))
+        ).with_span(start, end)
     },
 };
 
 ExprSectionR: Expr = {
-    "|(" "_"? "`" <op:Atom> "`" <r:Atom> ")" => {
+    <start:@L> "|(" "_"? "`" <op:Atom> "`" <r:Atom> ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__lhs__"),
             Expr::app(Expr::app(op, Expr::unresolved_var("__lhs__")), r)
-        )
+        ).with_span(start, end)
     },
-    "|(" "_"? <op:InfixOps> <r:Atom> ")" => {
+    <start:@L> "|(" "_"? <op:SpannedOperator<InfixOps>> <r:Atom> ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__lhs__"),
-            Expr::app(Expr::app(Expr::unresolved_var(op), Expr::unresolved_var("__lhs__")), r)
-        )
+            Expr::app(Expr::app(op, Expr::unresolved_var("__lhs__")), r)
+        ).with_span(start, end)
     },
 };
 
 ExprSectionL_deprecated: Expr = {
-    "#" "(" <l:Atom> "`" <op:Atom> "`" "_"? ")" => {
+    <start:@L> "#" "(" <l:Atom> "`" <op:Atom> "`" "_"? ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__rhs__"),
             Expr::app(Expr::app(op, l), Expr::unresolved_var("__rhs__"))
-        )
+        ).with_span(start, end)
     },
-    "#" "(" <l:Atom> <op:InfixOps> "_"? ")" => {
+    <start:@L> "#" "(" <l:Atom> <op:SpannedOperator<InfixOps>> "_"? ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__rhs__"),
-            Expr::app(Expr::app(Expr::unresolved_var(op), l), Expr::unresolved_var("__rhs__"))
-        )
+            Expr::app(Expr::app(op, l), Expr::unresolved_var("__rhs__"))
+        ).with_span(start, end)
     },
 };
 
 ExprSectionR_deprecated: Expr = {
-    "#" "(" "_"? "`" <op:Atom> "`" <r:Atom> ")" => {
+    <start:@L> "#" "(" "_"? "`" <op:Atom> "`" <r:Atom> ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__lhs__"),
             Expr::app(Expr::app(op, Expr::unresolved_var("__lhs__")), r)
-        )
+        ).with_span(start, end)
     },
-    "#" "(" "_"? <op:InfixOps> <r:Atom> ")" => {
+    <start:@L> "#" "(" "_"? <op:SpannedOperator<InfixOps>> <r:Atom> ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__lhs__"),
-            Expr::app(Expr::app(Expr::unresolved_var(op), Expr::unresolved_var("__lhs__")), r)
-        )
+            Expr::app(Expr::app(op, Expr::unresolved_var("__lhs__")), r)
+        ).with_span(start, end)
     },
 };
 
@@ -883,6 +890,10 @@ InfixOps: String = {
     PipeLOp,
     PipeROp,
     CompositionOp,
+};
+
+SpannedOperator<Op>: Expr = {
+    <start:@L> <op:Op> <end:@R> => Expr::unresolved_var(op).with_span(start, end),
 };
 
 IdentOps: String = {

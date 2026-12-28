@@ -7,6 +7,125 @@ fn assert_span(source: &str, expr: &Expr, range: (usize, usize), text: &str) {
     assert_eq!(&source[expr.span.0..expr.span.1], text);
 }
 
+fn binary_operands<'a>(source: &str, expr: &'a Expr) -> (&'a Expr, &'a Expr, &'a Expr) {
+    let ExprBody::App(partial, right) = &expr.body else {
+        panic!("expected binary application in {source}");
+    };
+    let ExprBody::App(operator, left) = &partial.body else {
+        panic!("expected partial application in {source}");
+    };
+    assert_span(source, partial, (0, 0), "");
+    (operator, left, right)
+}
+
+#[test]
+fn unary_operator_spans_cover_the_token_and_operand_separately() {
+    for (source, token, operand) in [("-  x", "-", "x"), ("!  true", "!", "true")] {
+        let expr = parse_expr(source).unwrap();
+        let ExprBody::App(operator, argument) = &expr.body else {
+            panic!("expected unary application in {source}");
+        };
+        assert!(matches!(operator.body, ExprBody::Var(_)));
+        assert_span(source, &expr, (0, source.len()), source);
+        assert_span(source, operator, (0, 1), token);
+        assert_span(source, argument, (3, source.len()), operand);
+    }
+}
+
+#[test]
+fn binary_operator_spans_cover_each_written_operator_form() {
+    for (source, operator_text, range) in [
+        ("x && y", "&&", (2, 4)),
+        ("x <= y", "<=", (2, 4)),
+        ("x + y", "+", (2, 3)),
+        ("x - y", "-", (2, 3)),
+        ("x * y", "*", (2, 3)),
+        ("x / y", "/", (2, 3)),
+        ("x `f` y", "f", (3, 4)),
+        ("x %% y", "%%", (2, 4)),
+        ("x <| y", "<|", (2, 4)),
+        ("x |> y", "|>", (2, 4)),
+        ("x >> y", ">>", (2, 4)),
+        ("x << y", "<<", (2, 4)),
+    ] {
+        let expr = parse_expr(source).unwrap();
+        let (operator, left, right) = binary_operands(source, &expr);
+        assert_span(source, &expr, (0, source.len()), source);
+        assert_span(source, left, (0, 1), "x");
+        assert_span(source, operator, range, operator_text);
+        assert_span(source, right, (source.len() - 1, source.len()), "y");
+    }
+}
+
+#[test]
+fn nested_operator_spans_follow_associativity_and_precedence() {
+    let source = "x + y - z * w";
+    let expr = parse_expr(source).unwrap();
+    let (minus, sum, product) = binary_operands(source, &expr);
+    assert_span(source, &expr, (0, 13), source);
+    assert_span(source, sum, (0, 5), "x + y");
+    assert_span(source, minus, (6, 7), "-");
+    assert_span(source, product, (8, 13), "z * w");
+
+    let (plus, x, y) = binary_operands(source, sum);
+    assert_span(source, x, (0, 1), "x");
+    assert_span(source, plus, (2, 3), "+");
+    assert_span(source, y, (4, 5), "y");
+
+    let (times, z, w) = binary_operands(source, product);
+    assert_span(source, z, (8, 9), "z");
+    assert_span(source, times, (10, 11), "*");
+    assert_span(source, w, (12, 13), "w");
+}
+
+#[test]
+fn operator_spans_in_annotated_group_keep_application_and_utf8_offsets() {
+    let source = "λz. ((f /* c */ z + y) : Int)";
+    let lambda = parse_expr(source).unwrap();
+    let ExprBody::Abs(_, binary) = &lambda.body else {
+        panic!("expected lambda");
+    };
+    let (operator, left, right) = binary_operands(source, binary);
+    let ExprBody::App(function, argument) = &left.body else {
+        panic!("expected ordinary application");
+    };
+    assert!(binary.ty_annotated.is_some());
+    assert_span(source, &lambda, (0, 30), source);
+    assert_span(source, binary, (5, 30), "((f /* c */ z + y) : Int)");
+    assert_span(source, left, (7, 18), "f /* c */ z");
+    assert_span(source, function, (7, 8), "f");
+    assert_span(source, argument, (17, 18), "z");
+    assert_span(source, operator, (19, 20), "+");
+    assert_span(source, right, (21, 22), "y");
+}
+
+#[test]
+fn section_spans_cover_only_the_written_parts_and_the_whole_section() {
+    for (source, operator_text, operator_span, operand_span, operand_on_left) in [
+        ("|(x + _)", "+", (4, 5), (2, 3), true),
+        ("|(_ + x)", "+", (4, 5), (6, 7), false),
+        ("|(x `f`)", "f", (5, 6), (2, 3), true),
+        ("|(`f` x)", "f", (3, 4), (6, 7), false),
+        ("#(x +)", "+", (4, 5), (2, 3), true),
+        ("#(+ x)", "+", (2, 3), (4, 5), false),
+        ("#(x `f` _)", "f", (5, 6), (2, 3), true),
+        ("#(_ `f` x)", "f", (5, 6), (8, 9), false),
+    ] {
+        let section = parse_expr(source).unwrap();
+        let ExprBody::Abs(_, body) = &section.body else {
+            panic!("expected section abstraction in {source}");
+        };
+        let (operator, left, right) = binary_operands(source, body);
+        let (written, synthetic) = if operand_on_left { (left, right) } else { (right, left) };
+        assert!(matches!(synthetic.body, ExprBody::Var(_)));
+        assert_span(source, &section, (0, source.len()), source);
+        assert_span(source, body, (0, 0), "");
+        assert_span(source, operator, operator_span, operator_text);
+        assert_span(source, written, operand_span, "x");
+        assert_span(source, synthetic, (0, 0), "");
+    }
+}
+
 #[test]
 fn application_spans_cover_each_left_associative_step() {
     let source = "f x y";
