@@ -275,12 +275,13 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
 mod tests {
     use super::*;
     use crate::api::PhoxEngine;
+    use crate::syntax::ast::PatBody;
     #[test]
     fn procedure_cache_closure_checks_parameters_and_call_arguments() {
         let parameter = Symbol::local("parameter");
         let captured = Symbol::local("captured");
         let procedure = |symbol| Expr::proc(
-            vec![Pat::Var(parameter.clone())],
+            vec![Pat::pat(PatBody::Var(parameter.clone()))],
             Expr::expr(ExprBody::Var(symbol)),
         );
         let closed = procedure(parameter.clone());

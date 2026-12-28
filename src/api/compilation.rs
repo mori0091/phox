@@ -857,7 +857,7 @@ mod tests {
         let module = Path::absolute(vec!["collision"]);
         let mut items = parse_items("type Clash = Clash;").unwrap();
         items.push(Item::stmt(Stmt::Let(
-            Pat::Var(Symbol::unresolved("Clash")),
+            Pat::unresolved_var("Clash"),
             Box::new(Expr::lit(Lit::Int(1))),
         )));
         let mut declarations = DeclarationIndex::default();
@@ -873,7 +873,7 @@ mod tests {
         ));
 
         let pattern = Item::expr(Expr::expr(ExprBody::Abs(
-            Pat::Con(Symbol::unresolved("Clash"), vec![]),
+            Pat::unresolved_con("Clash", vec![]),
             Box::new(Expr::lit(Lit::Int(1))),
         )));
         let (_, providers) = resolver

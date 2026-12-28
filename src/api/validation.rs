@@ -307,28 +307,28 @@ fn raw_type(ty: &RawType) -> Result<(), Error> {
 }
 
 fn pattern(pat: &Pat) -> Result<(), Error> {
-    match pat {
-        Pat::Var(symbol) => binding(symbol),
-        Pat::Con(symbol, args) => {
+    match &pat.body {
+        PatBody::Var(symbol) => binding(symbol),
+        PatBody::Con(symbol, args) => {
             ordinary_symbol(symbol)?;
             args.iter().try_for_each(pattern)
         }
-        Pat::Tuple(args) => args.iter().try_for_each(pattern),
-        Pat::Array(args, rest) => {
+        PatBody::Tuple(args) => args.iter().try_for_each(pattern),
+        PatBody::Array(args, rest) => {
             args.iter().try_for_each(pattern)?;
-            if let Some(PatRest::Named(symbol)) = rest {
+            if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest {
                 binding(symbol)?;
             }
             Ok(())
         }
-        Pat::Record(fields) => {
+        PatBody::Record(fields) => {
             for (name, pat) in fields {
                 ordinary_name(name)?;
                 pattern(pat)?;
             }
             Ok(())
         }
-        Pat::Lit(_) | Pat::Wildcard => Ok(()),
+        PatBody::Lit(_) | PatBody::Wildcard => Ok(()),
     }
 }
 

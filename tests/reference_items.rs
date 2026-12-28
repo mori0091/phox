@@ -8,7 +8,7 @@ use phox::module::{Path, Symbol};
 use phox::reference_resolution::{
     lookup, ReferenceLookup, ResolutionError, ResolvedItemBody as Body, TypeResolver,
 };
-use phox::syntax::ast::{Decl, ExprBody, Item, ItemBody, Lit, Pat, Stmt};
+use phox::syntax::ast::{Decl, ExprBody, Item, ItemBody, Lit, Pat, PatBody, Stmt};
 use phox::typesys::TypeContext;
 
 fn assert_item_span(source: &str, item: &Item, span: (usize, usize), text: &str) {
@@ -148,13 +148,13 @@ fn resolves_module_items_with_forward_names_and_global_patterns() {
     assert!(
         matches!(&value.body, phox::syntax::ast::ExprBody::Var(Symbol::Unique(path)) if *path == root.concat_str(&["later"]))
     );
-    let Body::Stmt(Stmt::Let(Pat::Con(Symbol::Unique(con), args), _)) = &result[3].body else {
+    let Body::Stmt(Stmt::Let(Pat { body: PatBody::Con(Symbol::Unique(con), args), .. }, _)) = &result[3].body else {
         panic!("pattern")
     };
     assert_eq!(*con, root.concat_str(&["Boxed"]));
     assert_eq!(
         args,
-        &vec![Pat::Var(Symbol::Unique(root.concat_str(&["x"])))]
+        &vec![Pat::pat(PatBody::Var(Symbol::Unique(root.concat_str(&["x"]))))]
     );
     assert!(
         matches!(&result[4].body, Body::Expr(e) if matches!(&e.body, phox::syntax::ast::ExprBody::Var(Symbol::Unique(path)) if *path == root.concat_str(&["x"])))

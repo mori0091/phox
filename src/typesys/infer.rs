@@ -286,8 +286,8 @@ pub fn infer_stmt(
             Ok((Type::unit(), pending))
         }
         Stmt::LetRec(pat, expr) => {
-            match pat {
-                Pat::Var(x) => {
+            match &pat.body {
+                PatBody::Var(x) => {
                     let tv = Type::Var(phox.ctx.ty.fresh_var_id());
                     let mut icx2 = icx.duplicate();
                     icx2.put_type_scheme(x.clone(), TypeScheme::mono(tv.clone()));
@@ -557,7 +557,7 @@ pub fn infer_expr(
                 }
                 other => {
                     if let Some(con) = is_tycon(&other) {
-                        let pat = Pat::Con(con, vec![Pat::unresolved_var("r")]);
+                        let pat = Pat::con(con, vec![Pat::unresolved_var("r")]);
                         let p = base.clone();
                         let mut expr = Expr::block(vec![
                             Item::stmt(Stmt::Let(pat, p)),
@@ -591,7 +591,7 @@ pub fn infer_expr(
                 }
                 other => {
                     if let Some(con) = is_tycon(&other) {
-                        let pat = Pat::Con(con, vec![Pat::unresolved_var("t")]);
+                        let pat = Pat::con(con, vec![Pat::unresolved_var("t")]);
                         let p = base.clone();
                         let mut expr = Expr::block(vec![
                             Item::stmt(Stmt::Let(pat, p)),
@@ -626,7 +626,7 @@ pub fn infer_expr(
                 }
                 other => {
                     if let Some(con) = is_tycon(&other) {
-                        let pat = Pat::Con(con, vec![Pat::unresolved_var("t")]);
+                        let pat = Pat::con(con, vec![Pat::unresolved_var("t")]);
                         let p = base.clone();
                         let mut expr = Expr::block(vec![
                             Item::stmt(Stmt::Let(pat, p)),

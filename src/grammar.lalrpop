@@ -766,8 +766,8 @@ PatConArg: Pat = {
 };
 
 PatAtom: Pat = {
-    "_" => Pat::Wildcard,
-    Lit => Pat::Lit(<>),
+    "_" => Pat::pat(PatBody::Wildcard),
+    Lit => Pat::pat(PatBody::Lit(<>)),
     PatVar,
     PatParen,
     PatTuple,
@@ -786,12 +786,12 @@ PatParen: Pat = {
 };
 
 PatTuple: Pat = {
-    "(" <ps:SepByComma<Pat>> ")" => Pat::Tuple(ps),
+    "(" <ps:SepByComma<Pat>> ")" => Pat::pat(PatBody::Tuple(ps)),
 };
 
 PatRecord: Pat = {
     "@" "{" <fields:SepByComma0<PatRecordField>> "}"
-        => Pat::Record(fields)
+        => Pat::pat(PatBody::Record(fields))
 };
 
 PatRecordField: (String, Pat) = {
@@ -801,16 +801,16 @@ PatRecordField: (String, Pat) = {
 
 PatArray: Pat = {
     "@[]" => {
-        Pat::Array(vec![], None)
+        Pat::pat(PatBody::Array(vec![], None))
     },
     "@" "[" <mut ps:(<Pat> ",")*> <last:Pat> "]" => {
         ps.push(last);
-        Pat::Array(ps, None)
+        Pat::pat(PatBody::Array(ps, None))
     },
     "@" "[" <ps:(<Pat> ",")*> <rest:(<Ident?> "..")?> "]" => match rest {
-        None => Pat::Array(ps, None),
-        Some(None) => Pat::Array(ps, Some(PatRest::Any)),
-        Some(Some(name)) => Pat::Array(ps, Some(PatRest::Named(Symbol::unresolved(name)))),
+        None => Pat::pat(PatBody::Array(ps, None)),
+        Some(None) => Pat::pat(PatBody::Array(ps, Some(PatRest::rest(PatRestBody::Any)))),
+        Some(Some(name)) => Pat::pat(PatBody::Array(ps, Some(PatRest::rest(PatRestBody::Named(Symbol::unresolved(name)))))),
     }
 };
 

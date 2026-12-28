@@ -8,7 +8,7 @@ use phox::module::{Path, Symbol};
 use phox::reference_resolution::{
     lookup, ReferenceLookup, ResolutionError, ResolvedItem, ResolvedItemBody as Body, TypeResolver,
 };
-use phox::syntax::ast::{Expr, ExprBody, Pat, PatRest, Stmt, TypeAnnotation, Variant};
+use phox::syntax::ast::{Expr, ExprBody, Pat, PatBody, PatRest, PatRestBody, Stmt, TypeAnnotation, Variant};
 use phox::typesys::{TraitHead, Type, TypeContext, TypeExpr};
 
 #[derive(Default)]
@@ -84,28 +84,28 @@ fn head(h: &TraitHead, declarations: &DeclarationIndex, counts: &mut Counts) {
 }
 
 fn pattern(p: &Pat, declarations: &DeclarationIndex, counts: &mut Counts) {
-    match p {
-        Pat::Var(s) => symbol(s, declarations, counts),
-        Pat::Con(s, ps) => {
+    match &p.body {
+        PatBody::Var(s) => symbol(s, declarations, counts),
+        PatBody::Con(s, ps) => {
             symbol(s, declarations, counts);
             for p in ps {
                 pattern(p, declarations, counts);
             }
         }
-        Pat::Tuple(ps) | Pat::Array(ps, _) => {
+        PatBody::Tuple(ps) | PatBody::Array(ps, _) => {
             for p in ps {
                 pattern(p, declarations, counts);
             }
-            if let Pat::Array(_, Some(PatRest::Named(s))) = p {
+            if let PatBody::Array(_, Some(PatRest { body: PatRestBody::Named(s), .. })) = &p.body {
                 symbol(s, declarations, counts);
             }
         }
-        Pat::Record(fields) => {
+        PatBody::Record(fields) => {
             for (_, p) in fields {
                 pattern(p, declarations, counts);
             }
         }
-        Pat::Wildcard | Pat::Lit(_) => {}
+        PatBody::Wildcard | PatBody::Lit(_) => {}
     }
 }
 
@@ -357,7 +357,7 @@ fn resolves_complete_module_tree_without_raw_references() {
     let Body::Stmt(Stmt::Let(_, unpack)) = &resolved[4].body else {
         panic!("unpack")
     };
-    let ExprBody::Abs(Pat::Con(Symbol::Unique(path), _), _) = &unpack.body else {
+    let ExprBody::Abs(Pat { body: PatBody::Con(Symbol::Unique(path), _), .. }, _) = &unpack.body else {
         panic!("constructor pattern")
     };
     assert_eq!(*path, model.concat_str(&["Boxed"]));

@@ -7,7 +7,7 @@ use crate::api::{
     DeclarationId, DeclarationIndex, DeclarationNamespace as Ns, ImportConflict, ImportIndex,
 };
 use crate::module::{Path, PathComponent, Symbol};
-use crate::syntax::ast::{Expr, ExprBody, ImplValidationError, ItemBody, Pat, PatRest, Stmt};
+use crate::syntax::ast::{Expr, ExprBody, ImplValidationError, ItemBody, Pat, PatBody, PatRest, PatRestBody, Stmt};
 
 /// Structural lookup failures. No compiler diagnostics are emitted by this pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,33 +180,33 @@ impl Resolver<'_> {
     }
 
     fn pattern_parts(&mut self, pat: &mut Pat) -> Result<(), ResolutionError> {
-        match pat {
-            Pat::Wildcard | Pat::Lit(_) => Ok(()),
-            Pat::Var(symbol) => self.bind(symbol),
-            Pat::Con(symbol, args) => {
+        match &mut pat.body {
+            PatBody::Wildcard | PatBody::Lit(_) => Ok(()),
+            PatBody::Var(symbol) => self.bind(symbol),
+            PatBody::Con(symbol, args) => {
                 self.reference(symbol, &[Ns::ValueConstructor], false)?;
                 for arg in args {
                     self.pattern_parts(arg)?;
                 }
                 Ok(())
             }
-            Pat::Tuple(args) => {
+            PatBody::Tuple(args) => {
                 for arg in args {
                     self.pattern_parts(arg)?;
                 }
                 Ok(())
             }
-            Pat::Record(fields) => {
+            PatBody::Record(fields) => {
                 for (_, pat) in fields {
                     self.pattern_parts(pat)?;
                 }
                 Ok(())
             }
-            Pat::Array(args, rest) => {
+            PatBody::Array(args, rest) => {
                 for arg in args {
                     self.pattern_parts(arg)?;
                 }
-                if let Some(PatRest::Named(symbol)) = rest {
+                if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest {
                     self.bind(symbol)?;
                 }
                 Ok(())

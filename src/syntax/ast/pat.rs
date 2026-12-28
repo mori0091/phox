@@ -18,8 +18,14 @@ pub(crate) fn binding_name(symbol: &Symbol) -> Option<&str> {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Pat {
+    pub span: (usize, usize),
+    pub body: PatBody,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Pat {
+pub enum PatBody {
     Wildcard,                   // `_`
     Lit(Lit),                   // `()`, `true`, `1`, etc.
     Var(Symbol),                // `x`
@@ -29,28 +35,38 @@ pub enum Pat {
     Array(Vec<Pat>, Option<PatRest>), // `@[]`, `@[p, ps..]`
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PatRest {
+    pub span: (usize, usize),
+    pub body: PatRestBody,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PatRest {
+pub enum PatRestBody {
     Named(Symbol),              // `ps..`
     Any,                        // `..`
 }
 
 impl Pat {
+    pub fn pat(body: PatBody) -> Self {
+        Self { span: (0, 0), body }
+    }
+
     /// Visit variable bindings in source order, including named array rests.
     pub(crate) fn visit_bindings(&self, visit: &mut impl FnMut(&Symbol)) {
-        match self {
-            Pat::Var(symbol) => visit(symbol),
-            Pat::Con(_, parts) | Pat::Tuple(parts) => {
+        match &self.body {
+            PatBody::Var(symbol) => visit(symbol),
+            PatBody::Con(_, parts) | PatBody::Tuple(parts) => {
                 for part in parts { part.visit_bindings(visit); }
             }
-            Pat::Record(fields) => {
+            PatBody::Record(fields) => {
                 for (_, part) in fields { part.visit_bindings(visit); }
             }
-            Pat::Array(parts, rest) => {
+            PatBody::Array(parts, rest) => {
                 for part in parts { part.visit_bindings(visit); }
-                if let Some(PatRest::Named(symbol)) = rest { visit(symbol); }
+                if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest { visit(symbol); }
             }
-            Pat::Wildcard | Pat::Lit(_) => {}
+            PatBody::Wildcard | PatBody::Lit(_) => {}
         }
     }
 
@@ -69,22 +85,22 @@ impl Pat {
     }
 
     pub fn local_var<S: Into<String>>(s: S) -> Self {
-        Pat::Var(Symbol::local(s))
+        Self::pat(PatBody::Var(Symbol::local(s)))
     }
     pub fn unresolved_var<S: Into<String>>(s: S) -> Self {
-        Pat::Var(Symbol::unresolved(s))
+        Self::pat(PatBody::Var(Symbol::unresolved(s)))
     }
     pub fn unresolved_con<S: Into<String>>(s: S, args: Vec<Pat>) -> Self {
-        Pat::Con(Symbol::unresolved(s), args)
+        Self::pat(PatBody::Con(Symbol::unresolved(s), args))
     }
     pub fn unresolved_qcon(path: Path, args: Vec<Pat>) -> Self {
-        Pat::Con(Symbol::Unresolved(path), args)
+        Self::pat(PatBody::Con(Symbol::Unresolved(path), args))
     }
     pub fn con(name: Symbol, es: Vec<Pat>) -> Self {
-        Pat::Con(name, es)
+        Self::pat(PatBody::Con(name, es))
     }
     pub fn u32_(x: u32) -> Self {
-        Pat::Lit(Lit::U32(x))
+        Self::pat(PatBody::Lit(Lit::U32(x)))
     }
     pub fn unicode_scalar_value(cp: u32) -> Self {
         Pat::con(Symbol::unicode_mk_scalar_value(), vec![
@@ -93,13 +109,32 @@ impl Pat {
     }
 }
 
+impl PatRest {
+    pub fn rest(body: PatRestBody) -> Self {
+        Self { span: (0, 0), body }
+    }
+}
+
+// Declaration display can expose patterns through derived Debug on its bodies.
+impl fmt::Debug for Pat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.body, f)
+    }
+}
+
+impl fmt::Debug for PatRest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.body, f)
+    }
+}
+
 impl fmt::Display for Pat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Pat::Lit(a) => write!(f, "{}", a),
-            Pat::Var(x) => write!(f, "{}", x),
-            Pat::Wildcard => write!(f, "_"),
-            Pat::Con(name, args) => {
+        match &self.body {
+            PatBody::Lit(a) => write!(f, "{}", a),
+            PatBody::Var(x) => write!(f, "{}", x),
+            PatBody::Wildcard => write!(f, "_"),
+            PatBody::Con(name, args) => {
                 if args.is_empty() {
                     write!(f, "{}", name)
                 }
@@ -108,7 +143,7 @@ impl fmt::Display for Pat {
                     write!(f, "{} {}", name, s.join(" "))
                 }
             }
-            Pat::Tuple(es) => {
+            PatBody::Tuple(es) => {
                 assert!(!es.is_empty());
                 if es.len() == 1 {
                     write!(f, "({},)", es[0])
@@ -118,7 +153,7 @@ impl fmt::Display for Pat {
                     write!(f, "({})", s.join(", "))
                 }
             }
-            Pat::Record(fields) => {
+            PatBody::Record(fields) => {
                 if fields.is_empty() {
                     write!(f, "@{{}}")
                 }
@@ -130,15 +165,15 @@ impl fmt::Display for Pat {
                     write!(f, "@{{ {} }}", s.join(", "))
                 }
             }
-            Pat::Array(ps, rest) => {
+            PatBody::Array(ps, rest) => {
                 let mut xs: Vec<_>
                     = ps.iter()
                         .map(|p| format!("{}", p))
                         .collect();
                 if let Some(rest) = rest {
-                    match rest {
-                        PatRest::Named(s) => xs.push(format!("{}..", s)),
-                        PatRest::Any => xs.push("..".to_string()),
+                    match &rest.body {
+                        PatRestBody::Named(s) => xs.push(format!("{}..", s)),
+                        PatRestBody::Any => xs.push("..".to_string()),
                     }
                 }
                 write!(f, "@[{}]", xs.join(", "))

@@ -62,8 +62,8 @@ impl CoreExpr {
     }
     pub fn if_(c: CoreExpr, t: CoreExpr, f: CoreExpr) -> CoreExpr {
         CoreExpr::match_(c, vec![
-            (Pat::Lit(Lit::Bool(true)), t),
-            (Pat::Wildcard, f),
+            (Pat::pat(PatBody::Lit(Lit::Bool(true))), t),
+            (Pat::pat(PatBody::Wildcard), f),
         ])
     }
     pub fn match_(scrut: CoreExpr, arms: Vec<(Pat, CoreExpr)>) -> CoreExpr {
@@ -137,7 +137,7 @@ impl CoreIR {
                     // Register top-level functions or variables.
                     Stmt::Let(p, e) => {
                         let e = lower_expr(e)?;
-                        if let Pat::Var(sym @ Symbol::Unique(_)) = p {
+                        if let PatBody::Var(sym @ Symbol::Unique(_)) = &p.body {
                             self.globals.insert(sym.clone(), e);
                         } else {
                             // Match with local binders, then expose each binder as a
@@ -162,7 +162,7 @@ impl CoreIR {
                         }
                     }
                     Stmt::LetRec(p, e) => {
-                        let Pat::Var(sym @ Symbol::Unique(_)) = p else {
+                        let PatBody::Var(sym @ Symbol::Unique(_)) = &p.body else {
                             return Err(Error::Message("unsupported recursive global pattern".into()));
                         };
                         self.globals.insert(sym.clone(), lower_expr(e)?);
@@ -192,19 +192,19 @@ fn localize_global_pattern(
         *symbol = local;
         Ok(())
     }
-    match pat {
-        Pat::Var(symbol) => localize(symbol, bindings)?,
-        Pat::Con(_, parts) | Pat::Tuple(parts) => {
+    match &mut pat.body {
+        PatBody::Var(symbol) => localize(symbol, bindings)?,
+        PatBody::Con(_, parts) | PatBody::Tuple(parts) => {
             for part in parts { localize_global_pattern(part, bindings)?; }
         }
-        Pat::Record(fields) => {
+        PatBody::Record(fields) => {
             for (_, part) in fields { localize_global_pattern(part, bindings)?; }
         }
-        Pat::Array(parts, rest) => {
+        PatBody::Array(parts, rest) => {
             for part in parts { localize_global_pattern(part, bindings)?; }
-            if let Some(PatRest::Named(symbol)) = rest { localize(symbol, bindings)?; }
+            if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest { localize(symbol, bindings)?; }
         }
-        Pat::Wildcard | Pat::Lit(_) => {}
+        PatBody::Wildcard | PatBody::Lit(_) => {}
     }
     Ok(())
 }
@@ -263,7 +263,7 @@ fn lower_local_items(items: &[Item]) -> Result<CoreExpr, Error> {
                     Ok(CoreExpr::let_(p.clone(), x, e))
                 }
                 Stmt::LetRec(p, x) => {
-                    let Pat::Var(sym@Symbol::Local(_)) = p else { unreachable!("non-local var pattern: {:?}", p) };
+                    let PatBody::Var(sym@Symbol::Local(_)) = &p.body else { unreachable!("non-local var pattern: {:?}", p) };
                     let x = lower_expr(x)?;
                     let e = lower_local_items(tail)?;
                     Ok(CoreExpr::letrec(sym.clone(), x, e))
@@ -274,7 +274,7 @@ fn lower_local_items(items: &[Item]) -> Result<CoreExpr, Error> {
                 _ => {
                     let x = lower_expr(expr)?;
                     let e = lower_local_items(tail)?;
-                    Ok(CoreExpr::let_(Pat::Wildcard, x, e))
+                    Ok(CoreExpr::let_(Pat::pat(PatBody::Wildcard), x, e))
                 }
             },
         },
@@ -287,7 +287,7 @@ fn lower_procedure_call(callee: &Expr, args: &[Expr]) -> Result<CoreExpr, Error>
     };
     let mut call = lower_expr(body)?;
     if args.is_empty() {
-        return Ok(CoreExpr::app(CoreExpr::lam(Pat::Wildcard, call), CoreExpr::unit()));
+        return Ok(CoreExpr::app(CoreExpr::lam(Pat::pat(PatBody::Wildcard), call), CoreExpr::unit()));
     }
 
     for param in params.iter().rev() {
@@ -297,7 +297,7 @@ fn lower_procedure_call(callee: &Expr, args: &[Expr]) -> Result<CoreExpr, Error>
     let mut bindings = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
         let name = Symbol::local(format!("{PROCEDURE_ARG_PREFIX}{index}"));
-        bindings.push((Pat::Var(name.clone()), lower_expr(arg)?));
+        bindings.push((Pat::pat(PatBody::Var(name.clone())), lower_expr(arg)?));
         call = CoreExpr::app(call, CoreExpr::Var(name));
     }
     for (pat, arg) in bindings.into_iter().rev() {
@@ -305,7 +305,7 @@ fn lower_procedure_call(callee: &Expr, args: &[Expr]) -> Result<CoreExpr, Error>
     }
     // The application lowers its function in a separate lexical environment.
     // Keep the synthesized bindings inside that environment.
-    Ok(CoreExpr::app(CoreExpr::lam(Pat::Wildcard, call), CoreExpr::unit()))
+    Ok(CoreExpr::app(CoreExpr::lam(Pat::pat(PatBody::Wildcard), call), CoreExpr::unit()))
 }
 
 fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {

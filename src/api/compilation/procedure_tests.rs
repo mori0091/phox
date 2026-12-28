@@ -387,7 +387,7 @@ fn polymorphic_procedure_bodies_specialize_nested_calls() {
             let ExprBody::Proc(params, block) = &callee.body else {
                 panic!("expected a concrete procedure");
             };
-            assert_eq!(params, &[Pat::Var(Symbol::local(param))]);
+            assert_eq!(params, &[Pat::local_var(param)]);
             let ExprBody::Proc(_, original_block) = &template.target.expr.body else {
                 panic!("expected a procedure template");
             };

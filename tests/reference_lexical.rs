@@ -3,7 +3,7 @@ use phox::api::{
 };
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, resolve_expression, ReferenceLookup, ResolutionError};
-use phox::syntax::ast::{Expr, ExprBody, Item, ItemBody, Pat, PatRest, Stmt};
+use phox::syntax::ast::{Expr, ExprBody, Item, ItemBody, Pat, PatBody, PatRest, PatRestBody, Stmt};
 
 fn root() -> Path {
     Path::absolute(vec!["__main__"])
@@ -150,7 +150,7 @@ fn match_arms_and_nested_blocks_do_not_leak_bindings() {
         Expr::unit(),
         vec![
             (Pat::unresolved_var("a"), var("a")),
-            (Pat::Wildcard, var("a")),
+            (Pat::pat(PatBody::Wildcard), var("a")),
         ],
     );
     assert!(matches!(
@@ -165,28 +165,104 @@ fn match_arms_and_nested_blocks_do_not_leak_bindings() {
 }
 
 #[test]
+fn pattern_headers_start_unset_and_preserve_ranges_through_compilation() {
+    use phox::api::{parse_items, DEFAULT_USER_ROOT_MODULE_NAME};
+
+    let source = "(λ(a, @[b, tail..], @[..]). tail) (1, @[2, 3], @[4])";
+    let mut located = parse_items(source).unwrap();
+    let unlocated = located.clone();
+    let ItemBody::Expr(call) = &mut located[0].body else {
+        panic!("expected expression");
+    };
+    let ExprBody::App(function, _) = &mut call.body else {
+        panic!("expected application");
+    };
+    let ExprBody::Abs(pattern, _) = &mut function.body else {
+        panic!("expected lambda");
+    };
+    assert_eq!(pattern.span, (0, 0));
+    let PatBody::Tuple(parts) = &mut pattern.body else {
+        panic!("expected tuple pattern");
+    };
+    assert_eq!(parts.len(), 3);
+    assert!(parts.iter().all(|part| part.span == (0, 0)));
+    let PatBody::Array(children, Some(rest)) = &mut parts[1].body else {
+        panic!("expected an array pattern with a named rest");
+    };
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].span, (0, 0));
+    assert_eq!(rest.span, (0, 0));
+    assert_eq!(rest.body, PatRestBody::Named(Symbol::unresolved("tail")));
+    rest.span = (12, 18);
+    children[0].span = (9, 10);
+    parts[1].span = (7, 19);
+    let PatBody::Array(_, Some(any)) = &parts[2].body else {
+        panic!("expected an array pattern with an anonymous rest");
+    };
+    assert_eq!(any.body, PatRestBody::Any);
+    assert_eq!(any.span, (0, 0));
+    pattern.span = (3, 27);
+
+    assert_eq!(Pat::local_var("generated").span, (0, 0));
+    assert_eq!(Pat::pat(PatBody::Wildcard).span, (0, 0));
+    assert_eq!(PatRest::rest(PatRestBody::Any).span, (0, 0));
+    assert_ne!(located, unlocated);
+    assert_eq!(format!("{located:?}"), format!("{unlocated:?}"));
+    assert_eq!(located[0].to_string(), unlocated[0].to_string());
+
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let (plain_value, plain_type) = engine.run_items(&root, &mut unlocated.clone()).unwrap();
+    let (value, ty) = engine.run_items(&root, &mut located).unwrap();
+    assert_eq!(value.to_string(), "@[3]");
+    assert_eq!(value.to_string(), plain_value.to_string());
+    assert_eq!(ty, plain_type);
+    let ItemBody::Expr(call) = &located[0].body else {
+        panic!("expected compiled expression");
+    };
+    let ExprBody::App(function, _) = &call.body else {
+        panic!("expected compiled application");
+    };
+    let ExprBody::Abs(pattern, _) = &function.body else {
+        panic!("expected compiled lambda");
+    };
+    assert_eq!(pattern.span, (3, 27));
+    let PatBody::Tuple(parts) = &pattern.body else {
+        panic!("expected compiled tuple pattern");
+    };
+    assert_eq!(parts[1].span, (7, 19));
+    let PatBody::Array(children, Some(rest)) = &parts[1].body else {
+        panic!("expected compiled array pattern with a named rest");
+    };
+    assert_eq!(children[0].span, (9, 10));
+    assert_eq!(children[0].body, PatBody::Var(Symbol::local("b")));
+    assert_eq!(rest.span, (12, 18));
+    assert_eq!(rest.body, PatRestBody::Named(Symbol::local("tail")));
+}
+
+#[test]
 fn destructuring_and_repeated_pattern_names() {
-    let pat = Pat::Tuple(vec![
-        Pat::Record(vec![("field".into(), Pat::unresolved_var("a"))]),
-        Pat::Array(
+    let pat = Pat::pat(PatBody::Tuple(vec![
+        Pat::pat(PatBody::Record(vec![("field".into(), Pat::unresolved_var("a"))])),
+        Pat::pat(PatBody::Array(
             vec![Pat::unresolved_var("b")],
-            Some(PatRest::Named(Symbol::unresolved("tail"))),
-        ),
-    ]);
+            Some(PatRest::rest(PatRestBody::Named(Symbol::unresolved("tail")))),
+        )),
+    ]));
     let result = resolve_local(&Expr::abs(pat, Expr::tuple(vec![var("a"), var("tail")])));
-    let ExprBody::Abs(Pat::Tuple(parts), _) = &result.body else {
+    let ExprBody::Abs(Pat { body: PatBody::Tuple(parts), .. }, _) = &result.body else {
         panic!("expected tuple pattern")
     };
     assert_eq!(
         parts[0],
-        Pat::Record(vec![("field".into(), Pat::local_var("a"))])
+        Pat::pat(PatBody::Record(vec![("field".into(), Pat::local_var("a"))]))
     );
     assert_eq!(
         parts[1],
-        Pat::Array(
+        Pat::pat(PatBody::Array(
             vec![Pat::local_var("b")],
-            Some(PatRest::Named(Symbol::local("tail")))
-        )
+            Some(PatRest::rest(PatRestBody::Named(Symbol::local("tail"))))
+        ))
     );
     assert_eq!(symbols(&result), ["a", "tail"].map(Symbol::local));
 }
@@ -286,7 +362,7 @@ fn globals_constructors_methods_and_shadowing() {
         Expr::unresolved_qvar(Path::relative(vec!["p", "exported"])),
     );
     let result = resolve(&qualified).unwrap();
-    let ExprBody::Abs(Pat::Con(Symbol::Unique(_), _), _) = result.body else {
+    let ExprBody::Abs(Pat { body: PatBody::Con(Symbol::Unique(_), _), .. }, _) = result.body else {
         panic!("expected resolved constructor")
     };
     assert!(matches!(symbols(&result)[0], Symbol::Unique(_)));
