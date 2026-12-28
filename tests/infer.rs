@@ -1,5 +1,86 @@
 use phox::api::*;
+use phox::syntax::ast::{Expr, ExprBody, ItemBody, Lit};
 use phox::typesys::Type;
+
+fn assert_span(source: &str, expr: &Expr, range: (usize, usize), text: &str) {
+    assert_eq!(expr.span, range);
+    assert_eq!(&source[expr.span.0..expr.span.1], text);
+}
+
+#[test]
+fn application_spans_cover_each_left_associative_step() {
+    let source = "f x y";
+    let outer = parse_expr(source).unwrap();
+    let ExprBody::App(inner, y) = &outer.body else {
+        panic!("expected outer application");
+    };
+    let ExprBody::App(f, x) = &inner.body else {
+        panic!("expected inner application");
+    };
+    for (expr, range, text) in [
+        (f.as_ref(), (0, 1), "f"),
+        (x.as_ref(), (2, 3), "x"),
+        (y.as_ref(), (4, 5), "y"),
+        (inner.as_ref(), (0, 3), "f x"),
+        (&outer, (0, 5), "f x y"),
+    ] {
+        assert_span(source, expr, range, text);
+    }
+}
+
+#[test]
+fn nested_direct_expression_spans_use_utf8_byte_offsets() {
+    let source = " /* lead */ λx. if (x) { f x y } else match (x) { _ => (x : Int) } // tail";
+    let lambda = parse_expr(source).unwrap();
+    let ExprBody::Abs(_, branch) = &lambda.body else {
+        panic!("expected lambda");
+    };
+    let ExprBody::If(cond, block, matching) = &branch.body else {
+        panic!("expected conditional");
+    };
+    let ExprBody::Block(items) = &block.body else {
+        panic!("expected block");
+    };
+    let ItemBody::Expr(call) = &items[0].body else {
+        panic!("expected block tail expression");
+    };
+    let ExprBody::App(inner, _) = &call.body else {
+        panic!("expected application");
+    };
+    let ExprBody::Match(scrutinee, arms) = &matching.body else {
+        panic!("expected match");
+    };
+    let annotated = &arms[0].1;
+    assert!(annotated.ty_annotated.is_some());
+    assert_span(source, &lambda, (12, 67), "λx. if (x) { f x y } else match (x) { _ => (x : Int) }");
+    assert_span(source, branch, (17, 67), "if (x) { f x y } else match (x) { _ => (x : Int) }");
+    assert_span(source, cond, (21, 22), "x");
+    assert_span(source, block, (24, 33), "{ f x y }");
+    assert_span(source, call, (26, 31), "f x y");
+    assert_span(source, inner, (26, 29), "f x");
+    assert_span(source, matching, (39, 67), "match (x) { _ => (x : Int) }");
+    assert_span(source, scrutinee, (46, 47), "x");
+    assert_span(source, annotated, (56, 65), "(x : Int)");
+}
+
+#[test]
+fn block_spans_exclude_trivia_and_implicit_units_have_no_span() {
+    for (source, end, text) in [
+        (" {} ", 3, "{}"),
+        (" { f x; } ", 9, "{ f x; }"),
+    ] {
+        let block = parse_expr(source).unwrap();
+        assert_span(source, &block, (1, end), text);
+        let ExprBody::Block(items) = &block.body else {
+            panic!("expected block");
+        };
+        let ItemBody::Expr(unit) = &items.last().unwrap().body else {
+            panic!("expected implicit unit expression");
+        };
+        assert!(matches!(unit.body, ExprBody::Lit(Lit::Unit)));
+        assert_span(source, unit, (0, 0), "");
+    }
+}
 
 #[test]
 fn test_lit_unit() {

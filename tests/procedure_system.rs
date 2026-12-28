@@ -92,7 +92,10 @@ fn operators_ending_in_bang_can_be_defined_and_imported() {
 fn parses_procedure_definitions_with_existing_patterns_and_blocks() {
     let source = "*let pack! = proc((x, y), _) { (x, y) }; *let zero! = proc() {};";
     let items = parse(source).unwrap();
-    for (item, name, arity) in [(&items[0], "pack!", 2), (&items[1], "zero!", 0)] {
+    for (item, name, arity, proc_span, body_span, proc_text, body_text) in [
+        (&items[0], "pack!", 2, (13, 39), (29, 39), "proc((x, y), _) { (x, y) }", "{ (x, y) }"),
+        (&items[1], "zero!", 0, (54, 63), (61, 63), "proc() {}", "{}"),
+    ] {
         let ItemBody::Decl(Decl::RawStarlet(def)) = &item.body else {
             panic!("expected Starlet definition");
         };
@@ -102,8 +105,10 @@ fn parses_procedure_definitions_with_existing_patterns_and_blocks() {
         assert_eq!(def.name, name);
         assert_eq!(params.len(), arity);
         assert!(matches!(body.body, ExprBody::Block(_)));
-        assert!(source[def.expr.span.0..def.expr.span.1].starts_with("proc("));
-        assert!(source[body.span.0..body.span.1].starts_with('{'));
+        assert_eq!(def.expr.span, proc_span);
+        assert_eq!(body.span, body_span);
+        assert_eq!(&source[def.expr.span.0..def.expr.span.1], proc_text);
+        assert_eq!(&source[body.span.0..body.span.1], body_text);
         assert!(!def.expr.is_value());
         if arity > 0 {
             assert!(

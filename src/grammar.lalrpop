@@ -313,8 +313,8 @@ DeclImplMember: RawImplMember = {
 DeclStarlet: RawStarlet = {
     "*let" <name:Ident> "=" <expr:Expr>
         => RawStarlet { name: name, expr: Box::new(expr) },
-    "*let" <name:"proc_ident"> "=" <l:@L> "proc" <params:ProcParams> <b:@L> <body:ExprBlock> <r:@R>
-        => RawStarlet { name, expr: Box::new(Expr::proc(params, body.with_span(b, r)).with_span(l, r)) },
+    "*let" <name:"proc_ident"> "=" <l:@L> "proc" <params:ProcParams> <body:ExprBlock> <r:@R>
+        => RawStarlet { name, expr: Box::new(Expr::proc(params, body).with_span(l, r)) },
 };
 
 ProcParams: Vec<Pat> = {
@@ -418,16 +418,18 @@ Expr0: Expr = {
 };
 
 ExprAbs: Expr = {
-    lambda <p:Pat> "." <body:Expr0> => Expr::abs(p, body),
+    <l:@L> lambda <p:Pat> "." <body:Expr0> <r:@R>
+        => Expr::abs(p, body).with_span(l, r),
 };
 
 ExprIf: Expr = {
-    "if" "(" <cond:Expr0> ")" <e1:Expr0> "else" <e2:Expr0> => Expr::if_(cond, e1, e2),
+    <l:@L> "if" "(" <cond:Expr0> ")" <e1:Expr0> "else" <e2:Expr0> <r:@R>
+        => Expr::if_(cond, e1, e2).with_span(l, r),
 };
 
 ExprMatch: Expr = {
-    "match" "(" <scrut:Expr0> ")" "{" <arms:SepByComma0<MatchArm>> "}"
-        => Expr::match_(scrut, arms)
+    <l:@L> "match" "(" <scrut:Expr0> ")" "{" <arms:SepByComma0<MatchArm>> "}" <r:@R>
+        => Expr::match_(scrut, arms).with_span(l, r)
 };
 
 MatchArm: (Pat, Expr) = {
@@ -543,7 +545,7 @@ Expr11: Expr = {
 
 // 関数適用（左結合）
 ExprApp: Expr = {
-    <f:Expr11> <x:Atom> => Expr::app(f, x),
+    <l:@L> <f:Expr11> <x:Atom> <r:@R> => Expr::app(f, x).with_span(l, r),
 };
 
 // 原子的な式
@@ -719,11 +721,11 @@ ExprIndexAccess: Expr = {
 };
 
 ExprBlock: Expr = {
-    "{" "}" => {
-        Expr::block(vec![Item::expr(Expr::unit())])
+    <l:@L> "{" "}" <r:@R> => {
+        Expr::block(vec![Item::expr(Expr::unit())]).with_span(l, r)
     },
-    "{" <items:LocalItemList> "}" => {
-        Expr::block(items)
+    <l:@L> "{" <items:LocalItemList> "}" <r:@R> => {
+        Expr::block(items).with_span(l, r)
     },
 };
 
