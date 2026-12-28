@@ -400,6 +400,64 @@ mod tests {
     }
 
     #[test]
+    fn specialization_cache_preserves_spans_at_distinct_use_sites() {
+        use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
+
+        let mut engine = PhoxEngine::with_boot_fixture();
+        engine.run(r"
+            trait SpanTrait a { span_member : a -> Int; };
+            impl SpanTrait Int { span_member = \x. 42; };
+            *let span_star = \x. x;
+        ").unwrap();
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let (_, stats) = measure_specializations(true, true, || {
+            for prefix in ["", " /* second use */ "] {
+                let source = format!("{prefix}(span_star 1, span_member 2, @{{SpanTrait Int}})");
+                let mut items = parse(&source).unwrap();
+                for specialized in [false, true] {
+                    if specialized {
+                        engine.run_items(&root, &mut items).unwrap();
+                    }
+                    let ItemBody::Expr(expr) = &items[0].body else {
+                        panic!("expected expression item");
+                    };
+                    let ExprBody::Tuple(parts) = &expr.body else {
+                        panic!("expected tuple");
+                    };
+                    let ExprBody::App(starlet, _) = &parts[0].body else {
+                        panic!("expected starlet application");
+                    };
+                    let ExprBody::App(method, _) = &parts[1].body else {
+                        panic!("expected method application");
+                    };
+                    let record = &parts[2];
+                    for (expr, start, end, text) in [
+                        (starlet.as_ref(), 1, 10, "span_star"),
+                        (method.as_ref(), 14, 25, "span_member"),
+                        (record, 29, 45, "@{SpanTrait Int}"),
+                    ] {
+                        assert_eq!(expr.span, (prefix.len() + start, prefix.len() + end));
+                        assert_eq!(&source[expr.span.0..expr.span.1], text);
+                    }
+                    if specialized {
+                        assert!(matches!(starlet.body, ExprBody::Abs(..)));
+                        assert!(matches!(method.body, ExprBody::Abs(..)));
+                        assert!(matches!(record.body, ExprBody::Record(_)));
+                    } else {
+                        assert!(matches!(starlet.body, ExprBody::Var(_)));
+                        assert!(matches!(method.body, ExprBody::Var(_)));
+                        assert!(matches!(record.body, ExprBody::RawTraitRecord(_)));
+                    }
+                }
+            }
+        });
+        for counters in [stats.starlet, stats.method, stats.record] {
+            assert_eq!(counters.misses, 1, "{counters:?}");
+            assert_eq!(counters.hits, 1, "{counters:?}");
+        }
+    }
+
+    #[test]
     fn cache_preserves_candidate_restrictions_and_errors() {
         let mut engine = PhoxEngine::with_boot_fixture();
         engine.run(r#"

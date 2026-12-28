@@ -7,6 +7,91 @@ fn assert_span(source: &str, expr: &Expr, range: (usize, usize), text: &str) {
     assert_eq!(&source[expr.span.0..expr.span.1], text);
 }
 
+#[test]
+fn atom_spans_cover_literals_collections_calls_and_accesses() {
+    for (form, end) in [
+        ("42", 3),
+        ("@[]", 4),
+        ("@[x, y]", 8),
+        ("(x, y)", 7),
+        ("@{ field = x }", 15),
+        ("@{ Eq Int }", 12),
+        ("work!(x)", 9),
+        ("xs[0]", 6),
+        ("pair.0", 7),
+        ("obj.field", 10),
+    ] {
+        let source = format!(" {form} /* tail */");
+        let expr = parse_expr(&source).unwrap();
+        assert_span(&source, &expr, (1, end), form);
+    }
+}
+
+#[test]
+fn unicode_literals_have_spans_but_their_internal_nodes_do_not() {
+    let source = " ('é', \"é\") ";
+    let expr = parse_expr(source).unwrap();
+    let ExprBody::Tuple(parts) = &expr.body else {
+        panic!("expected tuple");
+    };
+    assert_span(source, &expr, (1, 13), "('é', \"é\")");
+    assert_span(source, &parts[0], (2, 6), "'é'");
+    assert_span(source, &parts[1], (8, 12), "\"é\"");
+    let ExprBody::Con(_, scalar) = &parts[0].body else {
+        panic!("expected scalar constructor");
+    };
+    let ExprBody::Con(_, string) = &parts[1].body else {
+        panic!("expected string constructor");
+    };
+    let ExprBody::Array(bytes) = &string[0].body else {
+        panic!("expected UTF-8 byte array");
+    };
+    assert_span(source, &scalar[0], (0, 0), "");
+    assert_span(source, &string[0], (0, 0), "");
+    assert_eq!(bytes.len(), 2);
+    for byte in bytes {
+        assert_span(source, byte, (0, 0), "");
+    }
+}
+
+#[test]
+fn spans_survive_resolution_inference_and_type_reconstruction() {
+    use phox::module::Path;
+    use phox::reference_resolution::resolve_expression;
+    use phox::typesys::{infer_expr, ApplySubst, InferCtx, Repr, Subst, Var};
+
+    let source = " λx. x ";
+    let parsed = parse_expr(source).unwrap();
+    let mut resolved = resolve_expression(
+        &DeclarationIndex::default(),
+        &ImportIndex::default(),
+        &Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]),
+        &parsed,
+    ).unwrap();
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let mut context = InferCtx::new();
+    let check_spans = |expr: &Expr| {
+        assert_span(source, expr, (1, 7), "λx. x");
+        let ExprBody::Abs(_, body) = &expr.body else {
+            panic!("expected abstraction");
+        };
+        assert_span(source, body, (6, 7), "x");
+        body.ty.clone()
+    };
+
+    assert_eq!(check_spans(&parsed), None);
+    assert_eq!(check_spans(&resolved), None);
+    infer_expr(&mut engine, &root, &mut context, &mut resolved).unwrap();
+    let Some(Type::Var(var)) = check_spans(&resolved) else {
+        panic!("expected inferred body type variable");
+    };
+    let substituted = resolved.apply_subst(&Subst::from([(Var::Ty(var), Type::int())]));
+    assert_eq!(check_spans(&substituted), Some(Type::int()));
+    engine.ctx.ty.unify(&Type::Var(var), &Type::int()).unwrap();
+    assert_eq!(check_spans(&resolved.repr(&mut engine.ctx)), Some(Type::int()));
+}
+
 fn binary_operands<'a>(source: &str, expr: &'a Expr) -> (&'a Expr, &'a Expr, &'a Expr) {
     let ExprBody::App(partial, right) = &expr.body else {
         panic!("expected binary application in {source}");
