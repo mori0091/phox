@@ -83,16 +83,24 @@ fn lower_pat(env: &mut Vec<Symbol>, p: &ast::Pat) -> vm::Pat {
 }
 
 fn lower_expr(env: &mut Vec<Symbol>, expr: &CoreExpr) -> Result<vm::Code, Error> {
+    // Only the current expression can see the bindings it adds.
+    let scope_start = env.len();
+    let result = lower_expr_inner(env, expr);
+    env.truncate(scope_start);
+    result
+}
+
+fn lower_expr_inner(env: &mut Vec<Symbol>, expr: &CoreExpr) -> Result<vm::Code, Error> {
     match expr {
         CoreExpr::Let(p, x, e) => {
-            let x = lower_expr(&mut env.clone(), x)?;
+            let x = lower_expr(env, x)?;
             let p = lower_pat(env, p);
             let e = lower_expr(env, e)?;
             Ok(vm::Code::let_p0(p, x, e))
         }
         CoreExpr::LetRec(s, x, e) => {
             de_bruijn_index_push(env, s);
-            let x = lower_expr(&mut env.clone(), x)?;
+            let x = lower_expr(env, x)?;
             let e = lower_expr(env, e)?;
             Ok(vm::Code::letrec(x, e))
         }
@@ -121,7 +129,7 @@ fn lower_expr(env: &mut Vec<Symbol>, expr: &CoreExpr) -> Result<vm::Code, Error>
             }
         }
         CoreExpr::App(f, x) => {
-            let f = lower_expr(&mut env.clone(), f)?;
+            let f = lower_expr(env, f)?;
             let x = lower_expr(env, x)?;
             Ok(vm::Code::app(f, x))
         }
@@ -134,18 +142,19 @@ fn lower_expr(env: &mut Vec<Symbol>, expr: &CoreExpr) -> Result<vm::Code, Error>
         }
         CoreExpr::Match(scrut, arms) => {
             let scrut = lower_expr(env, scrut)?;
+            let scope_start = env.len();
             let mut xs = Vec::with_capacity(arms.len());
             for (p, e) in arms {
-                let env = &mut env.clone();
                 let p = lower_pat(env, p);
-                let e = lower_expr(env, e)?;
-                xs.push((p, e));
+                let body = lower_expr(env, e);
+                env.truncate(scope_start);
+                xs.push((p, body?));
             }
             Ok(vm::Code::match_(scrut, xs))
         }
 
         CoreExpr::IndexAccess(a, i) => {
-            let a = lower_expr(&mut env.clone(), a)?;
+            let a = lower_expr(env, a)?;
             let i = lower_expr(env, i)?;
             Ok(vm::Code::index_access(a, i))
         }
@@ -205,7 +214,7 @@ fn lower_expr(env: &mut Vec<Symbol>, expr: &CoreExpr) -> Result<vm::Code, Error>
             let mut ix = Vec::with_capacity(fs.len());
             let mut args = Vec::with_capacity(fs.len());
             for (f, x) in fs {
-                let e = lower_expr(&mut env.clone(), x)?;
+                let e = lower_expr(env, x)?;
                 args.push(e);
                 ix.push(f.clone())
             }
@@ -218,8 +227,39 @@ fn lower_expr(env: &mut Vec<Symbol>, expr: &CoreExpr) -> Result<vm::Code, Error>
 fn lower_expr_vec(env: &mut Vec<Symbol>, xs: &Vec<CoreExpr>) -> Result<Vec<vm::Code>, Error> {
     let mut args = Vec::with_capacity(xs.len());
     for x in xs {
-        let e = lower_expr(&mut env.clone(), x)?;
+        let e = lower_expr(env, x)?;
         args.push(e);
     }
     Ok(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lower_expr_restores_environment_on_success_and_error() {
+        let incoming = vec![Symbol::local("outer"), Symbol::local("nearest")];
+        let mut env = incoming.clone();
+        let expr = CoreExpr::let_(
+            ast::Pat::local_var("inner"),
+            CoreExpr::int(1),
+            CoreExpr::local_var("outer"),
+        );
+        let code = lower_expr(&mut env, &expr).unwrap();
+        assert_eq!(code, vm::Code::let_p0(vm::Pat::Var, vm::Code::int(1), vm::Code::Var(2)));
+        assert_eq!(env, incoming);
+
+        let missing = Symbol::local("missing");
+        let expr = CoreExpr::let_(
+            ast::Pat::local_var("inner"),
+            CoreExpr::int(1),
+            CoreExpr::Var(missing.clone()),
+        );
+        assert!(matches!(
+            lower_expr(&mut env, &expr),
+            Err(Error::UnboundVariable(symbol)) if symbol == missing
+        ));
+        assert_eq!(env, incoming);
+    }
 }
