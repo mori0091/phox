@@ -30,7 +30,7 @@ pub(super) enum CompilationStop {
 }
 
 /// Selections belong to one compilation, including its child modules.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct InferenceOverloads {
     next_site: u64,
     selections: HashMap<OverloadSiteId, OverloadSelection>,
@@ -754,6 +754,36 @@ mod tests {
         engine.inference_overloads = None;
     }
 
+    #[test]
+    fn specialization_failure_rolls_back_module_submission() {
+        let mut engine = crate::api::test_engine();
+        engine.run(r"
+            *let rollback_leaf = \x. x;
+            *let rollback_caller = \x. rollback_leaf x;
+            *let rollback_cached = \x. x;
+        ").unwrap();
+        engine.run("rollback_cached 7").unwrap();
+        let cached = engine.specialization_cache_entries();
+        assert!(cached > 0);
+
+        // Keep the caller selectable while forcing its nested application to fail.
+        let root = Path::absolute(vec!["__main__"]);
+        let caller = engine.declaration_index.ids_named(&root, "rollback_caller").remove(0);
+        let original = std::mem::take(&mut engine.starlet_candidates);
+        let mut partial = StarletCandidates::default();
+        partial.register(&engine, &caller, original.template(&caller).unwrap().clone()).unwrap();
+        engine.starlet_candidates = partial;
+        let globals = engine.globals.clone();
+        let result = engine.run("type RollbackSpecialization = RollbackSpecialization; let rollback_prefix = 10; rollback_caller 7");
+        let error = result.unwrap_err();
+        assert!(error.contains("resolved application"), "{error}");
+        assert_eq!(engine.specialization_cache_entries(), cached);
+        assert_eq!(engine.globals, globals);
+        assert!(engine.declaration_index.ids_named(&root, "rollback_prefix").is_empty());
+        engine.starlet_candidates = original;
+        assert_eq!(engine.run("type RollbackSpecialization = RollbackSpecialization; let rollback_prefix = 10; rollback_caller rollback_prefix").unwrap().0.to_string(), "10");
+    }
+
     fn assert_starlet_registry(engine: &PhoxEngine) {
         let mut registered = Vec::new();
         for path in engine.roots.module_paths() {
@@ -761,7 +791,7 @@ mod tests {
                 if declaration.namespace != DeclarationNamespace::Starlet {
                     continue;
                 }
-                let id = DeclarationId { module: path.clone(), occurrence };
+                let id = engine.declaration_index.id_at(&path, occurrence).unwrap();
                 if !engine.declaration_index.ids_in_namespace(&path, declaration.namespace, &declaration.name).contains(&id) {
                     continue;
                 }

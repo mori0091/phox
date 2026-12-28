@@ -8,6 +8,8 @@ use crate::syntax::ast::{Decl, Item, ItemBody, Pat, RawVariant, Stmt};
 
 mod import_resolution;
 mod declaration_validation;
+#[cfg(test)]
+mod index_tests;
 
 pub use declaration_validation::{
     validate_module_declarations, DeclarationConflict, DeclarationConflictKind, DeclarationSite,
@@ -39,6 +41,7 @@ pub struct Declaration {
     /// existing name-based `Symbol` representation, so the owner is separate.
     pub owner: Option<Symbol>,
     pub origin: DeclarationOrigin,
+    occurrence: usize,
     pub(crate) trait_signature: Option<(usize, Vec<String>)>,
 }
 
@@ -55,7 +58,7 @@ impl Declaration {
         } else {
             Symbol::Unique(module.concat(&[PathComponent::Name(name.clone())]))
         };
-        Self { module: module.clone(), name, symbol, namespace, owner, origin, trait_signature: None }
+        Self { module: module.clone(), name, symbol, namespace, owner, origin, occurrence: 0, trait_signature: None }
     }
 }
 
@@ -115,6 +118,7 @@ fn visit_source_declarations(
 pub struct DeclarationIndex {
     by_module: HashMap<Path, Vec<Declaration>>,
     active: HashMap<(Path, DeclarationNamespace, String), Vec<usize>>,
+    next_occurrence: HashMap<Path, usize>,
 }
 
 impl DeclarationIndex {
@@ -149,15 +153,32 @@ impl DeclarationIndex {
         });
     }
 
-    pub fn id_at(&self, module: &Path, occurrence: usize) -> Option<DeclarationId> {
-        (occurrence < self.declarations_in(module).len()).then(|| DeclarationId {
-            module: module.clone(),
-            occurrence,
-        })
+    /// Return the ID of the declaration at this position in `declarations_in`.
+    pub fn id_at(&self, module: &Path, position: usize) -> Option<DeclarationId> {
+        let declaration = self.declarations_in(module).get(position)?;
+        Some(DeclarationId { module: module.clone(), occurrence: declaration.occurrence })
     }
 
     pub fn get(&self, id: &DeclarationId) -> Option<&Declaration> {
-        self.declarations_in(&id.module).get(id.occurrence)
+        let declarations = self.declarations_in(&id.module);
+        let position = declarations.binary_search_by_key(&id.occurrence, |decl| decl.occurrence).ok()?;
+        Some(&declarations[position])
+    }
+
+    pub(super) fn rollback(&mut self, mut saved: Self) {
+        // Failed IDs may have appeared in a diagnostic. Keep the allocation
+        // cursor even though their declarations and active entries are removed.
+        saved.next_occurrence = std::mem::take(&mut self.next_occurrence);
+        *self = saved;
+    }
+
+    fn append(&mut self, module: &Path, mut declaration: Declaration) -> usize {
+        let next = self.next_occurrence.entry(module.clone()).or_default();
+        let occurrence = *next;
+        *next += 1;
+        declaration.occurrence = occurrence;
+        self.by_module.entry(module.clone()).or_default().push(declaration);
+        occurrence
     }
 
     pub fn ids_at_path(&self, path: &Path) -> Vec<DeclarationId> {
@@ -565,13 +586,9 @@ impl DeclarationIndex {
         namespace: DeclarationNamespace,
     ) {
         let name = name.into();
-        let occurrence = self.declarations_in(module).len();
-        self.insert(
-            module,
-            name.clone(),
-            namespace,
-            DeclarationOrigin::Bootstrap,
-        );
+        let occurrence = self.append(module, Declaration::new(
+            module, name.clone(), namespace, None, DeclarationOrigin::Bootstrap,
+        ));
         self.active
             .entry((module.clone(), namespace, name))
             .or_default()
@@ -579,19 +596,13 @@ impl DeclarationIndex {
     }
 
     pub fn index_source_items(&mut self, module: &Path, items: &[Item]) {
-        let start = self.declarations_in(module).len();
+        let mut added: HashMap<(DeclarationNamespace, String), Vec<usize>> = HashMap::new();
         for item in items {
             visit_source_declarations(module, item, |declaration, _| {
-                self.by_module.entry(module.clone()).or_default().push(declaration);
+                let key = (declaration.namespace, declaration.name.clone());
+                let occurrence = self.append(module, declaration);
+                added.entry(key).or_default().push(occurrence);
             });
-        }
-        let mut added: HashMap<(DeclarationNamespace, String), Vec<usize>> = HashMap::new();
-        for (occurrence, declaration) in self.declarations_in(module).iter().enumerate().skip(start)
-        {
-            added
-                .entry((declaration.namespace, declaration.name.clone()))
-                .or_default()
-                .push(occurrence);
         }
         for ((namespace, name), occurrences) in added {
             let entry = self
@@ -607,30 +618,6 @@ impl DeclarationIndex {
                 *entry = occurrences;
             }
         }
-    }
-
-    fn insert(
-        &mut self,
-        module: &Path,
-        name: String,
-        namespace: DeclarationNamespace,
-        origin: DeclarationOrigin,
-    ) {
-        self.insert_with_owner(module, name, namespace, None, origin);
-    }
-
-    fn insert_with_owner(
-        &mut self,
-        module: &Path,
-        name: String,
-        namespace: DeclarationNamespace,
-        owner: Option<Symbol>,
-        origin: DeclarationOrigin,
-    ) {
-        self.by_module
-            .entry(module.clone())
-            .or_default()
-            .push(Declaration::new(module, name, namespace, owner, origin));
     }
 }
 

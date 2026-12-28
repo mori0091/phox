@@ -26,6 +26,7 @@ mod candidate_application;
 mod overload_candidates;
 mod provider_types;
 mod compilation;
+mod submission_snapshot;
 mod validation;
 pub(crate) mod module_compilation;
 #[cfg(feature = "test-fixtures")]
@@ -348,6 +349,7 @@ impl PhoxEngine {
     }
 
     /// Resolve, compile and evaluate parser-equivalent items.
+    /// Publish the compiled items only after the submission succeeds.
     pub fn run_items(
         &mut self,
         module: &RefModule,
@@ -373,7 +375,7 @@ impl PhoxEngine {
             Submission::Module(items) => items,
             Submission::Host(body) => {
                 let mut entry = [validation::prepare_host_entry(body)?];
-                return self.with_submission_state(false, |engine| {
+                return self.with_submission_state(module, false, |engine| {
                     engine.run_prepared(module, &mut entry, PreparedInput::HostEntry)
                 });
             }
@@ -383,15 +385,17 @@ impl PhoxEngine {
         self.validate_new_declarations(module, items)?;
         let root_path = module.borrow().path();
         let mut discovered = discovery::discover_module_items(&root_path, items)?;
-        validation::analyze_submission(items, &mut discovered)?;
-        let local_cache = items.iter().any(Self::invalidates_specializations);
-        self.with_submission_state(local_cache, |engine| {
+        let mut compiled_items = items.clone();
+        validation::analyze_submission(&mut compiled_items, &mut discovered)?;
+        let local_cache = compiled_items.iter().any(Self::invalidates_specializations);
+        let result = self.with_submission_state(module, local_cache, |engine| {
+            let previous_discovered = std::mem::replace(&mut engine.discovered_module_items, discovered);
+            let mut previous_imports = None;
             let result = (|| {
-                engine.discovered_module_items = discovered;
                 for path in engine.discovered_module_items.keys() {
                     engine.declaration_index.retire_module_tree(path);
                 }
-                engine.declaration_index.index_source_items(&root_path, items);
+                engine.declaration_index.index_source_items(&root_path, &compiled_items);
                 for (path, module_items) in &engine.discovered_module_items {
                     engine.declaration_index.index_source_items(path, module_items);
                 }
@@ -400,12 +404,13 @@ impl PhoxEngine {
                 known_modules.push(root_path.clone());
                 known_modules.sort();
                 known_modules.dedup();
-                engine.import_index = discovery::build_import_index(
-                    &root_path, items, &engine.discovered_module_items, &known_modules,
+                let imports = discovery::build_import_index(
+                    &root_path, &compiled_items, &engine.discovered_module_items, &known_modules,
                     &engine.declaration_index, &engine.import_index,
                 )?;
+                previous_imports = Some(std::mem::replace(&mut engine.import_index, imports));
                 // Record kinds before compiling any module, including forward references.
-                for (path, source) in std::iter::once((&root_path, &*items))
+                for (path, source) in std::iter::once((&root_path, &compiled_items))
                     .chain(engine.discovered_module_items.iter())
                 {
                     for item in source {
@@ -419,34 +424,58 @@ impl PhoxEngine {
                         }
                     }
                 }
-                engine.run_prepared_items(module, items)
+                engine.run_prepared_items(module, &mut compiled_items)
             })();
-            engine.discovered_module_items.clear();
+            engine.discovered_module_items = previous_discovered;
+            if result.is_err() {
+                if let Some(imports) = previous_imports {
+                    engine.import_index = imports;
+                }
+            }
             result
-        })
+        });
+        if result.is_ok() {
+            *items = compiled_items;
+        }
+        result
     }
 
     fn with_submission_state<T>(
         &mut self,
+        module: &RefModule,
         local_cache: bool,
         run: impl FnOnce(&mut Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let submit = |engine: &mut Self| {
-            if local_cache { engine.clear_specialization_cache(); }
-            // Declaration-bearing submissions use temporary caches, including
-            // when compiling their children.
-            let retained = if local_cache { engine.specialization_cache.take() } else { None };
-            let result = run(engine);
-            if local_cache { engine.specialization_cache = retained; }
-            // From indexing onward, even an error may have changed the environment.
-            if result.is_err() { engine.clear_specialization_cache(); }
+        let snapshot = submission_snapshot::SubmissionSnapshot::capture(self, module);
+        // Declaration-changing submissions specialize against item-local caches.
+        // Keep the old engine cache available for rollback until commit.
+        let mut saved_cache = if local_cache {
+            self.specialization_cache.take()
+        } else {
+            self.specialization_cache.clone()
+        };
+        let result = if self.inference_overloads.is_none() {
+            self.with_compilation_state(run)
+        } else {
+            let overloads = self.inference_overloads.clone();
+            let kinds = self.pending_type_kinds.clone();
+            let result = run(self);
+            if result.is_err() {
+                self.inference_overloads = overloads;
+                self.pending_type_kinds = kinds;
+            }
             result
         };
-        if self.inference_overloads.is_none() {
-            self.with_compilation_state(submit)
-        } else {
-            submit(self)
+        if result.is_err() {
+            snapshot.restore(self, module);
+            self.specialization_cache = saved_cache;
+        } else if local_cache {
+            if let Some(cache) = &mut saved_cache {
+                cache.clear();
+            }
+            self.specialization_cache = saved_cache;
         }
+        result
     }
 
     fn validate_new_declarations(&self, module: &RefModule, items: &[Item]) -> Result<(), Error> {

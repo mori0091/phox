@@ -17,7 +17,6 @@ impl SymbolEnv {
         self.map.borrow_mut().shift_remove(key);
     }
 
-    #[cfg(feature = "test-fixtures")]
     pub(crate) fn snapshot(&self) -> (Binding, bool) {
         (self.clone_map(), self.local)
     }
@@ -25,6 +24,11 @@ impl SymbolEnv {
     #[cfg(feature = "test-fixtures")]
     pub(crate) fn restore((map, local): &(Binding, bool)) -> Self {
         Self { map: Rc::new(RefCell::new(map.clone())), local: *local }
+    }
+
+    pub(crate) fn restore_in_place(&mut self, (map, local): (Binding, bool)) {
+        *self.map.borrow_mut() = map;
+        self.local = local;
     }
 
     pub fn new() -> Self {

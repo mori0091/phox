@@ -1,6 +1,7 @@
 use super::{Path, PathComponent};
 
 /// One declaration occurrence in a declaration-index snapshot.
+/// Occurrence numbers can have gaps when a submission is rolled back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeclarationId {
     pub module: Path,
