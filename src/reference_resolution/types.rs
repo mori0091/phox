@@ -301,6 +301,7 @@ impl<'a> TypeResolver<'a> {
     pub fn resolve_starlet(&mut self, raw: &RawStarlet) -> Result<NamedStarlet, ResolutionError> {
         Ok(NamedStarlet {
             name: self.declared_symbol(&raw.name),
+            name_span: raw.name_span,
             expr: self.resolve_expression(&raw.expr, &mut TypeParameters::new())?,
         })
     }
@@ -310,7 +311,7 @@ impl<'a> TypeResolver<'a> {
     ) -> Result<NamedStarlet, ResolutionError> {
         let (expr, providers) = self.resolve_expression_with_providers(&raw.expr)?;
         self.additional_providers.borrow_mut().extend(providers);
-        Ok(NamedStarlet { name: self.declared_symbol(&raw.name), expr })
+        Ok(NamedStarlet { name: self.declared_symbol(&raw.name), name_span: raw.name_span, expr })
     }
 
     pub(crate) fn resolve_expression_with_providers(

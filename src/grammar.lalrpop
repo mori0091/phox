@@ -338,10 +338,15 @@ DeclImplMember: RawImplMember = {
 
 // ----------------------------------------------
 DeclStarlet: RawStarlet = {
-    "*let" <name:Ident> "=" <expr:Expr>
-        => RawStarlet { name: name, expr: Box::new(expr) },
-    "*let" <name:"proc_ident"> "=" <l:@L> "proc" <params:ProcParams> <body:ExprBlock> <r:@R>
-        => RawStarlet { name, expr: Box::new(Expr::proc(params, body).with_span(l, r)) },
+    "*let" <name_start:@L> <name:Ident> <name_end:@R> "=" <expr:Expr>
+        => RawStarlet { name, name_span: (name_start, name_end), expr: Box::new(expr) },
+    "*let" <name_start:@L> <name:"proc_ident"> <name_end:@R> "="
+        <l:@L> "proc" <params:ProcParams> <body:ExprBlock> <r:@R>
+        => RawStarlet {
+            name,
+            name_span: (name_start, name_end),
+            expr: Box::new(Expr::proc(params, body).with_span(l, r)),
+        },
 };
 
 ProcParams: Vec<Pat> = {

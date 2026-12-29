@@ -293,10 +293,20 @@ impl fmt::Debug for RawImpl {
 }
 
 // ----------------------------------------------
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawStarlet {
     pub name: String,
+    pub name_span: (usize, usize),
     pub expr: Box<Expr>,
+}
+
+impl fmt::Debug for RawStarlet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawStarlet")
+            .field("name", &self.name)
+            .field("expr", &self.expr)
+            .finish()
+    }
 }
 
 // ----------------------------------------------

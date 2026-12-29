@@ -405,6 +405,7 @@ fn direct_ast_cannot_use_procedures_as_values_or_in_ordinary_positions() {
     let body = |expr| Expr::block(vec![Item::expr(expr)]);
     let starlet = |name: &str, expr| {
         Item::decl(Decl::RawStarlet(phox::syntax::ast::RawStarlet {
+            name_span: (0, 0),
             name: name.into(),
             expr: Box::new(expr),
         }))

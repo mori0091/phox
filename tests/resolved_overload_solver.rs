@@ -47,6 +47,7 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
         (&star_ids[1], Type::fun(Type::bool_(), Type::bool_()), r"\x. if (x) false else true"),
     ] {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
+            name_span: (0, 0),
             name: Symbol::Unique(root.concat_str(&["solver_star_e3"])),
             expr: parse_expr(body).unwrap(),
             ty,

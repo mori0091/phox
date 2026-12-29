@@ -837,6 +837,8 @@ mod tests {
         let original = templates(&engine, &first);
         assert_eq!(original[0].target.ty, Type::int());
         assert_eq!(original[1].target.ty, Type::bool_());
+        assert_eq!(original[0].target.name_span, (5, 19));
+        assert_eq!(original[1].target.name_span, (31, 45));
         assert!(matches!(original[0].target.expr.body, ExprBody::Lit(Lit::Int(11))));
         assert!(matches!(original[1].target.expr.body, ExprBody::Lit(Lit::Bool(true))));
 

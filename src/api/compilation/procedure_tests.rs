@@ -97,12 +97,22 @@ fn procedure_inference_and_specialization_reuse_starlet_templates() {
     let ExprBody::Tuple(parts) = &result.body else {
         panic!("expected tuple");
     };
-    for (expr, params, result) in [
-        (&parts[0], vec![Type::int()], Type::int()),
-        (&parts[1], vec![Type::bool_()], Type::bool_()),
-        (&parts[4], vec![Type::bool_()], Type::bool_()),
+    let ExprBody::Tuple(original_parts) = &expression(body(template).last().unwrap()).body else {
+        panic!("expected unspecialized tuple");
+    };
+    for (index, params, result) in [
+        (0, vec![Type::int()], Type::int()),
+        (1, vec![Type::bool_()], Type::bool_()),
+        (4, vec![Type::bool_()], Type::bool_()),
     ] {
+        let expr = &parts[index];
         let (callee, _) = call(expr);
+        let ExprBody::ProcCall(original_callee, _) = &original_parts[index].body else {
+            panic!("expected unspecialized procedure call");
+        };
+        assert_ne!(original_callee.span, (0, 0));
+        assert_eq!(callee.span, original_callee.span);
+        assert_eq!(expr.span, original_parts[index].span);
         assert_eq!(expr.ty, Some(result.clone()));
         assert_eq!(callee.ty, Some(Type::proc(params, result)));
         assert!(callee.overload.is_none());
@@ -431,4 +441,64 @@ fn procedure_call_types_survive_inference_of_wrapped_accesses() {
         scheme(&items[6]).target.ty,
         Type::proc(vec![], Type::Tuple(vec![Type::int(); 3])),
     );
+}
+
+#[test]
+fn starlet_name_spans_survive_resolution_and_generalization() {
+    use crate::reference_resolution::ResolvedItemBody;
+    use crate::typesys::{ApplySubst, RenameForPretty, Repr, Subst, VarNameMap};
+
+    let source = r"/* é */ *let /* α */ value_id /* gap */ = \x. x;
+*let /* β */ proc_id! /* gap */ = proc(x) { x };";
+    let parsed = parse(source).unwrap();
+    let mut engine = test_engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let compiled = compile(&mut engine, &root, source).unwrap();
+
+    let path = root.borrow().path();
+    let mut types = TypeContext::new();
+    let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &path, &mut types);
+    let resolved = resolver.resolve_module_tree(&parsed, &Default::default()).unwrap();
+
+    let check = |span: (usize, usize), start: usize, text: &str| {
+        assert_eq!(span, (start, start + text.len()), "{text}");
+        assert_eq!(&source[span.0..span.1], text);
+    };
+    for (i, (name_start, name, item_start, item, expr_start, expr)) in [
+        (23, "value_id", 9, r"*let /* α */ value_id /* gap */ = \x. x", 44, r"\x. x"),
+        (65, "proc_id!", 51, "*let /* β */ proc_id! /* gap */ = proc(x) { x }", 86, "proc(x) { x }"),
+    ].into_iter().enumerate() {
+        let ItemBody::Decl(Decl::RawStarlet(raw)) = &parsed[i].body else { panic!("expected raw starlet") };
+        let ResolvedItemBody::Starlet(named) = &resolved[i].body else { panic!("expected named starlet") };
+        let scheme = scheme(&compiled[i]);
+        check(parsed[i].span, item_start, item);
+        check(raw.name_span, name_start, name);
+        check(raw.expr.span, expr_start, expr);
+        assert_eq!(resolved[i].span, parsed[i].span);
+        assert_eq!(compiled[i].span, parsed[i].span);
+        assert_eq!(named.name_span, raw.name_span);
+        assert_eq!(named.expr.span, raw.expr.span);
+        assert_eq!(scheme.target.name_span, raw.name_span);
+        assert_eq!(scheme.target.expr.span, raw.expr.span);
+        assert_eq!(scheme.vars.len(), 1);
+
+        let (_, instantiated) = scheme.instantiate(&mut engine.ctx);
+        let normalized = scheme.target.repr(&mut engine.ctx);
+        let renamed = scheme.target.rename_var(&mut VarNameMap::new());
+        let substituted = scheme.target.apply_subst(&Subst::from([(scheme.vars[0], Type::int())]));
+        assert_ne!(instantiated.ty, scheme.target.ty);
+        assert_ne!(substituted.ty, scheme.target.ty);
+        for starlet in [&instantiated, &normalized, &renamed, &substituted] {
+            assert_eq!(starlet.name_span, raw.name_span);
+            assert_eq!(starlet.expr.span, raw.expr.span);
+        }
+
+        let mut relocated = scheme.clone();
+        relocated.target.name_span = (0, 0);
+        assert_ne!(relocated.target, scheme.target);
+        assert_eq!(relocated.pretty(), scheme.pretty());
+        assert_eq!(relocated.pretty_all(), scheme.pretty_all());
+        assert_eq!(format!("{relocated:?}"), format!("{scheme:?}"));
+        assert_eq!(relocated.target.to_string(), scheme.target.to_string());
+    }
 }

@@ -81,6 +81,7 @@ fn structural_constructor_children_and_purity_survive_ast_transforms() {
     let call = Expr::proc_call(Expr::unresolved_var("nested!"), vec![Expr::int(2)]);
     let con = Expr::con(Symbol::unresolved("Some"), vec![call]);
     let mut items = vec![Item::decl(Decl::RawStarlet(RawStarlet {
+        name_span: (0, 0),
         name: "work!".into(),
         expr: Box::new(Expr::proc(vec![], Expr::block(vec![Item::expr(con)]))),
     }))];

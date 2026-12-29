@@ -127,6 +127,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
     // registration, as the compiler will do when it types that declaration.
     for i in 0..2 {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
+            name_span: (0, 0),
             name: owner("e3_choice"),
             expr: parse_expr(bodies[i]).unwrap(),
             ty: types[i].clone(),

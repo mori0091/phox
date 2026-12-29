@@ -229,7 +229,7 @@ fn infer_decl_named_starlet(
     // ★ need to solve here. (since `generalize` requires)
     let residual = solve_with_residual(phox, css)?;
 
-    let mut typed = TypedStarlet { name, expr, ty }.repr(&mut phox.ctx);
+    let mut typed = TypedStarlet { name, name_span: named.name_span, expr, ty }.repr(&mut phox.ctx);
 
     let (requires, errors) = filter_template_residual(&mut phox.ctx, residual, &typed);
 
@@ -735,6 +735,7 @@ mod residual_tests {
         let mut ctx = UnifiedContext::new();
         let hidden = ctx.ty.fresh_var_id();
         let mut target = TypedStarlet {
+            name_span: (0, 0),
             name: Symbol::local("test"),
             expr: Expr::int(1),
             ty: Type::int(),

@@ -530,6 +530,7 @@ fn independent_starlets_and_expression_scopes_allocate_in_the_supplied_context()
     let mut annotated = Expr::unit();
     annotated.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::VarName("a".into())))));
     let starlet = RawStarlet {
+        name_span: (0, 0),
         name: "example".into(),
         expr: Box::new(annotated.clone()),
     };
