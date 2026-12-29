@@ -96,6 +96,26 @@ impl fmt::Debug for RawType {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawTypeField {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub name: String,
+    pub ty: RawType,
+}
+
+impl RawTypeField {
+    pub fn new(name: String, ty: RawType) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, ty }
+    }
+}
+
+impl fmt::Debug for RawTypeField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&(&self.name, &self.ty), f)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RawTypeBody {
     /// 型変数 (例: "a")
@@ -120,7 +140,7 @@ pub enum RawTypeBody {
     Tuple(Vec<RawType>),
 
     /// レコード型 (例; "@{x:a, y:b}")
-    Record(Vec<(String, RawType)>),
+    Record(Vec<RawTypeField>),
 }
 
 // ----------------------------------------------
@@ -165,7 +185,7 @@ impl RawTrait {
                     for ty in types { collect(ty, names); }
                 }
                 RawTypeBody::Record(fields) => {
-                    for (_, ty) in fields { collect(ty, names); }
+                    for field in fields { collect(&field.ty, names); }
                 }
             }
         }

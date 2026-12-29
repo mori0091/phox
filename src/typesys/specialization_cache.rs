@@ -264,7 +264,7 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
         ExprBody::If(a, b, c) => closed_expr(a, bound, open_metadata) && closed_expr(b, bound, open_metadata) && closed_expr(c, bound, open_metadata),
         ExprBody::Con(s, es) => matches!(s, Symbol::Unique(_)) && es.iter().all(|e| closed_expr(e, bound, open_metadata)),
         ExprBody::Array(es) | ExprBody::Tuple(es) => es.iter().all(|e| closed_expr(e, bound, open_metadata)),
-        ExprBody::Record(fields) => fields.iter().all(|(_, e)| closed_expr(e, bound, open_metadata)),
+        ExprBody::Record(fields) => fields.iter().all(|field| closed_expr(&field.value, bound, open_metadata)),
         ExprBody::TupleAccess(e, _) | ExprBody::FieldAccess(e, _) => closed_expr(e, bound, open_metadata),
         ExprBody::Lit(_) | ExprBody::Builtin(_) => true,
         ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => false,
@@ -352,7 +352,7 @@ mod tests {
                     let ItemBody::Expr(expr) = &items[0].body else { panic!("expected expression") };
                     let ExprBody::Record(fields) = &expr.body else { panic!("expected record") };
                     assert_eq!(expr.purity, Some(use_site));
-                    assert_eq!(fields[0].1.purity, None);
+                    assert_eq!(fields[0].value.purity, None);
                 }
             }
             for _ in 0..2 {
@@ -361,7 +361,7 @@ mod tests {
                 let ItemBody::Expr(expr) = &items[0].body else { panic!("expected expression") };
                 let ExprBody::Record(fields) = &expr.body else { panic!("expected record") };
                 assert_eq!(expr.purity, Some(Purity::Pure));
-                assert_eq!(fields[0].1.purity, Some(Purity::Pure));
+                assert_eq!(fields[0].value.purity, Some(Purity::Pure));
             }
         });
         assert_eq!(stats.record.misses, 3);
@@ -405,6 +405,15 @@ mod tests {
         use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
         use crate::syntax::ast::{Decl, MatchArm, PatRestBody};
 
+        fn record_field(expr: &Expr) -> (&crate::syntax::ast::ExprField, &crate::syntax::ast::FieldSelector) {
+            let ExprBody::Abs(_, body) = &expr.body else { panic!("expected lambda") };
+            let ExprBody::Match(scrutinee, _) = &body.body else { panic!("expected match") };
+            let ExprBody::FieldAccess(record, selector) = &scrutinee.body else { panic!("expected access") };
+            let ExprBody::Record(fields) = &record.body else { panic!("expected record") };
+            let [field] = fields.as_slice() else { panic!("expected a single field") };
+            (field, selector)
+        }
+
         fn match_parts(expr: &Expr) -> (&Pat, &MatchArm, &Pat, &crate::syntax::ast::PatRest) {
             let ExprBody::Abs(param, body) = &expr.body else { panic!("expected lambda") };
             let ExprBody::Match(_, arms) = &body.body else { panic!("expected match") };
@@ -419,8 +428,8 @@ mod tests {
         let mut engine = PhoxEngine::with_boot_fixture();
         let definitions = r"
             trait SpanTrait a { span_member : a -> Int; };
-            impl SpanTrait Int { span_member = \x. match (@[x, 42]) { @[head, tail..] => (head : Int) }; };
-            *let span_star = \x. match (@[x, 42]) { @[head, tail..] => (head : Int) };
+            impl SpanTrait Int { span_member = \x. match (@{ values = @[x, 42] }.values) { @[head, tail..] => (head : Int) }; };
+            *let span_star = \x. match (@{ values = @[x, 42] }.values) { @[head, tail..] => (head : Int) };
         ";
         let parsed = parse(definitions).unwrap();
         let ItemBody::Decl(Decl::RawImpl(implementation)) = &parsed[1].body else {
@@ -465,14 +474,24 @@ mod tests {
                         let ExprBody::Record(fields) = &record.body else {
                             panic!("expected specialized trait record");
                         };
-                        let [(_, record_member)] = fields.as_slice() else {
+                        let [field] = fields.as_slice() else {
                             panic!("expected one trait record member");
                         };
+                        assert_eq!((field.span, field.name_span), ((0, 0), (0, 0)));
+                        let record_member = &field.value;
                         for (actual, original) in [
                             (starlet.as_ref(), starlet_definition),
                             (method.as_ref(), implementation.members[0].expr.as_ref()),
                             (record_member, implementation.members[0].expr.as_ref()),
                         ] {
+                            let (field, selector) = record_field(actual);
+                            let (original_field, original_selector) = record_field(original);
+                            assert_eq!(field.span, original_field.span);
+                            assert_eq!(field.name_span, original_field.name_span);
+                            assert_eq!(field.value.span, original_field.value.span);
+                            assert_eq!(selector, original_selector);
+                            assert_eq!(&definitions[field.span.0..field.span.1], "values = @[x, 42]");
+                            assert_eq!(&definitions[selector.span.0..selector.span.1], "values");
                             let (param, arm, child, rest) = match_parts(actual);
                             let (original_param, original_arm, original_child, original_rest) =
                                 match_parts(original);

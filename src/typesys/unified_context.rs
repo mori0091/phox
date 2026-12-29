@@ -57,7 +57,7 @@ impl UnifiedContext {
             }
             PatBody::Record(fields) => {
                 let tys = fields.iter()
-                                .map(|(name, _p)| (name.clone(), Type::Var(self.ty.fresh_var_id())))
+                                .map(|field| (field.name.clone(), Type::Var(self.ty.fresh_var_id())))
                                 .collect();
                 Type::Record(tys)
             }
@@ -166,7 +166,9 @@ impl UnifiedContext {
             PatBody::Record(fields) => {
                 match ty.repr(self) {
                     Type::Record(existing_fields) => {
-                        for (fname, p) in fields {
+                        for field in fields {
+                            let fname = &field.name;
+                            let p = &field.pat;
                             let (_, field_ty) = existing_fields
                                 .iter()
                                 .find(|(n, _)| n == fname)
@@ -180,13 +182,15 @@ impl UnifiedContext {
 
                     _ => {
                         let mut tys = Vec::new();
-                        for (n, _p) in fields {
-                            tys.push((n.clone(), Type::Var(self.ty.fresh_var_id())));
+                        for field in fields {
+                            tys.push((field.name.clone(), Type::Var(self.ty.fresh_var_id())));
                         }
 
                         let mut css = Vec::new();
                         css.push(Constraint::type_eq(&Type::Record(tys.clone()), ty));
-                        for (fname, p) in fields {
+                        for field in fields {
+                            let fname = &field.name;
+                            let p = &field.pat;
                             let ft = tys.iter()
                                         .find(|(n, _)| n == fname)
                                         .ok_or_else(|| Error::UnknownField(fname.clone(), ty.clone()))?

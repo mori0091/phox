@@ -198,7 +198,7 @@ fn localize_global_pattern(
             for part in parts { localize_global_pattern(part, bindings)?; }
         }
         PatBody::Record(fields) => {
-            for (_, part) in fields { localize_global_pattern(part, bindings)?; }
+            for field in fields { localize_global_pattern(&mut field.pat, bindings)?; }
         }
         PatBody::Array(parts, rest) => {
             for part in parts { localize_global_pattern(part, bindings)?; }
@@ -358,11 +358,11 @@ fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
         }
         ExprBody::TupleAccess(e, index) => {
             let e = lower_expr(e)?;
-            Ok(CoreExpr::tuple_access(e, *index))
+            Ok(CoreExpr::tuple_access(e, index.index))
         }
         ExprBody::FieldAccess(e, label) => {
             let e = lower_expr(e)?;
-            Ok(CoreExpr::field_access(e, label.clone()))
+            Ok(CoreExpr::field_access(e, label.name.clone()))
         }
 
         ExprBody::Lit(x) => {
@@ -421,9 +421,9 @@ fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
         }
         ExprBody::Record(fields) => {
             let mut xs = Vec::new();
-            for (label, e) in fields.iter() {
-                let e = lower_expr(e)?;
-                xs.push((label.clone(), e));
+            for field in fields {
+                let e = lower_expr(&field.value)?;
+                xs.push((field.name.clone(), e));
             }
             Ok(CoreExpr::Record(xs))
         }

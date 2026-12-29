@@ -64,7 +64,7 @@ fn lower_pat(env: &mut Vec<Symbol>, p: &ast::Pat) -> vm::Pat {
             vm::Pat::Tuple(xs)
         }
         ast::PatBody::Record(fs) => {
-            let fs: Vec<_> = fs.iter().map(|(k, p)| (k.clone(), lower_pat(env, p))).collect();
+            let fs: Vec<_> = fs.iter().map(|field| (field.name.clone(), lower_pat(env, &field.pat))).collect();
             vm::Pat::Record(fs)
         }
         ast::PatBody::Array(xs, rest) => {

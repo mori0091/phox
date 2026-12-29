@@ -84,7 +84,7 @@ pub(super) fn visit_expression_children(
             for arg in args { visit(arg)?; }
         }
         ExprBody::Record(fields) => {
-            for (_, value) in fields { visit(value)?; }
+            for field in fields { visit(&mut field.value)?; }
         }
         ExprBody::Block(_) | ExprBody::Lit(_) | ExprBody::Builtin(_) | ExprBody::Var(_)
         | ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => {}

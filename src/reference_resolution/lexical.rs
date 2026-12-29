@@ -197,8 +197,8 @@ impl Resolver<'_> {
                 Ok(())
             }
             PatBody::Record(fields) => {
-                for (_, pat) in fields {
-                    self.pattern_parts(pat)?;
+                for field in fields {
+                    self.pattern_parts(&mut field.pat)?;
                 }
                 Ok(())
             }
@@ -452,8 +452,8 @@ impl Resolver<'_> {
                 Ok(())
             }
             ExprBody::Record(fields) => {
-                for (_, value) in fields {
-                    self.expr(value)?;
+                for field in fields {
+                    self.expr(&mut field.value)?;
                 }
                 Ok(())
             }

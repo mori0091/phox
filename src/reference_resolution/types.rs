@@ -149,7 +149,7 @@ impl<'a> TypeResolver<'a> {
             RawTypeBody::Record(fields) => Type::Record(
                 fields
                     .iter()
-                    .map(|(name, t)| Ok((name.clone(), self.resolve_type(t, params)?)))
+                    .map(|field| Ok((field.name.clone(), self.resolve_type(&field.ty, params)?)))
                     .collect::<Result<_, ResolutionError>>()?,
             ),
         })
@@ -437,8 +437,8 @@ impl<'a> TypeResolver<'a> {
                 }
             }
             ExprBody::Record(fields) => {
-                for (_, value) in fields {
-                    self.expression_types(value, params)?;
+                for field in fields {
+                    self.expression_types(&mut field.value, params)?;
                 }
             }
             ExprBody::Lit(_)

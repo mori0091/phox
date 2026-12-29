@@ -144,6 +144,50 @@ impl fmt::Debug for MatchArm {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ExprField {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub name: String,
+    pub value: Expr,
+}
+
+impl ExprField {
+    pub fn new(name: String, value: Expr) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, value }
+    }
+}
+
+impl fmt::Debug for ExprField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&(&self.name, &self.value), f)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct FieldSelector {
+    pub name: String,
+    pub span: (usize, usize),
+}
+
+impl fmt::Debug for FieldSelector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.name, f)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TupleSelector {
+    pub index: usize,
+    pub span: (usize, usize),
+}
+
+impl fmt::Debug for TupleSelector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.index, f)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ExprBody {
     Lit(Lit),
@@ -154,7 +198,7 @@ pub enum ExprBody {
     Tuple(Vec<Expr>),             // ex. `(1,)`, `(1, true, ())`
     RawTraitRecord(RawTraitHead), // ex. `@{ Eq Int }`
     TraitRecord(ResolvedTraitHead),       //
-    Record(Vec<(String, Expr)>),  // ex. `@{ x:a, y:b }`
+    Record(Vec<ExprField>),  // ex. `@{ x:a, y:b }`
 
     Var(Symbol),
     App(Box<Expr>, Box<Expr>),
@@ -164,8 +208,8 @@ pub enum ExprBody {
     Match(Box<Expr>, Vec<MatchArm>),
     Block(Vec<Item>),               // ex. `{stmt; stmt; expr; expr}`
     IndexAccess(Box<Expr>, Box<Expr>), // ex. `p.0`
-    TupleAccess(Box<Expr>, usize),  // ex. `p.0`
-    FieldAccess(Box<Expr>, String), // ex. `p.x`
+    TupleAccess(Box<Expr>, TupleSelector),  // ex. `p.0`
+    FieldAccess(Box<Expr>, FieldSelector), // ex. `p.x`
 }
 
 impl Expr {
@@ -267,7 +311,7 @@ impl Expr {
         Expr::expr(ExprBody::Match(Box::new(e), arms))
     }
 
-    pub fn record(fields: Vec<(String, Expr)>) -> Self {
+    pub fn record(fields: Vec<ExprField>) -> Self {
         Expr::expr(ExprBody::Record(fields))
     }
 
@@ -284,11 +328,11 @@ impl Expr {
     }
 
     pub fn field_access<S: Into<String>>(e: Expr, s: S) -> Self {
-        Expr::expr(ExprBody::FieldAccess(Box::new(e), s.into()))
+        Expr::expr(ExprBody::FieldAccess(Box::new(e), FieldSelector { name: s.into(), span: (0, 0) }))
     }
 
     pub fn tuple_access(e: Expr, index: usize) -> Self {
-        Expr::expr(ExprBody::TupleAccess(Box::new(e), index))
+        Expr::expr(ExprBody::TupleAccess(Box::new(e), TupleSelector { index, span: (0, 0) }))
     }
 
     pub fn index_access(e: Expr, i: Expr) -> Self {
@@ -378,8 +422,8 @@ impl FreeVars for Expr {
                 head.free_vars(ctx, acc);
             }
             ExprBody::Record(fields) => {
-                for (_name, e) in fields {
-                    e.free_vars(ctx, acc);
+                for field in fields {
+                    field.value.free_vars(ctx, acc);
                 }
             }
             ExprBody::FieldAccess(base, _field_label) => {
@@ -461,7 +505,7 @@ impl Repr for Expr {
             }
             ExprBody::TupleAccess(base, index) => {
                 let base = base.repr(ctx);
-                Expr::tuple_access(base, *index)
+                Expr::expr(ExprBody::TupleAccess(Box::new(base), index.clone()))
             }
 
             ExprBody::RawTraitRecord(_) => { self.clone() }
@@ -470,13 +514,18 @@ impl Repr for Expr {
                 Expr::expr(ExprBody::TraitRecord(head))
             }
             ExprBody::Record(fields) => {
-                let fields = fields.iter().map(|(name, e)| (name.clone(), e.repr(ctx))).collect();
+                let fields = fields.iter().map(|field| ExprField {
+                    span: field.span,
+                    name_span: field.name_span,
+                    name: field.name.clone(),
+                    value: field.value.repr(ctx),
+                }).collect();
                 Expr::record(fields)
             }
             ExprBody::FieldAccess(base, field_label) => {
                 let base = base.repr(ctx);
                 let field_label = field_label.clone();
-                Expr::field_access(base, field_label)
+                Expr::expr(ExprBody::FieldAccess(Box::new(base), field_label))
             }
         };
         Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.repr(ctx)), purity: self.purity }
@@ -555,7 +604,7 @@ impl ApplySubst for Expr {
             }
             ExprBody::TupleAccess(base, index) => {
                 let base = base.apply_subst(subst);
-                Expr::tuple_access(base, *index)
+                Expr::expr(ExprBody::TupleAccess(Box::new(base), index.clone()))
             }
 
             ExprBody::RawTraitRecord(_) => { self.clone() }
@@ -564,13 +613,18 @@ impl ApplySubst for Expr {
                 Expr::expr(ExprBody::TraitRecord(head))
             }
             ExprBody::Record(fields) => {
-                let fields = fields.iter().map(|(name, e)| (name.clone(), e.apply_subst(subst))).collect();
+                let fields = fields.iter().map(|field| ExprField {
+                    span: field.span,
+                    name_span: field.name_span,
+                    name: field.name.clone(),
+                    value: field.value.apply_subst(subst),
+                }).collect();
                 Expr::record(fields)
             }
             ExprBody::FieldAccess(base, field_label) => {
                 let base = base.apply_subst(subst);
                 let field_label = field_label.clone();
-                Expr::field_access(base, field_label)
+                Expr::expr(ExprBody::FieldAccess(Box::new(base), field_label))
             }
         };
         Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.apply_subst(subst)), purity: self.purity }
@@ -660,7 +714,7 @@ impl fmt::Display for Expr {
                 else {
                     let s: Vec<String>
                         = fields.iter()
-                                .map(|(k, v)| format!("{} = {}", k, v))
+                                .map(|field| format!("{} = {}", field.name, field.value))
                                 .collect();
                     write!(f, "@{{ {} }}", s.join(", "))
                 }
@@ -674,17 +728,17 @@ impl fmt::Display for Expr {
             ExprBody::FieldAccess(base, field) => {
                 match base.body {
                     ExprBody::Abs(_,_) | ExprBody::App(_,_) | ExprBody::If(_,_,_) => {
-                        write!(f, "({}).{}", base, Symbol::local(field).pretty())
+                        write!(f, "({}).{}", base, Symbol::local(&field.name).pretty())
                     }
-                    _ => write!(f, "{}.{}", base, Symbol::local(field).pretty())
+                    _ => write!(f, "{}.{}", base, Symbol::local(&field.name).pretty())
                 }
             }
             ExprBody::TupleAccess(base, index) => {
                 match base.body {
                     ExprBody::Abs(_,_) | ExprBody::App(_,_) | ExprBody::If(_,_,_) => {
-                        write!(f, "({}).{}", base, index)
+                        write!(f, "({}).{}", base, index.index)
                     }
-                    _ => write!(f, "{}.{}", base, index)
+                    _ => write!(f, "{}.{}", base, index.index)
                 }
             }
             ExprBody::IndexAccess(base, index) => {
@@ -775,7 +829,7 @@ impl RenameForPretty for Expr {
             }
             ExprBody::TupleAccess(base, index) => {
                 let base = base.rename_var(map);
-                Expr::tuple_access(base, *index)
+                Expr::expr(ExprBody::TupleAccess(Box::new(base), index.clone()))
             }
 
             ExprBody::RawTraitRecord(_) => { self.clone() }
@@ -784,13 +838,18 @@ impl RenameForPretty for Expr {
                 Expr::expr(ExprBody::TraitRecord(head))
             }
             ExprBody::Record(fields) => {
-                let fields = fields.iter().map(|(name, e)| (name.clone(), e.rename_var(map))).collect();
+                let fields = fields.iter().map(|field| ExprField {
+                    span: field.span,
+                    name_span: field.name_span,
+                    name: field.name.clone(),
+                    value: field.value.rename_var(map),
+                }).collect();
                 Expr::record(fields)
             }
             ExprBody::FieldAccess(base, field_label) => {
                 let base = base.rename_var(map);
                 let field_label = field_label.clone();
-                Expr::field_access(base, field_label)
+                Expr::expr(ExprBody::FieldAccess(Box::new(base), field_label))
             }
         };
         Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.rename_var(map)), purity: self.purity }

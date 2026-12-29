@@ -507,3 +507,88 @@ fn import_branch_spans_cover_written_paths_and_aliases() {
     assert_eq!(format!("{glob:?}"), r#"Relative(List(["m"], Elem("x", None)))"#);
     assert_eq!(format!("{glob:?}"), format!("{relocated:?}"));
 }
+
+#[test]
+fn record_and_selector_spans_survive_compilation() {
+    use phox::coreir::{CoreExpr, CoreIR};
+    use phox::typesys::{ApplySubst, RenameForPretty, Repr, Subst, VarNameMap};
+
+    let source = "/* é */ let @{x, take = y} = @{x = 3, take = 4}; @{ first /* α */ = @{ pair = (@[x, y], 8) }, spare = 0 }.first.pair.0[1]";
+    let check = |span: (usize, usize), start: usize, text: &str| {
+        assert_eq!(span, (start, start + text.len()), "{text}");
+        assert_eq!(&source[span.0..span.1], text);
+    };
+    fn binding(item: &Item) -> &Pat {
+        let ItemBody::Stmt(Stmt::Let(pat, _)) = &item.body else { panic!("expected binding") };
+        pat
+    }
+    fn expr(item: &Item) -> &phox::syntax::ast::Expr {
+        let ItemBody::Expr(expr) = &item.body else { panic!("expected expression") };
+        expr
+    }
+    let check_pattern = |pat: &Pat| {
+        let PatBody::Record(fields) = &pat.body else { panic!("expected record pattern") };
+        assert_eq!(fields.len(), 2);
+        check(fields[0].span, 15, "x");
+        check(fields[0].name_span, 15, "x");
+        check(fields[0].pat.span, 15, "x");
+        check(fields[1].span, 18, "take = y");
+        check(fields[1].name_span, 18, "take");
+        check(fields[1].pat.span, 25, "y");
+    };
+    let check_expression = |expr: &phox::syntax::ast::Expr| {
+        let ExprBody::IndexAccess(tuple_access, key) = &expr.body else { panic!("expected array access") };
+        check(key.span, 121, "1");
+        let ExprBody::TupleAccess(pair_access, tuple_selector) = &tuple_access.body else { panic!("expected tuple access") };
+        check(tuple_selector.span, 119, "0");
+        let ExprBody::FieldAccess(first_access, pair_selector) = &pair_access.body else { panic!("expected pair access") };
+        check(pair_selector.span, 114, "pair");
+        let ExprBody::FieldAccess(record, first_selector) = &first_access.body else { panic!("expected first access") };
+        check(first_selector.span, 108, "first");
+        let ExprBody::Record(fields) = &record.body else { panic!("expected record") };
+        assert_eq!(fields.len(), 2);
+        check(fields[0].span, 53, "first /* α */ = @{ pair = (@[x, y], 8) }");
+        check(fields[0].name_span, 53, "first");
+        check(fields[1].span, 96, "spare = 0");
+        let ExprBody::Record(nested) = &fields[0].value.body else { panic!("expected nested record") };
+        check(nested[0].span, 73, "pair = (@[x, y], 8)");
+        check(nested[0].name_span, 73, "pair");
+        check(expr.span, 50, &source[50..]);
+    };
+
+    let parsed = parse_items(source).unwrap();
+    check_pattern(binding(&parsed[0]));
+    check_expression(expr(&parsed[1]));
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let mut compiled = parsed.clone();
+    let (value, _) = engine.run_items(&root, &mut compiled).unwrap();
+    assert_eq!(value.to_string(), "4");
+    check_pattern(binding(&compiled[0]));
+    let compiled_expr = expr(&compiled[1]);
+    for transformed in [
+        compiled_expr.clone(),
+        compiled_expr.repr(&mut engine.ctx),
+        compiled_expr.apply_subst(&Subst::new()),
+        compiled_expr.rename_var(&mut VarNameMap::new()),
+    ] {
+        check_expression(&transformed);
+    }
+
+    let path = root.borrow().path();
+    let mut types = TypeContext::new();
+    let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &path, &mut types);
+    let resolved = resolver.resolve_module_tree(&parsed, &HashMap::new()).unwrap();
+    let Body::Stmt(Stmt::Let(pattern, _)) = &resolved[0].body else { panic!("expected resolved binding") };
+    let Body::Expr(expression) = &resolved[1].body else { panic!("expected resolved expression") };
+    check_pattern(pattern);
+    check_expression(expression);
+
+    let mut core = CoreIR::new();
+    core.lower(&compiled).unwrap();
+    let global = Symbol::Unique(path.concat_str(&["x"]));
+    let CoreExpr::Match(_, arms) = &core.globals[&global] else { panic!("expected global projection") };
+    check_pattern(&arms[0].0);
+    let PatBody::Record(fields) = &arms[0].0.body else { unreachable!() };
+    assert_eq!(fields[0].pat.body, PatBody::Var(Symbol::local("?global0")));
+}

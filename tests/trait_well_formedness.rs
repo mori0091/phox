@@ -2,7 +2,7 @@ use phox::api::{parse_items};
 use phox::error::Error;
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeResolver};
-use phox::syntax::ast::{Decl, ItemBody, RawTrait, RawTraitMember, RawType, RawTypeBody, RawTypeParam};
+use phox::syntax::ast::{Decl, ItemBody, RawTrait, RawTraitMember, RawType, RawTypeBody, RawTypeField, RawTypeParam};
 use phox::typesys::TypeContext;
 
 fn raw_trait(source: &str) -> RawTrait {
@@ -33,7 +33,7 @@ fn parameters_may_be_distributed_across_members_and_nested_types() {
                 ))),
             ),
             RawTraitMember::new(
-                "second".into(), Box::new(RawType::new(RawTypeBody::Record(vec![(
+                "second".into(), Box::new(RawType::new(RawTypeBody::Record(vec![RawTypeField::new(
                     "field".into(),
                     RawType::new(RawTypeBody::Tuple(vec![c()])),
                 )]))),

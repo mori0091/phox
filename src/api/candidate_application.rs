@@ -2,7 +2,7 @@
 use super::{DeclarationId, DeclarationNamespace, OverloadCandidate, OverloadCandidateError, PhoxEngine};
 use crate::error::Error;
 use crate::module::Symbol;
-use crate::syntax::ast::{Expr, ExprBody, ImplTemplate, TypedImpl};
+use crate::syntax::ast::{Expr, ExprBody, ExprField, ImplTemplate, TypedImpl};
 use crate::typesys::{solve, solve_error, solve_with_residual_and_selections, OverloadSiteId, Repr, TraitHead, Type, TypeConstraint, Constraint};
 use crate::typesys::{impl_record_type, matching_impls, specialize_impl};
 
@@ -113,7 +113,7 @@ impl PreparedApplication {
             Self::Record { template, head, expected } => {
                 let implementation = instantiate_impl(engine, &template, &head, Some(&expected), None)?;
                 Ok(Expr::record(implementation.members.into_iter()
-                    .map(|member| (member.name.to_string(), member.expr)).collect()))
+                    .map(|member| ExprField::new(member.name.to_string(), member.expr)).collect()))
             }
         }
     }
@@ -355,7 +355,7 @@ impl PhoxEngine {
             implementation
                 .members
                 .into_iter()
-                .map(|member| (member.name.to_string(), member.expr))
+                .map(|member| ExprField::new(member.name.to_string(), member.expr))
                 .collect(),
         ))
     }

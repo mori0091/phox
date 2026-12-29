@@ -3,7 +3,7 @@ use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeParameters, TypeResolver};
 use phox::syntax::ast::{
     Decl, Expr, ExprBody, ItemBody, RawStarlet, RawTrait, RawTraitHead, RawTraitMember, RawType, RawTypeBody,
-    RawTypeDef, RawTypeParam, RawVariant, RawVariantBody, TypeAnnotation, TypeAnnotationBody, VariantBody,
+    RawTypeDef, RawTypeField, RawTypeParam, RawVariant, RawVariantBody, TypeAnnotation, TypeAnnotationBody, VariantBody,
 };
 use phox::typesys::{Type, TypeContext, TypeExpr};
 
@@ -286,8 +286,8 @@ fn raw_type_spans_cover_intermediate_and_grouped_nodes() {
     let RawTypeBody::Tuple(elements) = &tuple.body else { panic!("expected tuple") };
     assert_type_span(source, &elements[0], 28, "@{field: (), tail: @[]}");
     let RawTypeBody::Record(fields) = &elements[0].body else { panic!("expected record") };
-    assert_type_span(source, &fields[0].1, 37, "()");
-    assert_type_span(source, &fields[1].1, 47, "@[]");
+    assert_type_span(source, &fields[0].ty, 37, "()");
+    assert_type_span(source, &fields[1].ty, 47, "@[]");
 
     let source = "a /* é */ -> b /* tail */";
     let ty = parse_type(source).unwrap();
@@ -488,7 +488,7 @@ fn resolves_nested_type_shapes_with_shared_variables() {
     let mut context = TypeContext::new();
     let mut resolver = TypeResolver::new(&declarations, &imports, &module, &mut context);
     let mut params = TypeParameters::new();
-    let raw = RawType::new(RawTypeBody::Record(vec![(
+    let raw = RawType::new(RawTypeBody::Record(vec![RawTypeField::new(
         "field".into(),
         RawType::new(RawTypeBody::Tuple(vec![
             RawType::new(RawTypeBody::VarName("a".into())),
@@ -805,4 +805,41 @@ impl MemberSpan a b {
     assert_eq!(relocated.prettry_all(), scheme.prettry_all());
     assert_eq!(format!("{relocated:?}"), format!("{scheme:?}"));
     assert_eq!(relocated.target.to_string(), scheme.target.to_string());
+}
+
+#[test]
+fn record_type_field_spans_are_syntax_only() {
+    let source = "/* é */ @{ inner /* α */ : @{ leaf: a }, tail: b }";
+    let original = parse_type(source).unwrap();
+    let mut relocated = original.clone();
+    let RawTypeBody::Record(fields) = &mut relocated.body else { panic!("expected record type") };
+    assert_eq!(fields.len(), 2);
+    let check = |span: (usize, usize), start: usize, text: &str| {
+        assert_eq!(span, (start, start + text.len()), "{text}");
+        assert_eq!(&source[span.0..span.1], text);
+    };
+    check(fields[0].span, 12, "inner /* α */ : @{ leaf: a }");
+    check(fields[0].name_span, 12, "inner");
+    check(fields[1].span, 43, "tail: b");
+    check(fields[1].name_span, 43, "tail");
+    let RawTypeBody::Record(nested) = &mut fields[0].ty.body else { panic!("expected nested type") };
+    check(nested[0].span, 32, "leaf: a");
+    check(nested[0].name_span, 32, "leaf");
+    nested[0].span = (0, 0);
+    nested[0].name_span = (0, 0);
+    for field in fields {
+        field.span = (0, 0);
+        field.name_span = (0, 0);
+    }
+    assert_ne!(original, relocated);
+    assert_eq!(format!("{original:?}"), format!("{relocated:?}"));
+    let declarations = Default::default();
+    let imports = Default::default();
+    let path = Path::absolute(vec!["test"]);
+    let mut types = TypeContext::new();
+    let mut resolver = TypeResolver::new(&declarations, &imports, &path, &mut types);
+    let mut params = TypeParameters::new();
+    let original_type = resolver.resolve_type(&original, &mut params).unwrap();
+    let relocated_type = resolver.resolve_type(&relocated, &mut params).unwrap();
+    assert_eq!(original_type, relocated_type);
 }

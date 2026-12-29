@@ -319,8 +319,9 @@ TypeRecord: RawType = {
         => RawType::new(RawTypeBody::Record(fields)).with_span(start, end)
 };
 
-TypeRecordField: (String, RawType) = {
-    <name:Ident> ":" <value:Type> => (name, value)
+TypeRecordField: RawTypeField = {
+    <l:@L> <name:Ident> <name_end:@R> ":" <ty:Type> <r:@R>
+        => RawTypeField { span: (l, r), name_span: (l, name_end), name, ty },
 };
 
 // ----------------------------------------------
@@ -760,16 +761,19 @@ TraitHead: RawTraitHead = {
     },
 };
 
-ExprRecordField: (String, Expr) = {
-    <name:Ident> "=" <value:Expr> => (name, value)
+ExprRecordField: ExprField = {
+    <l:@L> <name:Ident> <name_end:@R> "=" <value:Expr> <r:@R>
+        => ExprField { span: (l, r), name_span: (l, name_end), name, value },
 };
 
 ExprFieldAccess: Expr = {
-    <base:Atom> "." <field:Ident> => Expr::field_access(base, field),
+    <base:Atom> "." <l:@L> <name:Ident> <r:@R>
+        => Expr::expr(ExprBody::FieldAccess(Box::new(base), FieldSelector { name, span: (l, r) })),
 };
 
 ExprTupleAccess: Expr = {
-    <base:Atom> "." <index:Int> => Expr::tuple_access(base, index as usize),
+    <base:Atom> "." <l:@L> <index:Int> <r:@R>
+        => Expr::expr(ExprBody::TupleAccess(Box::new(base), TupleSelector { index: index as usize, span: (l, r) })),
 };
 
 ExprIndexAccess: Expr = {
@@ -836,9 +840,15 @@ PatRecord: Pat = {
         => Pat::pat(PatBody::Record(fields)).with_span(l, r)
 };
 
-PatRecordField: (String, Pat) = {
-    <name:Ident> "=" <pat:Pat> => (name, pat),
-    <l:@L> <name:Ident> <r:@R> => (name.clone(), Pat::unresolved_var(name).with_span(l, r)) // 省略形
+PatRecordField: PatField = {
+    <l:@L> <name:Ident> <name_end:@R> "=" <pat:Pat> <r:@R>
+        => PatField { span: (l, r), name_span: (l, name_end), name, pat },
+    <l:@L> <name:Ident> <r:@R> => PatField {
+        span: (l, r),
+        name_span: (l, r),
+        pat: Pat::unresolved_var(name.clone()).with_span(l, r),
+        name,
+    },
 };
 
 PatArray: Pat = {

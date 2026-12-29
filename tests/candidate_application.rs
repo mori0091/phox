@@ -108,7 +108,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
         else {
             panic!("expected record")
         };
-        let get = |name: &str| integer_body(&fields.iter().find(|(n, _)| n == name).unwrap().1);
+        let get = |name: &str| integer_body(&fields.iter().find(|field| field.name == name).unwrap().value);
         assert_eq!([get("e3_left"), get("e3_right")], expected);
 
     }

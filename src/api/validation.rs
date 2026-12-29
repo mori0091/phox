@@ -275,10 +275,10 @@ fn validate_expression_parts(body: &ExprBody) -> Result<(), Error> {
         ExprBody::TraitRecord(_) => Err(Error::InvalidAst(
             "submission requires source trait records",
         )),
-        ExprBody::FieldAccess(_, label) => ordinary_name(label),
+        ExprBody::FieldAccess(_, field) => ordinary_name(&field.name),
         ExprBody::Record(fields) => fields
             .iter()
-            .try_for_each(|(label, _)| ordinary_name(label)),
+            .try_for_each(|field| ordinary_name(&field.name)),
         _ => Ok(()),
     }
 }
@@ -297,9 +297,9 @@ fn raw_type(ty: &RawType) -> Result<(), Error> {
         RawTypeBody::Array(ty) => raw_type(ty),
         RawTypeBody::Tuple(types) => types.iter().try_for_each(raw_type),
         RawTypeBody::Record(fields) => {
-            for (name, ty) in fields {
-                ordinary_name(name)?;
-                raw_type(ty)?;
+            for field in fields {
+                ordinary_name(&field.name)?;
+                raw_type(&field.ty)?;
             }
             Ok(())
         }
@@ -322,9 +322,9 @@ fn pattern(pat: &Pat) -> Result<(), Error> {
             Ok(())
         }
         PatBody::Record(fields) => {
-            for (name, pat) in fields {
-                ordinary_name(name)?;
-                pattern(pat)?;
+            for field in fields {
+                ordinary_name(&field.name)?;
+                pattern(&field.pat)?;
             }
             Ok(())
         }

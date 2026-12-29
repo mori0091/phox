@@ -159,7 +159,7 @@ fn host_and_module_reject_forged_entries_and_reserved_locals() {
         );
     }
 
-    let record = Expr::record(vec![("?proc_arg0".into(), Expr::int(42))]);
+    let record = Expr::record(vec![ExprField::new("?proc_arg0".into(), Expr::int(42))]);
     let access = Expr::field_access(record, "?proc_arg0");
     let (value, _) = engine.submit(&root, Submission::Host(access)).unwrap();
     assert_eq!(value.to_string(), "42");

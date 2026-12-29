@@ -24,6 +24,26 @@ pub struct Pat {
     pub body: PatBody,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PatField {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub name: String,
+    pub pat: Pat,
+}
+
+impl PatField {
+    pub fn new(name: String, pat: Pat) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, pat }
+    }
+}
+
+impl fmt::Debug for PatField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&(&self.name, &self.pat), f)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PatBody {
     Wildcard,                   // `_`
@@ -31,7 +51,7 @@ pub enum PatBody {
     Var(Symbol),                // `x`
     Con(Symbol, Vec<Pat>),      // `Cons x xs`
     Tuple(Vec<Pat>),            // `(p,)`, `(p1, p2)`
-    Record(Vec<(String, Pat)>),
+    Record(Vec<PatField>),
     Array(Vec<Pat>, Option<PatRest>), // `@[]`, `@[p, ps..]`
 }
 
@@ -65,7 +85,7 @@ impl Pat {
                 for part in parts { part.visit_bindings(visit); }
             }
             PatBody::Record(fields) => {
-                for (_, part) in fields { part.visit_bindings(visit); }
+                for field in fields { field.pat.visit_bindings(visit); }
             }
             PatBody::Array(parts, rest) => {
                 for part in parts { part.visit_bindings(visit); }
@@ -170,7 +190,7 @@ impl fmt::Display for Pat {
                 else {
                     let s: Vec<String>
                         = fields.iter()
-                                .map(|(k, v)| format!("{} = {}", k, v))
+                                .map(|field| format!("{} = {}", field.name, field.pat))
                                 .collect();
                     write!(f, "@{{ {} }}", s.join(", "))
                 }

@@ -533,15 +533,16 @@ pub fn infer_expr(
             // 各フィールドの型を推論
             let mut typed_fields = Vec::with_capacity(fields.len());
             let mut css = Vec::new();
-            for (fname, fexpr) in fields.iter_mut() {
-                let (t_field, cs) = infer_expr(phox, module, icx, fexpr)?;
-                typed_fields.push((fname.clone(), t_field));
+            for field in fields {
+                let (t_field, cs) = infer_expr(phox, module, icx, &mut field.value)?;
+                typed_fields.push((field.name.clone(), t_field));
                 css.extend(cs);
             }
             (Type::Record(typed_fields), css)
         }
 
-        ExprBody::FieldAccess(base, field) => {
+        ExprBody::FieldAccess(base, selector) => {
+            let field = &selector.name;
             let mut css = Vec::new();
             let (t_base, c_base) = infer_expr(phox, module, icx, base)?;
             css.extend(c_base);
@@ -609,7 +610,8 @@ pub fn infer_expr(
             }
         }
 
-        ExprBody::TupleAccess(base, index) => {
+        ExprBody::TupleAccess(base, selector) => {
+            let index = selector.index;
             let mut css = Vec::new();
 
             let (t_base, c_base) = infer_expr(phox, module, icx, base)?;
@@ -618,10 +620,10 @@ pub fn infer_expr(
             let mut css = solve_with_residual(phox, css)?;
             match t_base.repr(&mut phox.ctx) {
                 Type::Tuple(elems) => {
-                    if *index < elems.len() {
-                        (elems[*index].clone(), css)
+                    if index < elems.len() {
+                        (elems[index].clone(), css)
                     } else {
-                        return Err(Error::IndexOutOfBounds(*index, Type::Tuple(elems)));
+                        return Err(Error::IndexOutOfBounds(index, Type::Tuple(elems)));
                     }
                 }
                 other => {
@@ -630,7 +632,7 @@ pub fn infer_expr(
                         let p = base.clone();
                         let mut expr = Expr::block(vec![
                             Item::stmt(Stmt::Let(pat, p)),
-                            Item::expr(Expr::tuple_access(Expr::unresolved_var("t"), *index))
+                            Item::expr(Expr::tuple_access(Expr::unresolved_var("t"), index))
                         ]);
                         let (ty, cs) = infer_expr(phox, module, icx, &mut expr)
                             .map_err(|_| Error::ExpectedTuple(other))?;

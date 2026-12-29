@@ -158,8 +158,8 @@ fn apply_expr_cached(
             }
         }
         ExprBody::Record(fields) => {
-            for (_, e) in fields.iter_mut() {
-                apply_expr_cached(phox, module, cache, e)?;
+            for field in fields {
+                apply_expr_cached(phox, module, cache, &mut field.value)?;
             }
         }
         ExprBody::IndexAccess(e, i) => {
@@ -241,8 +241,8 @@ fn apply_overloaded_expr(
     apply_expr_cached(phox, module, cache, &mut body)?;
     if record {
         let ExprBody::Record(fields) = &body.body else { unreachable!() };
-        body.purity = fields.iter().fold(Some(Purity::Pure), |purity, (_, field)| {
-            Purity::combine(purity, field.purity)
+        body.purity = fields.iter().fold(Some(Purity::Pure), |purity, field| {
+            Purity::combine(purity, field.value.purity)
         });
     }
     expr.body = body.body;

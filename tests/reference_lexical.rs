@@ -3,7 +3,7 @@ use phox::api::{
 };
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, resolve_expression, ReferenceLookup, ResolutionError};
-use phox::syntax::ast::{Expr, ExprBody, Item, ItemBody, MatchArm, Pat, PatBody, PatRest, PatRestBody, Stmt};
+use phox::syntax::ast::{Expr, ExprBody, Item, ItemBody, MatchArm, Pat, PatBody, PatField, PatRest, PatRestBody, Stmt};
 
 fn root() -> Path {
     Path::absolute(vec!["__main__"])
@@ -59,8 +59,8 @@ fn symbols(expr: &Expr) -> Vec<Symbol> {
                 }
             }
             ExprBody::Record(fields) => {
-                for (_, e) in fields {
-                    visit(e, out);
+                for field in fields {
+                    visit(&field.value, out);
                 }
             }
             ExprBody::TupleAccess(e, _) | ExprBody::FieldAccess(e, _) => visit(e, out),
@@ -239,9 +239,9 @@ fn nested_pattern_spans_include_delimiters_and_internal_comments() {
     let PatBody::Record(fields) = &record.body else {
         panic!("expected record");
     };
-    assert_pattern_span(&source, fields[0].1.span, 62, "(y)");
-    assert_pattern_span(&source, fields[1].1.span, 67, "short");
-    assert_eq!(fields[1].1.body, PatBody::Var(Symbol::unresolved("short")));
+    assert_pattern_span(&source, fields[0].pat.span, 62, "(y)");
+    assert_pattern_span(&source, fields[1].pat.span, 67, "short");
+    assert_eq!(fields[1].pat.body, PatBody::Var(Symbol::unresolved("short")));
 
     assert_pattern_span(&source, array.span, 76, "@[z, tail /* rest */ ..]");
     let PatBody::Array(elements, Some(rest)) = &array.body else {
@@ -389,7 +389,7 @@ fn parsed_pattern_spans_survive_compilation_without_changing_results() {
 #[test]
 fn destructuring_and_repeated_pattern_names() {
     let pat = Pat::pat(PatBody::Tuple(vec![
-        Pat::pat(PatBody::Record(vec![("field".into(), Pat::unresolved_var("a"))])),
+        Pat::pat(PatBody::Record(vec![PatField::new("field".into(), Pat::unresolved_var("a"))])),
         Pat::pat(PatBody::Array(
             vec![Pat::unresolved_var("b")],
             Some(PatRest::rest(PatRestBody::Named(Symbol::unresolved("tail")))),
@@ -401,7 +401,7 @@ fn destructuring_and_repeated_pattern_names() {
     };
     assert_eq!(
         parts[0],
-        Pat::pat(PatBody::Record(vec![("field".into(), Pat::local_var("a"))]))
+        Pat::pat(PatBody::Record(vec![PatField::new("field".into(), Pat::local_var("a"))]))
     );
     assert_eq!(
         parts[1],

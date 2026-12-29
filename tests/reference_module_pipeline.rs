@@ -101,8 +101,8 @@ fn pattern(p: &Pat, declarations: &DeclarationIndex, counts: &mut Counts) {
             }
         }
         PatBody::Record(fields) => {
-            for (_, p) in fields {
-                pattern(p, declarations, counts);
+            for field in fields {
+                pattern(&field.pat, declarations, counts);
             }
         }
         PatBody::Wildcard | PatBody::Lit(_) => {}
@@ -179,8 +179,8 @@ fn expr(e: &Expr, declarations: &DeclarationIndex, counts: &mut Counts) {
             }
         }
         ExprBody::Record(fields) => {
-            for (_, e) in fields {
-                expr(e, declarations, counts);
+            for field in fields {
+                expr(&field.value, declarations, counts);
             }
         }
         ExprBody::FieldAccess(e, _) | ExprBody::TupleAccess(e, _) => expr(e, declarations, counts),
