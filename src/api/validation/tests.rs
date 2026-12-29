@@ -216,7 +216,7 @@ fn file_backed_validation_is_atomic_and_compiles_the_analyzed_copy() {
 
     fs::write(&file, "*let p! = proc() { 42 }; 1").unwrap();
     engine.run_items(&module, &mut items).unwrap();
-    let ItemBody::Decl(Decl::Mod(_, Some(child))) = &items[1].body else {
+    let ItemBody::Decl(Decl::Mod(ModuleDecl { items: Some(child), .. })) = &items[1].body else {
         panic!("expected the adopted file AST");
     };
     assert!(matches!(child[0].body, ItemBody::Decl(Decl::SchStarlet(_))));

@@ -8,7 +8,7 @@ use phox::module::{Path, Symbol};
 use phox::reference_resolution::{
     lookup, ReferenceLookup, ResolutionError, ResolvedItemBody as Body, TypeResolver,
 };
-use phox::syntax::ast::{Decl, ExprBody, Item, ItemBody, Lit, Pat, PatBody, Stmt};
+use phox::syntax::ast::{Decl, ExprBody, Item, ItemBody, Lit, ModuleDecl, Pat, PatBody, Stmt};
 use phox::typesys::TypeContext;
 
 fn assert_item_span(source: &str, item: &Item, span: (usize, usize), text: &str) {
@@ -34,7 +34,7 @@ fn parsed_items_span_their_syntax_without_separator_trivia() {
     for (item, (span, text)) in items.iter().zip(expected) {
         assert_item_span(source, item, span, text);
     }
-    let ItemBody::Decl(Decl::Mod(_, Some(child))) = &items[0].body else {
+    let ItemBody::Decl(Decl::Mod(ModuleDecl { items: Some(child), .. })) = &items[0].body else {
         panic!("expected inline module");
     };
     assert_eq!(child.len(), 2);
@@ -57,13 +57,23 @@ fn parsed_items_span_their_syntax_without_separator_trivia() {
 
 #[test]
 fn module_item_spans_distinguish_empty_braces_and_implicit_units() {
-    for (source, end, text, count) in [
-        ("mod child /* tail */; ()", 9, "mod child", 2),
-        ("mod child {} /* tail */; () /* unit */ ;", 12, "mod child {}", 3),
+    for (source, end, text, count, body_span) in [
+        ("mod child /* tail */; ()", 9, "mod child", 2, None),
+        ("mod child {} /* tail */; () /* unit */ ;", 12, "mod child {}", 3, Some((10, 12))),
     ] {
         let items = parse_items(source).unwrap();
         assert_eq!(items.len(), count);
-        assert!(matches!(&items[0].body, ItemBody::Decl(Decl::Mod(_, None))));
+        let ItemBody::Decl(Decl::Mod(module)) = &items[0].body else { panic!("expected module") };
+        assert!(module.items.is_none());
+        assert_eq!(module.name_span, (4, 9));
+        assert_eq!(&source[module.name_span.0..module.name_span.1], "child");
+        assert_eq!(module.body_span, body_span);
+        if let Some((start, end)) = module.body_span {
+            assert_eq!(&source[start..end], "{}");
+        }
+        let decl = Decl::Mod(module.clone());
+        assert_eq!(format!("{decl:?}"), r#"Mod("child", None)"#);
+        assert_eq!(decl.to_string(), "mod child");
         assert_item_span(source, &items[0], (0, end), text);
         let start = source.find("()").unwrap();
         assert_item_span(source, &items[1], (start, start + 2), "()");
@@ -207,10 +217,10 @@ fn resolves_inline_and_discovered_modules_using_the_same_indexes() {
     assert!(matches!(child[3].body, Body::Starlet(_)));
     assert!(matches!(inline[1].body, Body::Use(_)));
 
-    let ItemBody::Decl(Decl::Mod(_, Some(child_source))) = &items[0].body else {
+    let ItemBody::Decl(Decl::Mod(ModuleDecl { items: Some(child_source), .. })) = &items[0].body else {
         panic!("inline")
     };
-    let ItemBody::Decl(Decl::Mod(_, Some(compiled_child))) = &compiled[0].body else {
+    let ItemBody::Decl(Decl::Mod(ModuleDecl { items: Some(compiled_child), .. })) = &compiled[0].body else {
         panic!("compiled inline module")
     };
     assert_eq!(child_source.len(), child.len());
@@ -227,7 +237,7 @@ fn resolves_inline_and_discovered_modules_using_the_same_indexes() {
     assert_eq!(compiled_child.last().unwrap().span, (0, 0));
     let child_path = root.concat_str(&["child"]);
     let mut external = items.clone();
-    let ItemBody::Decl(Decl::Mod(_, body)) = &mut external[0].body else {
+    let ItemBody::Decl(Decl::Mod(ModuleDecl { items: body, .. })) = &mut external[0].body else {
         panic!("module")
     };
     *body = None;
@@ -346,5 +356,66 @@ fn core_global_projection_preserves_nested_pattern_and_rest_spans() {
         let [(pattern, value)] = arms.as_slice() else { panic!("expected one arm") };
         assert_eq!(pattern, &expected);
         assert_eq!(value, &CoreExpr::local_var(format!("?global{index}")));
+    }
+}
+
+#[test]
+fn nested_module_spans_survive_resolution_and_compilation() {
+    fn module(item: &Item) -> &ModuleDecl {
+        let ItemBody::Decl(Decl::Mod(module)) = &item.body else { panic!("expected module") };
+        module
+    }
+
+    let source = "/* é */ mod /* α */ outer /* β */ { mod /* γ */ inner { let value = 7; }; }; outer::inner::value";
+    let parsed = parse_items(source).unwrap();
+    let outer = &parsed[0];
+    let inner = &module(outer).items.as_ref().unwrap()[0];
+    assert_item_span(source, outer, (9, 79), "mod /* α */ outer /* β */ { mod /* γ */ inner { let value = 7; }; }");
+    assert_item_span(source, inner, (39, 76), "mod /* γ */ inner { let value = 7; }");
+    for (item, name_span, name, body_span, body) in [
+        (outer, (22, 27), "outer", (37, 79), "{ mod /* γ */ inner { let value = 7; }; }"),
+        (inner, (52, 57), "inner", (58, 76), "{ let value = 7; }"),
+    ] {
+        let module = module(item);
+        assert_eq!(module.name_span, name_span);
+        assert_eq!(module.body_span, Some(body_span));
+        assert_eq!(&source[name_span.0..name_span.1], name);
+        assert_eq!(&source[body_span.0..body_span.1], body);
+    }
+    let mut relocated = module(inner).clone();
+    relocated.name_span = (0, 0);
+    relocated.body_span = None;
+    assert_ne!(&relocated, module(inner));
+    let decl = Decl::Mod(module(inner).clone());
+    let relocated = Decl::Mod(relocated);
+    assert_eq!(format!("{decl:?}"), format!("{relocated:?}"));
+    assert_eq!(decl.to_string(), relocated.to_string());
+
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let mut compiled = parsed.clone();
+    let (value, _) = engine.run_items(&root, &mut compiled).unwrap();
+    assert_eq!(value.to_string(), "7");
+
+    let path = root.borrow().path();
+    let mut context = TypeContext::new();
+    let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &path, &mut context);
+    let resolved = resolver.resolve_module_tree(&parsed, &HashMap::new()).unwrap();
+    let compiled_inner = &module(&compiled[0]).items.as_ref().unwrap()[0];
+    let Body::Module { items: resolved_children, .. } = &resolved[0].body else {
+        panic!("expected resolved module");
+    };
+    for (parsed, compiled, resolved) in [
+        (outer, &compiled[0], &resolved[0]),
+        (inner, compiled_inner, &resolved_children[0]),
+    ] {
+        let Body::Module { name, name_span, body_span, .. } = &resolved.body else {
+            panic!("expected resolved module");
+        };
+        assert_eq!(resolved.span, parsed.span);
+        assert_eq!(compiled.span, parsed.span);
+        let (parsed, compiled) = (module(parsed), module(compiled));
+        assert_eq!((&compiled.name, compiled.name_span, compiled.body_span), (&parsed.name, parsed.name_span, parsed.body_span));
+        assert_eq!((name, *name_span, *body_span), (&parsed.name, parsed.name_span, parsed.body_span));
     }
 }

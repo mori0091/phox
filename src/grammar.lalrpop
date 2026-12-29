@@ -172,8 +172,19 @@ Decl: Decl = {
 }
 
 DeclMod: Decl = {
-    "mod" <m:"identifier"> <items:ModBlock> => Decl::Mod(m, items),
-    "mod" <m:"identifier"> => Decl::Mod(m, None),
+    "mod" <l:@L> <name:"identifier"> <r:@R> <body_start:@L> <items:ModBlock> <body_end:@R>
+        => Decl::Mod(ModuleDecl {
+            name,
+            name_span: (l, r),
+            body_span: Some((body_start, body_end)),
+            items,
+        }),
+    "mod" <l:@L> <name:"identifier"> <r:@R> => Decl::Mod(ModuleDecl {
+        name,
+        name_span: (l, r),
+        body_span: None,
+        items: None,
+    }),
 };
 
 ModBlock: Option<Vec<Item>> = {

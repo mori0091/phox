@@ -4,7 +4,7 @@ use phox::coreir::CoreIR;
 use phox::error::Error;
 use phox::module::{ModuleExt, Path, Symbol};
 use phox::syntax::ast::{
-    Decl, Expr, ExprBody, Item, ItemBody, OverloadState, Pat, PatBody, Purity, RawType, RawTypeBody, Stmt, TypeAnnotation, TypeAnnotationBody,
+    Decl, Expr, ExprBody, Item, ItemBody, ModuleDecl, OverloadState, Pat, PatBody, Purity, RawType, RawTypeBody, Stmt, TypeAnnotation, TypeAnnotationBody,
 };
 use phox::syntax::lexer::Lexer;
 use phox::syntax::token::Token;
@@ -535,7 +535,7 @@ fn compiled_submissions_preserve_purity_of_adopted_inline_module_items() {
     let mut items =
         parse(r"mod pure_child { *let stage2_pure_id = \x. x; stage2_pure_id 1 }; 2").unwrap();
     engine.run_items(&root, &mut items).unwrap();
-    let ItemBody::Decl(Decl::Mod(_, Some(child))) = &items[0].body else {
+    let ItemBody::Decl(Decl::Mod(ModuleDecl { items: Some(child), .. })) = &items[0].body else {
         panic!("expected a compiled inline module");
     };
     let ItemBody::Expr(expr) = &child[1].body else {

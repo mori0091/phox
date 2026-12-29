@@ -27,7 +27,7 @@ pub fn register_decl(
     decl: &mut Decl,
 ) -> Result<(), Error> {
     match decl {
-        Decl::Mod(_, _) |
+        Decl::Mod(_) |
         Decl::Use(_)    |
         Decl::Trait(_) => {
             Ok(())

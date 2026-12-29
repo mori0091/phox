@@ -10,9 +10,26 @@ use crate::module::*;
 use crate::typesys::*;
 use super::*;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ModuleDecl {
+    pub name: String,
+    pub name_span: (usize, usize),
+    pub body_span: Option<(usize, usize)>,
+    pub items: Option<Vec<Item>>,
+}
+
+impl fmt::Debug for ModuleDecl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModuleDecl")
+            .field("name", &self.name)
+            .field("items", &self.items)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Decl {
-    Mod(String, Option<Vec<Item>>), // `mod bar;`
+    Mod(ModuleDecl), // `mod bar;`
     Use(PathGlob),              // `use ::foo::bar;`
 
     RawType(RawTypeDef),        // parsed, "raw" type decl.
@@ -29,18 +46,36 @@ pub enum Decl {
     SchStarlet(Scheme<TypedStarlet>), // resolved, "annotated" *let decl.
 }
 
+impl fmt::Debug for Decl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mod(module) => f.debug_tuple("Mod").field(&module.name).field(&module.items).finish(),
+            Self::Use(value) => f.debug_tuple("Use").field(value).finish(),
+            Self::RawType(value) => f.debug_tuple("RawType").field(value).finish(),
+            Self::NamedType(value) => f.debug_tuple("NamedType").field(value).finish(),
+            Self::Trait(value) => f.debug_tuple("Trait").field(value).finish(),
+            Self::RawImpl(value) => f.debug_tuple("RawImpl").field(value).finish(),
+            Self::NamedImpl(value) => f.debug_tuple("NamedImpl").field(value).finish(),
+            Self::SchImpl(value) => f.debug_tuple("SchImpl").field(value).finish(),
+            Self::RawStarlet(value) => f.debug_tuple("RawStarlet").field(value).finish(),
+            Self::NamedStarlet(value) => f.debug_tuple("NamedStarlet").field(value).finish(),
+            Self::SchStarlet(value) => f.debug_tuple("SchStarlet").field(value).finish(),
+        }
+    }
+}
+
 impl fmt::Display for Decl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Decl::Mod(m, items) => {
+            Decl::Mod(ModuleDecl { name, items, .. }) => {
                 if let Some(items) = items {
                     let s: Vec<String> = items.iter()
                         .map(|item| format!("  {};\n", item))
                         .collect();
-                    write!(f, "mod {} {{\n{}\n}}", m, s.join("\n"))
+                    write!(f, "mod {} {{\n{}\n}}", name, s.join("\n"))
                 }
                 else {
-                    write!(f, "mod {}", m)
+                    write!(f, "mod {}", name)
                 }
             },
             Decl::Use(p)       => write!(f, "use {}", p),

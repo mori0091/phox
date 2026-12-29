@@ -1,5 +1,6 @@
 //! Standalone resolution of discovered module trees.
 use std::collections::HashMap;
+use std::fmt;
 
 use super::lexical::resolve_global_pattern;
 use super::{NamedTrait, ResolutionError, TypeParameters, TypeResolver};
@@ -21,10 +22,12 @@ pub struct ResolvedItem {
     pub constraints: Vec<Constraint>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ResolvedItemBody {
     Module {
         name: String,
+        name_span: (usize, usize),
+        body_span: Option<(usize, usize)>,
         items: Vec<ResolvedItem>,
     },
     Use(PathGlob),
@@ -34,6 +37,22 @@ pub enum ResolvedItemBody {
     Starlet(NamedStarlet),
     Stmt(Stmt),
     Expr(Expr),
+}
+
+impl fmt::Debug for ResolvedItemBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Module { name, items, .. } => f.debug_struct("Module")
+                .field("name", name).field("items", items).finish(),
+            Self::Use(value) => f.debug_tuple("Use").field(value).finish(),
+            Self::Type(value) => f.debug_tuple("Type").field(value).finish(),
+            Self::Trait(value) => f.debug_tuple("Trait").field(value).finish(),
+            Self::Impl(value) => f.debug_tuple("Impl").field(value).finish(),
+            Self::Starlet(value) => f.debug_tuple("Starlet").field(value).finish(),
+            Self::Stmt(value) => f.debug_tuple("Stmt").field(value).finish(),
+            Self::Expr(value) => f.debug_tuple("Expr").field(value).finish(),
+        }
+    }
 }
 
 impl TypeResolver<'_> {
@@ -50,9 +69,9 @@ impl TypeResolver<'_> {
             .map(|item| {
                 let body = match &item.body {
                     ItemBody::Decl(decl) => match decl {
-                        Decl::Mod(name, inline) => {
-                            let path = self.module.concat_str(&[name]);
-                            let child_items = match inline {
+                        Decl::Mod(module) => {
+                            let path = self.module.concat_str(&[&module.name]);
+                            let child_items = match &module.items {
                                 Some(items) => items,
                                 None => modules
                                     .get(&path)
@@ -66,7 +85,9 @@ impl TypeResolver<'_> {
                                 additional_providers: Default::default(),
                             };
                             ResolvedItemBody::Module {
-                                name: name.clone(),
+                                name: module.name.clone(),
+                                name_span: module.name_span,
+                                body_span: module.body_span,
                                 items: child.resolve_module_tree(child_items, modules)?,
                             }
                         }

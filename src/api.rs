@@ -481,7 +481,7 @@ impl PhoxEngine {
     fn validate_new_declarations(&self, module: &RefModule, items: &[Item]) -> Result<(), Error> {
         let path = module.borrow().path();
         for item in items {
-            if let ItemBody::Decl(Decl::Mod(name, _)) = &item.body {
+            if let ItemBody::Decl(Decl::Mod(ModuleDecl { name, .. })) = &item.body {
                 if module.get_submod(name).is_some() {
                     return Err(Error::Message(format!("duplicate module `{}`", path.concat_str(&[name]))));
                 }

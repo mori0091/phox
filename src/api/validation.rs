@@ -64,7 +64,7 @@ impl Validator {
     fn declaration(&mut self, decl: &mut Decl) -> Result<(), Error> {
         match decl {
             // Discovery supplies the actual child ASTs separately.
-            Decl::Mod(name, _) => ordinary_name(name),
+            Decl::Mod(module) => ordinary_name(&module.name),
             Decl::Use(glob) => {
                 for (alias, path) in glob.flatten() {
                     let procedure = match path.last() {

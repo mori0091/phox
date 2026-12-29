@@ -450,7 +450,7 @@ impl PhoxEngine {
         for ((item, binding_ids), starlet_id) in items.iter_mut().zip(bindings).zip(starlet_ids) {
             // Module execution and import registration retain source order.
             match &mut item.body {
-                ItemBody::Decl(Decl::Mod(name, children)) => {
+                ItemBody::Decl(Decl::Mod(ModuleDecl { name, items: children, .. })) => {
                     module_compilation::compile_module(self, module, name, children)?;
                 }
                 ItemBody::Decl(Decl::Use(glob)) => {

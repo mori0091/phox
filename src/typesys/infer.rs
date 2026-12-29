@@ -78,7 +78,7 @@ pub fn infer_decl(
     decl: &mut Decl,
 ) -> Result<(Type, Vec<Constraint>), Error> {
     match decl {
-        Decl::Mod(_, _) |
+        Decl::Mod(_) |
         Decl::Use(_)    |
         Decl::Trait(_) => {
             Ok((Type::unit(), vec![]))

@@ -262,6 +262,7 @@ fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(self.0.join("file.phx"));
+            let _ = std::fs::remove_file(self.0.join("empty.phx"));
             let _ = std::fs::remove_dir(&self.0);
         }
     }
@@ -272,12 +273,15 @@ fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
           let marker = 1; stage3_{location}_id (match (true) {{ false => 0 }})"
         )
     };
-    std::fs::write(fixture.0.join("file.phx"), probe("file")).unwrap();
+    let file_source = format!("/* é */ {}", probe("file"));
+    let empty_source = format!("/* λ */ {}", probe("empty"));
+    std::fs::write(fixture.0.join("file.phx"), &file_source).unwrap();
+    std::fs::write(fixture.0.join("empty.phx"), &empty_source).unwrap();
 
     let root = Module::new_root(&name);
     engine.roots.add(root.clone());
     let source = format!(
-        "mod inline {{ {} }}; mod file; *let from_file! = proc() {{ file::stage3_file_mark!() }}; {}",
+        "mod inline {{ {} }}; mod file; *let from_file! = proc() {{ file::stage3_file_mark!() }}; mod empty {{ /* β */ }}; {}",
         probe("inline"), probe("root"),
     );
     let globals = engine.globals.len();
@@ -300,12 +304,34 @@ fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
         call(expression(&body(&from_file)[0])).0.ty,
         Some(Type::proc(vec![], Type::int())),
     );
-    for item in &compiled[..2] {
-        let ItemBody::Decl(Decl::Mod(_, Some(children))) = &item.body else {
+    let parsed = parse(&source).unwrap();
+    for (index, external_source) in [(0, None), (1, Some(&file_source)), (3, Some(&empty_source))] {
+        let ItemBody::Decl(Decl::Mod(original)) = &parsed[index].body else {
+            panic!("expected the parsed module AST");
+        };
+        let ItemBody::Decl(Decl::Mod(module)) = &compiled[index].body else {
             panic!("expected the compiled module AST");
         };
+        let children = module.items.as_ref().expect("compiled child items");
         inspect(children);
+        assert_eq!(compiled[index].span, parsed[index].span);
+        assert_eq!(module.name_span, original.name_span);
+        assert_eq!(module.body_span, original.body_span);
+        if let Some(external_source) = external_source {
+            assert!(original.items.is_none());
+            let external = parse(external_source).unwrap();
+            assert_eq!(children.len(), external.len());
+            assert_eq!(children[0].span.0, 9);
+            for (compiled, parsed) in children.iter().zip(external) {
+                assert_eq!(compiled.span, parsed.span);
+            }
+        }
     }
+    let ItemBody::Decl(Decl::Mod(empty)) = &compiled[3].body else { panic!("expected module") };
+    let (start, end) = empty.body_span.expect("explicit empty body");
+    assert_eq!(&source[start..end], "{ /* β */ }");
+    assert!(matches!(&compiled[1].body, ItemBody::Decl(Decl::Mod(module))
+        if module.body_span.is_none() && module.items.is_some()));
 }
 
 #[test]
