@@ -2,10 +2,47 @@ use phox::api::{parse_expr, parse_items, parse_type};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeParameters, TypeResolver};
 use phox::syntax::ast::{
-    Decl, Expr, ExprBody, ItemBody, RawStarlet, RawTrait, RawTraitHead, RawTraitMember, RawType,
+    Decl, Expr, ExprBody, ItemBody, RawStarlet, RawTrait, RawTraitHead, RawTraitMember, RawType, RawTypeBody,
     RawTypeDef, RawVariant, TypeAnnotation, Variant,
 };
 use phox::typesys::{Type, TypeContext, TypeExpr};
+
+#[test]
+fn raw_type_spans_are_syntax_metadata() {
+    use phox::api::{DeclarationIndex, ImportIndex};
+
+    let original = parse_type("a -> @[a]").unwrap();
+    let mut located = original.clone();
+    assert_eq!(located.span, (0, 0));
+    located.span = (0, 9);
+    let RawTypeBody::Fun(input, output) = &mut located.body else {
+        panic!("expected function type");
+    };
+    assert_eq!(input.span, (0, 0));
+    assert_eq!(input.body, RawTypeBody::VarName("a".into()));
+    assert_eq!(output.span, (0, 0));
+    output.span = (5, 9);
+    let RawTypeBody::Array(element) = &mut output.body else {
+        panic!("expected array type");
+    };
+    assert_eq!(element.span, (0, 0));
+    assert_eq!(element.body, RawTypeBody::VarName("a".into()));
+    element.span = (7, 8);
+    assert_ne!(located, original);
+    let cloned = located.clone();
+    assert_eq!(cloned, located);
+    assert_eq!(format!("{cloned:?}"), format!("{original:?}"));
+
+    let declarations = DeclarationIndex::default();
+    let imports = ImportIndex::default();
+    let path = Path::absolute(vec!["test"]);
+    let mut context = TypeContext::new();
+    let mut resolver = TypeResolver::new(&declarations, &imports, &path, &mut context);
+    let mut params = TypeParameters::new();
+    let expected = resolver.resolve_type(&original, &mut params).unwrap();
+    assert_eq!(resolver.resolve_type(&cloned, &mut params).unwrap(), expected);
+    assert_eq!(cloned, located);
+}
 
 #[test]
 fn resolves_types_and_declaration_bodies_without_compiler_integration() {
@@ -89,7 +126,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     );
     let head = RawTraitHead {
         name: Symbol::unresolved("Echo"),
-        params: vec![RawType::VarName("a".into())],
+        params: vec![RawType::new(RawTypeBody::VarName("a".into()))],
     };
     assert_eq!(
         resolver.resolve_head(&head, &mut params).unwrap().params,
@@ -101,7 +138,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
         .unwrap();
     assert!(matches!(record.body, ExprBody::TraitRecord(_)));
     assert!(matches!(
-        resolver.resolve_type(&RawType::ConName(Symbol::unresolved("Echo")), &mut params),
+        resolver.resolve_type(&RawType::new(RawTypeBody::ConName(Symbol::unresolved("Echo"))), &mut params),
         Err(ResolutionError::Unknown(_))
     ));
     let mut invalid = raw_impl(&items);
@@ -120,7 +157,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
         imported.head.name,
         Symbol::Unique(module.concat_str(&["library", "Remote"]))
     );
-    let wrapped = RawType::ConName(Symbol::Unresolved(Path::relative(vec!["lib", "Wrapped"])));
+    let wrapped = RawType::new(RawTypeBody::ConName(Symbol::Unresolved(Path::relative(vec!["lib", "Wrapped"]))));
     assert_eq!(
         resolver.resolve_type(&wrapped, &mut params).unwrap(),
         Type::Con(Symbol::Unique(module.concat_str(&["library", "Wrapped"])))
@@ -128,9 +165,9 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
 
     // An impl shares variables between its head and all member expressions.
     let mut raw = raw_impl(&items);
-    raw.params = vec![RawType::VarName("a".into())];
+    raw.params = vec![RawType::new(RawTypeBody::VarName("a".into()))];
     let mut annotated = Expr::unit();
-    annotated.ty_annotated = Some(TypeAnnotation::Raw(RawType::VarName("a".into())));
+    annotated.ty_annotated = Some(TypeAnnotation::Raw(RawType::new(RawTypeBody::VarName("a".into()))));
     raw.members[0].expr = Box::new(annotated.clone());
     raw.members[1].expr = Box::new(parse_expr("@{ Echo a }").unwrap());
     let first = resolver.resolve_impl(&raw).unwrap();
@@ -180,13 +217,13 @@ fn resolves_nested_type_shapes_with_shared_variables() {
     let mut context = TypeContext::new();
     let mut resolver = TypeResolver::new(&declarations, &imports, &module, &mut context);
     let mut params = TypeParameters::new();
-    let raw = RawType::Record(vec![(
+    let raw = RawType::new(RawTypeBody::Record(vec![(
         "field".into(),
-        RawType::Tuple(vec![
-            RawType::VarName("a".into()),
-            RawType::Array(Box::new(RawType::VarName("a".into()))),
-        ]),
-    )]);
+        RawType::new(RawTypeBody::Tuple(vec![
+            RawType::new(RawTypeBody::VarName("a".into())),
+            RawType::new(RawTypeBody::Array(Box::new(RawType::new(RawTypeBody::VarName("a".into()))))),
+        ])),
+    )]));
     let ty = resolver.resolve_type(&raw, &mut params).unwrap();
     let a = Type::Var(params["a"]);
     assert_eq!(
@@ -205,8 +242,8 @@ fn declaration_parameter_scopes_are_copied() {
     let module = Path::absolute(vec!["test"]);
     let mut context = TypeContext::new();
     let mut resolver = TypeResolver::new(&declarations, &imports, &module, &mut context);
-    let a = RawType::VarName("a".into());
-    let b = RawType::VarName("b".into());
+    let a = RawType::new(RawTypeBody::VarName("a".into()));
+    let b = RawType::new(RawTypeBody::VarName("b".into()));
     let raw = RawTypeDef {
         name: "Pair".into(),
         params: vec!["a".into()],
@@ -224,7 +261,7 @@ fn declaration_parameter_scopes_are_copied() {
     // Each constructor argument gets a copy of the declared parameter map.
     assert_ne!(args[2], args[3]);
 
-    let member_type = RawType::Fun(Box::new(a), Box::new(b));
+    let member_type = RawType::new(RawTypeBody::Fun(Box::new(a), Box::new(b)));
     let raw = RawTrait {
         name: "Example".into(),
         params: vec!["a".into()],
@@ -254,7 +291,7 @@ fn independent_starlets_and_expression_scopes_allocate_in_the_supplied_context()
     let module = Path::absolute(vec!["test"]);
     let mut context = TypeContext::new();
     let mut annotated = Expr::unit();
-    annotated.ty_annotated = Some(TypeAnnotation::Raw(RawType::VarName("a".into())));
+    annotated.ty_annotated = Some(TypeAnnotation::Raw(RawType::new(RawTypeBody::VarName("a".into()))));
     let starlet = RawStarlet {
         name: "example".into(),
         expr: Box::new(annotated.clone()),

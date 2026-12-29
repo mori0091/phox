@@ -284,19 +284,19 @@ fn validate_expression_parts(body: &ExprBody) -> Result<(), Error> {
 }
 
 fn raw_type(ty: &RawType) -> Result<(), Error> {
-    match ty {
-        RawType::Proc(..) => Err(Error::InvalidAst(
+    match &ty.body {
+        RawTypeBody::Proc(..) => Err(Error::InvalidAst(
             "internal procedure types are not allowed in source types",
         )),
-        RawType::VarName(name) => ordinary_name(name),
-        RawType::ConName(symbol) => ordinary_symbol(symbol),
-        RawType::App(a, b) | RawType::Fun(a, b) => {
+        RawTypeBody::VarName(name) => ordinary_name(name),
+        RawTypeBody::ConName(symbol) => ordinary_symbol(symbol),
+        RawTypeBody::App(a, b) | RawTypeBody::Fun(a, b) => {
             raw_type(a)?;
             raw_type(b)
         }
-        RawType::Array(ty) => raw_type(ty),
-        RawType::Tuple(types) => types.iter().try_for_each(raw_type),
-        RawType::Record(fields) => {
+        RawTypeBody::Array(ty) => raw_type(ty),
+        RawTypeBody::Tuple(types) => types.iter().try_for_each(raw_type),
+        RawTypeBody::Record(fields) => {
             for (name, ty) in fields {
                 ordinary_name(name)?;
                 raw_type(ty)?;

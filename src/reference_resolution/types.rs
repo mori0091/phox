@@ -9,7 +9,7 @@ use crate::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
 use crate::module::{Path, Symbol};
 use crate::syntax::ast::{
     Expr, ExprBody, ImplValidationError, Item, ItemBody, NamedImpl, NamedStarlet, RawImpl,
-    RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeDef, RawVariant, Stmt, TypeAnnotation,
+    RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeBody, RawTypeDef, RawVariant, Stmt, TypeAnnotation,
     TypeDef, Variant,
 };
 use crate::typesys::{TraitHead, Type, TypeContext, TypeExpr, TypeVarId};
@@ -98,29 +98,29 @@ impl<'a> TypeResolver<'a> {
         raw: &RawType,
         params: &mut TypeParameters,
     ) -> Result<Type, ResolutionError> {
-        Ok(match raw {
-            RawType::VarName(name) => {
+        Ok(match &raw.body {
+            RawTypeBody::VarName(name) => {
                 let id = *params
                     .entry(name.clone())
                     .or_insert_with(|| self.types.fresh_var_id());
                 Type::Var(id)
             }
-            RawType::ConName(symbol) => Type::Con(self.name_in(symbol, Ns::TypeConstructor)?),
-            RawType::App(a, b) => Type::app(
+            RawTypeBody::ConName(symbol) => Type::Con(self.name_in(symbol, Ns::TypeConstructor)?),
+            RawTypeBody::App(a, b) => Type::app(
                 TypeExpr::Ty(self.resolve_type(a, params)?),
                 TypeExpr::Ty(self.resolve_type(b, params)?),
             ),
-            RawType::Fun(a, b) => {
+            RawTypeBody::Fun(a, b) => {
                 Type::fun(self.resolve_type(a, params)?, self.resolve_type(b, params)?)
             }
-            RawType::Proc(..) => return Err(ResolutionError::InternalProcedureType),
-            RawType::Array(t) => Type::array(self.resolve_type(t, params)?),
-            RawType::Tuple(ts) => Type::Tuple(
+            RawTypeBody::Proc(..) => return Err(ResolutionError::InternalProcedureType),
+            RawTypeBody::Array(t) => Type::array(self.resolve_type(t, params)?),
+            RawTypeBody::Tuple(ts) => Type::Tuple(
                 ts.iter()
                     .map(|t| self.resolve_type(t, params))
                     .collect::<Result<_, _>>()?,
             ),
-            RawType::Record(fields) => Type::Record(
+            RawTypeBody::Record(fields) => Type::Record(
                 fields
                     .iter()
                     .map(|(name, t)| Ok((name.clone(), self.resolve_type(t, params)?)))

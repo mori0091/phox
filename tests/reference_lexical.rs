@@ -575,12 +575,12 @@ fn parsed_annotations_and_explicit_locals() {
 #[test]
 fn public_expression_api_resolves_raw_names_types_and_patterns() {
     use phox::api::parse_items;
-    use phox::syntax::ast::{RawTraitHead, RawType, TypeAnnotation};
+    use phox::syntax::ast::{RawTraitHead, RawType, RawTypeBody, TypeAnnotation};
 
     let mut annotation = Expr::int(1);
-    annotation.ty_annotated = Some(TypeAnnotation::Raw(RawType::ConName(
+    annotation.ty_annotated = Some(TypeAnnotation::Raw(RawType::new(RawTypeBody::ConName(
         Symbol::unresolved("MissingTypeE6d"),
-    )));
+    ))));
     let cases = [
         (Expr::unresolved_var("missing_e6d"), "missing_e6d"),
         (annotation, "MissingTypeE6d"),

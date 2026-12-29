@@ -4,7 +4,7 @@ use phox::coreir::CoreIR;
 use phox::error::Error;
 use phox::module::{ModuleExt, Path, Symbol};
 use phox::syntax::ast::{
-    Decl, Expr, ExprBody, Item, ItemBody, OverloadState, Pat, PatBody, Purity, RawType, Stmt, TypeAnnotation,
+    Decl, Expr, ExprBody, Item, ItemBody, OverloadState, Pat, PatBody, Purity, RawType, RawTypeBody, Stmt, TypeAnnotation,
 };
 use phox::syntax::lexer::Lexer;
 use phox::syntax::token::Token;
@@ -388,9 +388,9 @@ fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
 fn raw_procedure_type_is_not_accepted_as_an_ast_annotation() {
     let mut engine = test_support::engine();
     let mut expr = Expr::unit();
-    expr.ty_annotated = Some(TypeAnnotation::Raw(RawType::Array(Box::new(
-        RawType::Proc(vec![], Box::new(RawType::VarName("a".into()))),
-    ))));
+    expr.ty_annotated = Some(TypeAnnotation::Raw(RawType::new(RawTypeBody::Array(Box::new(
+        RawType::new(RawTypeBody::Proc(vec![], Box::new(RawType::new(RawTypeBody::VarName("a".into()))))),
+    )))));
     assert!(matches!(
         engine.infer_expr_scheme(&expr),
         Err(Error::InvalidAst(_))
@@ -484,7 +484,7 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
         assert!(error.contains("alias"), "{error}");
     }
 
-    let proc_type = || RawType::Proc(vec![], Box::new(RawType::VarName("a".into())));
+    let proc_type = || RawType::new(RawTypeBody::Proc(vec![], Box::new(RawType::new(RawTypeBody::VarName("a".into())))));
     for source in [
         "type Wrap a = Wrap a;",
         "trait T a { slot: a; };",
@@ -492,7 +492,7 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
         "@{T Int}",
     ] {
         let mut items = parse(source).unwrap();
-        let nested = RawType::Array(Box::new(proc_type()));
+        let nested = RawType::new(RawTypeBody::Array(Box::new(proc_type())));
         match &mut items[0].body {
             ItemBody::Decl(Decl::RawType(raw)) => {
                 let phox::syntax::ast::RawVariant::Tuple(_, fields) = &mut raw.variants[0] else {

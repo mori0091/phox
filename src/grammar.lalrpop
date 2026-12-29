@@ -245,12 +245,12 @@ pub Type: RawType = {
 };
 
 TypeFun: RawType = {
-    <l:TypeApp> "->" <r:TypeFun> => RawType::Fun(Box::new(l), Box::new(r)),
+    <l:TypeApp> "->" <r:TypeFun> => RawType::new(RawTypeBody::Fun(Box::new(l), Box::new(r))),
     TypeApp,
 };
 
 TypeApp: RawType = {
-    <f:TypeApp> <x:TypeAtom> => RawType::App(Box::new(f), Box::new(x)),
+    <f:TypeApp> <x:TypeAtom> => RawType::new(RawTypeBody::App(Box::new(f), Box::new(x))),
     TypeAtom,
 };
 
@@ -264,13 +264,13 @@ TypeAtom: RawType = {
 };
 
 TypeVar: RawType = {
-    Ident => RawType::VarName(<>),
+    Ident => RawType::new(RawTypeBody::VarName(<>)),
 };
 
 TypeCon: RawType = {
-    PathCon => RawType::ConName(Symbol::Unresolved(<>)),
-    <"()"> => RawType::ConName(Symbol::unit()), // Hmm..
-    <"@[]"> => RawType::ConName(Symbol::array()), // Hmm..
+    PathCon => RawType::new(RawTypeBody::ConName(Symbol::Unresolved(<>))),
+    <"()"> => RawType::new(RawTypeBody::ConName(Symbol::unit())), // Hmm..
+    <"@[]"> => RawType::new(RawTypeBody::ConName(Symbol::array())), // Hmm..
 };
 
 TypeParen: RawType = {
@@ -278,16 +278,16 @@ TypeParen: RawType = {
 };
 
 TypeArray: RawType = {
-    "@" "[" <ty:Type> "]" => RawType::Array(Box::new(ty)),
+    "@" "[" <ty:Type> "]" => RawType::new(RawTypeBody::Array(Box::new(ty))),
 };
 
 TypeTuple: RawType = {
-    "(" <ts:SepByComma<Type>> ")" => RawType::Tuple(ts),
+    "(" <ts:SepByComma<Type>> ")" => RawType::new(RawTypeBody::Tuple(ts)),
 };
 
 TypeRecord: RawType = {
     "@" "{" <fields:SepByComma0<TypeRecordField>> "}"
-        => RawType::Record(fields)
+        => RawType::new(RawTypeBody::Record(fields))
 };
 
 TypeRecordField: (String, RawType) = {

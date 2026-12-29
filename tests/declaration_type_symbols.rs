@@ -1,7 +1,7 @@
 use phox::api::{parse_expr, parse_type, DeclarationNamespace as Ns};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{resolve_expression, TypeParameters, TypeResolver};
-use phox::syntax::ast::{ExprBody, RawTraitHead, RawType};
+use phox::syntax::ast::{ExprBody, RawTraitHead, RawType, RawTypeBody};
 use phox::typesys::{Kind, Type, TypeContext};
 
 #[test]
@@ -81,7 +81,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
         .resolve_head(
             &RawTraitHead {
                 name: Symbol::unresolved("EchoBox"),
-                params: vec![RawType::ConName(Symbol::unresolved("Int"))],
+                params: vec![RawType::new(RawTypeBody::ConName(Symbol::unresolved("Int")))],
             },
             &mut params,
         )

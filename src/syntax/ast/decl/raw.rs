@@ -1,3 +1,4 @@
+use std::fmt;
 use crate::module::Symbol;
 use crate::syntax::ast::Expr;
 use std::collections::HashSet;
@@ -23,8 +24,27 @@ pub enum RawVariant {
 }
 
 /// 型式（まだ名前ベース）
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawType {
+    pub span: (usize, usize),
+    pub body: RawTypeBody,
+}
+
+impl RawType {
+    pub fn new(body: RawTypeBody) -> Self {
+        Self { span: (0, 0), body }
+    }
+}
+
+// Preserve the representation used by declaration display.
+impl fmt::Debug for RawType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.body, f)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum RawType {
+pub enum RawTypeBody {
     /// 型変数 (例: "a")
     VarName(String),
 
@@ -62,24 +82,24 @@ impl RawTrait {
     /// Head parameters must occur somewhere in the collection of member types.
     pub fn missing_parameters(&self) -> Vec<String> {
         fn collect(ty: &RawType, names: &mut HashSet<String>) {
-            match ty {
-                RawType::VarName(name) => { names.insert(name.clone()); }
-                RawType::ConName(_) => {}
-                RawType::App(a, b) | RawType::Fun(a, b) => {
+            match &ty.body {
+                RawTypeBody::VarName(name) => { names.insert(name.clone()); }
+                RawTypeBody::ConName(_) => {}
+                RawTypeBody::App(a, b) | RawTypeBody::Fun(a, b) => {
                     collect(a, names);
                     collect(b, names);
                 }
-                RawType::Proc(args, result) => {
+                RawTypeBody::Proc(args, result) => {
                     for arg in args {
                         collect(arg, names);
                     }
                     collect(result, names);
                 }
-                RawType::Array(ty) => collect(ty, names),
-                RawType::Tuple(types) => {
+                RawTypeBody::Array(ty) => collect(ty, names),
+                RawTypeBody::Tuple(types) => {
                     for ty in types { collect(ty, names); }
                 }
-                RawType::Record(fields) => {
+                RawTypeBody::Record(fields) => {
                     for (_, ty) in fields { collect(ty, names); }
                 }
             }
