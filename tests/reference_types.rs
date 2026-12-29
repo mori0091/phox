@@ -135,6 +135,39 @@ fn adt_variant_spans_are_syntax_metadata() {
         original.as_scheme(&resolved.name, &[])
     );
     assert_eq!(format!("{relocated:?}"), format!("{original:?}"));
+
+    let items = parse_items("type Choice a b = Both b a;").unwrap();
+    let ItemBody::Decl(Decl::RawType(raw)) = &items[0].body else { panic!("expected type") };
+    let located = resolver.resolve_type_definition(raw).unwrap();
+    let mut relocated = located.clone();
+    for param in &mut relocated.params {
+        assert_ne!(param.span, (0, 0));
+        param.span = (0, 0);
+    }
+    let VariantBody::Tuple(_, args) = &mut relocated.variants[0].body else {
+        panic!("expected a variant with arguments");
+    };
+    for arg in args.iter_mut() {
+        assert_ne!(arg.span, (0, 0));
+        arg.span = (0, 0);
+    }
+    let param_ids = |def: &phox::syntax::ast::TypeDef| {
+        def.params.iter().map(|param| param.id).collect::<Vec<_>>()
+    };
+    let ids = param_ids(&located);
+    let [a, b] = ids.as_slice() else { panic!("expected two distinct type parameters") };
+    assert_ne!(a, b);
+    assert_eq!(args.iter().map(|arg| &arg.ty).collect::<Vec<_>>(), [&Type::Var(*b), &Type::Var(*a)]);
+    assert_eq!(param_ids(&relocated), ids);
+    assert_ne!(relocated, located);
+    assert_eq!(relocated.variants[0].span, located.variants[0].span);
+    let located_scheme = located.variants[0].as_scheme(&located.name, &ids);
+    let relocated_scheme = relocated.variants[0].as_scheme(&relocated.name, &param_ids(&relocated));
+    assert_eq!(relocated_scheme, located_scheme);
+    use phox::typesys::Pretty;
+    assert_eq!(relocated_scheme.pretty(), located_scheme.pretty());
+    assert_eq!(format!("{relocated:?}"), format!("{located:?}"));
+    assert_eq!(Decl::NamedType(relocated).to_string(), Decl::NamedType(located).to_string());
 }
 
 #[test]
@@ -616,6 +649,30 @@ fn trait_head_spans_survive_resolution_and_generalization() {
     assert_eq!(resolved.span, record.span);
     let named = resolver.resolve_impl(&raw_impl).unwrap();
     assert_location(&named.head, &raw_impl.head);
+
+    let [Type::Var(first_arg), Type::Var(second_arg)] = head.head.params.as_slice() else {
+        panic!("expected two type arguments to transform");
+    };
+    assert_ne!(first_arg, second_arg);
+    let substituted_record = resolved.apply_subst(&Subst::from([(Var::Ty(*first_arg), Type::int())]));
+    let renamed_record = resolved.rename_var(&mut VarNameMap::new());
+    let mut record_ctx = phox::typesys::UnifiedContext::new();
+    record_ctx.ty = types;
+    record_ctx.ty.unify(&Type::Var(*second_arg), &Type::bool_()).unwrap();
+    let normalized_record = resolved.repr(&mut record_ctx);
+    for (transformed, expected_params) in [
+        (substituted_record, [Type::int(), Type::Var(*second_arg)]),
+        (renamed_record, [Type::Con(Symbol::local("a")), Type::Con(Symbol::local("b"))]),
+        (normalized_record, [Type::Var(*first_arg), Type::bool_()]),
+    ] {
+        let ExprBody::TraitRecord(transformed_head) = &transformed.body else {
+            panic!("expected the trait record to remain unresolved to a concrete record");
+        };
+        assert_eq!(transformed.span, record.span);
+        assert_location(transformed_head, raw_record);
+        assert_eq!(transformed_head.head.name, head.head.name);
+        assert_eq!(transformed_head.head.params, expected_params);
+    }
 
     engine.run_items(&root, &mut items).unwrap();
     let ItemBody::Decl(Decl::SchImpl(scheme)) = &items[0].body else {
