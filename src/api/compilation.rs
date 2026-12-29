@@ -485,9 +485,9 @@ impl PhoxEngine {
                     ItemBody::Decl(Decl::RawImpl(raw)) => {
                         let mut named = resolver.resolve_impl_with_providers(raw)
                             .map_err(resolution_error)?;
-                        for (member, _) in &mut named.members {
-                            let Symbol::Method(name) = member else { unreachable!() };
-                            *member = Symbol::trait_member(name.clone());
+                        for member in &mut named.members {
+                            let Symbol::Method(name) = &member.name else { unreachable!() };
+                            member.name = Symbol::trait_member(name.clone());
                         }
                         (Item::decl(Decl::NamedImpl(named)), Vec::new())
                     }

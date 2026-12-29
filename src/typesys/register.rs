@@ -97,21 +97,22 @@ use crate::reference_resolution::NamedTrait;
 /// Register an already resolved trait. Both resolution paths use the same
 /// head variables and member scheme construction.
 pub(crate) fn register_named_trait(phox: &mut PhoxEngine, module: &RefModule, named: &NamedTrait) {
-    let vars: Vec<_> = named.params.iter().copied().map(Var::Ty).collect();
+    let vars: Vec<_> = named.params.iter().map(|param| Var::Ty(param.id)).collect();
     let head = TraitHead {
         name: named.name.clone(),
-        params: named.params.iter().copied().map(Type::Var).collect(),
+        params: named.params.iter().map(|param| Type::Var(param.id)).collect(),
     };
     let Symbol::Unique(path) = &named.name else { unreachable!() };
     let name = path.last().unwrap().to_string();
     {
         let mut module = module.borrow_mut();
         module.trait_arities.insert(name.clone(), named.params.len());
-        module.trait_members.insert(name, named.members.iter().map(|(s, _)| s.to_string()).collect());
+        module.trait_members.insert(name, named.members.iter().map(|member| member.name.to_string()).collect());
     }
     let icx = &mut phox.get_infer_ctx(module);
-    for (symbol, ty) in &named.members {
-        let Symbol::Method(name) = symbol else { unreachable!() };
+    for member in &named.members {
+        let ty = &member.ty;
+        let Symbol::Method(name) = &member.name else { unreachable!() };
         // Member-local polymorphic variables are quantified together with
         // the head, but remain independent between member declarations.
         let mut member_vars: indexmap::IndexSet<Var> = vars.iter().copied().collect();

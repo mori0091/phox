@@ -146,7 +146,7 @@ fn infer_decl_named_impl(
         .ok_or(Error::UnknownTrait(named.head.head.name.clone()))?;
 
     // infer type (try)
-    for (sym, expr) in named.members.iter() {
+    for NamedImplMember { name: sym, expr, .. } in &named.members {
         let sch_tmpl = trait_sch_tmpls
             .get(&sym.to_string())
             .ok_or(Error::UnknownTraitMember(sym.pretty()))?;
@@ -164,7 +164,7 @@ fn infer_decl_named_impl(
     // infer type
     let mut css = Vec::new();
     let mut members = Vec::new();
-    for (sym, expr) in named.members.iter() {
+    for NamedImplMember { span, name_span, name: sym, expr } in &named.members {
         let sym = sym.clone();
         let mut expr = expr.repr(&mut phox.ctx);
 
@@ -182,7 +182,7 @@ fn infer_decl_named_impl(
         }
         css.extend(cs);
 
-        members.push((sym, expr, ty));
+        members.push(TypedImplMember { span: *span, name_span: *name_span, name: sym, expr, ty });
     }
 
     let residual = solve_with_residual(phox, css)?;
@@ -193,8 +193,8 @@ fn infer_decl_named_impl(
     let (requires, errors) = filter_template_residual(&mut phox.ctx, residual, &typed);
 
     solve_error(phox, errors)?;
-    for (_, expr, _) in &mut typed.members {
-        phox.freeze_overload_expression(expr)?;
+    for member in &mut typed.members {
+        phox.freeze_overload_expression(&mut member.expr)?;
     }
     let mut scheme_vars = IndexSet::new();
     typed.free_vars(&mut phox.ctx, &mut scheme_vars);

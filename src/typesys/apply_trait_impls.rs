@@ -20,7 +20,7 @@ pub(crate) fn matching_impls(
 
 pub(crate) fn impl_record_type(implementation: &TypedImpl) -> Type {
     Type::Record(implementation.members.iter()
-        .map(|(name, _, ty)| (name.to_string(), ty.clone())).collect())
+        .map(|member| (member.name.to_string(), member.ty.clone())).collect())
 }
 
 /// Instantiate the chosen impl once and solve its requirements together

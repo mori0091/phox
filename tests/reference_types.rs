@@ -326,10 +326,10 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     };
     let tr = resolver.resolve_trait_definition(raw).unwrap();
     assert_eq!(
-        tr.members[0],
+        (&tr.members[0].name, &tr.members[0].ty),
         (
-            Symbol::Method("echo".into()),
-            Type::fun(Type::Var(tr.params[0]), Type::Var(tr.params[0]))
+            &Symbol::Method("echo".into()),
+            &Type::fun(Type::Var(tr.params[0].id), Type::Var(tr.params[0].id))
         )
     );
 
@@ -338,8 +338,8 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     };
     let implementation = resolver.resolve_impl(raw).unwrap();
     assert_eq!(implementation.head.head.name, tr.name);
-    assert_eq!(implementation.members[0].0, Symbol::Method("echo".into()));
-    let ExprBody::Abs(_, body) = &implementation.members[0].1.body else {
+    assert_eq!(implementation.members[0].name, Symbol::Method("echo".into()));
+    let ExprBody::Abs(_, body) = &implementation.members[0].expr.body else {
         panic!("lambda")
     };
     assert!(matches!(body.ty_annotated, Some(TypeAnnotation { body: TypeAnnotationBody::Named(_), .. })));
@@ -411,10 +411,10 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     let first = resolver.resolve_impl(&raw).unwrap();
     let a = first.head.head.params[0].clone();
     assert_eq!(
-        first.members[0].1.ty_annotated,
+        first.members[0].expr.ty_annotated,
         Some(TypeAnnotation::new(TypeAnnotationBody::Named(a.clone())))
     );
-    let ExprBody::TraitRecord(head) = &first.members[1].1.body else {
+    let ExprBody::TraitRecord(head) = &first.members[1].expr.body else {
         panic!("record")
     };
     assert_eq!(head.head.params, vec![a.clone()]);
@@ -503,22 +503,20 @@ fn declaration_parameter_scopes_are_copied() {
     let member_type = RawType::new(RawTypeBody::Fun(Box::new(a), Box::new(b)));
     let raw = RawTrait {
         name: "Example".into(),
-        params: vec!["a".into()],
+        name_span: (0, 0),
+        params: vec![RawTypeParam::new("a".into())],
         members: ["first", "second"]
-            .map(|name| RawTraitMember {
-                name: name.into(),
-                ty: Box::new(member_type.clone()),
-            })
+            .map(|name| RawTraitMember::new(name.into(), Box::new(member_type.clone())))
             .into(),
     };
     let resolved = resolver.resolve_trait_definition(&raw).unwrap();
-    let Type::Fun(a1, b1) = &resolved.members[0].1 else {
+    let Type::Fun(a1, b1) = &resolved.members[0].ty else {
         panic!("function")
     };
-    let Type::Fun(a2, b2) = &resolved.members[1].1 else {
+    let Type::Fun(a2, b2) = &resolved.members[1].ty else {
         panic!("function")
     };
-    assert_eq!(**a1, Type::Var(resolved.params[0]));
+    assert_eq!(**a1, Type::Var(resolved.params[0].id));
     assert_eq!(a1, a2);
     assert_ne!(b1, b2);
 }
@@ -647,4 +645,106 @@ fn trait_head_spans_survive_resolution_and_generalization() {
     for transformed in [&substituted, &renamed, &normalized] {
         assert_location(&transformed.head, &raw_impl.head);
     }
+}
+
+#[test]
+fn trait_and_impl_member_spans_survive_compilation() {
+    use phox::api::DEFAULT_USER_ROOT_MODULE_NAME;
+    use phox::reference_resolution::ResolvedItemBody;
+    use phox::typesys::{ApplySubst, RenameForPretty, Repr, Subst, VarNameMap};
+
+    let source = r"/* é */ trait MemberSpan a b {
+    /* α */ take_left /* β */ : a -> b -> a /* end */;
+    take_right : a -> b -> b;
+};
+impl MemberSpan a b {
+    take_left /* γ */ = \x. \y. x /* end */;
+    take_right = \x. \y. y;
+};
+(take_left 5 true, take_right 7 false)";
+    let check = |span: (usize, usize), start: usize, text: &str| {
+        assert_eq!(span, (start, start + text.len()), "{text}");
+        assert_eq!(&source[span.0..span.1], text);
+    };
+    let parsed = parse_items(source).unwrap();
+    let ItemBody::Decl(Decl::Trait(raw_trait)) = &parsed[0].body else {
+        panic!("expected raw trait");
+    };
+    let ItemBody::Decl(Decl::RawImpl(raw_impl)) = &parsed[1].body else {
+        panic!("expected raw impl");
+    };
+    check(raw_trait.name_span, 15, "MemberSpan");
+    assert_eq!(raw_trait.params.len(), 2);
+    check(raw_trait.params[0].span, 26, "a");
+    check(raw_trait.params[1].span, 28, "b");
+
+    for (member, start, text, ty_start, ty) in [
+        (&raw_trait.members[0], 45, "take_left /* β */ : a -> b -> a", 66, "a -> b -> a"),
+        (&raw_trait.members[1], 93, "take_right : a -> b -> b", 106, "a -> b -> b"),
+    ] {
+        check(member.span, start, text);
+        check(member.name_span, start, &member.name);
+        check(member.ty.span, ty_start, ty);
+    }
+    for (member, start, text, expr_start, expr) in [
+        (&raw_impl.members[0], 148, r"take_left /* γ */ = \x. \y. x", 169, r"\x. \y. x"),
+        (&raw_impl.members[1], 194, r"take_right = \x. \y. y", 207, r"\x. \y. y"),
+    ] {
+        check(member.span, start, text);
+        check(member.name_span, start, &member.name);
+        check(member.expr.span, expr_start, expr);
+    }
+
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let mut compiled = parsed.clone();
+    let (value, _) = engine.run_items(&root, &mut compiled).unwrap();
+    assert_eq!(value.to_string(), "(5, false)");
+    let ItemBody::Decl(Decl::SchImpl(scheme)) = &compiled[1].body else {
+        panic!("expected generalized impl");
+    };
+    assert_eq!(compiled[1].span, parsed[1].span);
+
+    let path = root.borrow().path();
+    let mut ctx = TypeContext::new();
+    let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &path, &mut ctx);
+    let resolved = resolver.resolve_module_tree(&parsed, &Default::default()).unwrap();
+    let ResolvedItemBody::Trait(named_trait) = &resolved[0].body else { panic!("expected named trait") };
+    let ResolvedItemBody::Impl(named_impl) = &resolved[1].body else { panic!("expected named impl") };
+    assert_eq!(resolved[0].span, parsed[0].span);
+    assert_eq!(resolved[1].span, parsed[1].span);
+    assert_eq!(named_trait.name_span, raw_trait.name_span);
+    assert_eq!(named_trait.params.iter().map(|param| param.span).collect::<Vec<_>>(),
+        raw_trait.params.iter().map(|param| param.span).collect::<Vec<_>>());
+    assert_eq!(named_trait.members.len(), 2);
+    for (named, raw) in named_trait.members.iter().zip(&raw_trait.members) {
+        assert_eq!((named.span, named.name_span, named.ty_span), (raw.span, raw.name_span, raw.ty.span));
+    }
+    assert_eq!(named_impl.members.len(), 2);
+    for (named, raw) in named_impl.members.iter().zip(&raw_impl.members) {
+        assert_eq!((named.span, named.name_span, named.expr.span), (raw.span, raw.name_span, raw.expr.span));
+    }
+
+    let (_, instantiated) = scheme.instantiate(&mut engine.ctx);
+    let normalized = scheme.target.repr(&mut engine.ctx);
+    let renamed = scheme.target.rename_var(&mut VarNameMap::new());
+    let first = scheme.vars[0];
+    let substituted = scheme.target.apply_subst(&Subst::from([(first, Type::int())]));
+    assert_ne!(instantiated.members[0].ty, scheme.target.members[0].ty);
+    assert_ne!(substituted.members[0].ty, scheme.target.members[0].ty);
+    for implementation in [&scheme.target, &instantiated, &normalized, &renamed, &substituted] {
+        assert_eq!(implementation.members.len(), 2);
+        for (typed, raw) in implementation.members.iter().zip(&raw_impl.members) {
+            assert_eq!((typed.span, typed.name_span, typed.expr.span), (raw.span, raw.name_span, raw.expr.span));
+        }
+    }
+
+    let mut relocated = scheme.clone();
+    relocated.target.members[0].span = (0, 0);
+    relocated.target.members[0].name_span = (0, 0);
+    assert_ne!(relocated.target, scheme.target);
+    assert_eq!(relocated.pretty(), scheme.pretty());
+    assert_eq!(relocated.prettry_all(), scheme.prettry_all());
+    assert_eq!(format!("{relocated:?}"), format!("{scheme:?}"));
+    assert_eq!(relocated.target.to_string(), scheme.target.to_string());
 }

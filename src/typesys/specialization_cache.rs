@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn record_replacement_preserves_purity_without_caching_the_use_site() {
         use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
-        use crate::syntax::ast::{Decl, Item, OverloadState, TypedImpl};
+        use crate::syntax::ast::{Decl, Item, OverloadState, TypedImpl, TypedImplMember};
         use crate::typesys::{apply_items_cached, register_decl, Scheme};
 
         let mut engine = PhoxEngine::with_boot_fixture();
@@ -335,7 +335,7 @@ mod tests {
         field.ty = Some(Type::int());
         let implementation = TypedImpl {
             head: crate::syntax::ast::ResolvedTraitHead::new(head.clone()),
-            members: vec![(Symbol::local("purity_member"), field, Type::int())],
+            members: vec![TypedImplMember::new(Symbol::local("purity_member"), field, Type::int())],
         };
         register_decl(&mut engine, &root, &mut Decl::SchImpl(Scheme::mono(implementation))).unwrap();
 

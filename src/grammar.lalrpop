@@ -188,28 +188,28 @@ DeclUse: Decl = {
 // ----------------------------------------------
 // === ADT type declarations ===
 DeclType: RawTypeDef = {
-    "type" <name:AdtName> <params:AdtParam*> "=" <variants:VariantList>
+    "type" <name:AdtName> <params:TypeParamDecl*> "=" <variants:VariantList>
         => RawTypeDef {
             name: name.0.clone(),
             name_span: name.1,
             params: params,
             variants: variants,
         },
-    "type" <name:AdtName> <params:AdtParam*> "=" <array:TypeArray>
+    "type" <name:AdtName> <params:TypeParamDecl*> "=" <array:TypeArray>
         => RawTypeDef {
             name: name.0.clone(),
             name_span: name.1,
             params: params,
             variants: vec![RawVariant::new(RawVariantBody::Tuple(name.0, vec![array]))],
         },
-    "type" <name:AdtName> <params:AdtParam*> "=" <tuple:TypeTuple>
+    "type" <name:AdtName> <params:TypeParamDecl*> "=" <tuple:TypeTuple>
         => RawTypeDef {
             name: name.0.clone(),
             name_span: name.1,
             params: params,
             variants: vec![RawVariant::new(RawVariantBody::Tuple(name.0, vec![tuple]))],
         },
-    "type" <name:AdtName> <params:AdtParam*> "=" <record:TypeRecord>
+    "type" <name:AdtName> <params:TypeParamDecl*> "=" <record:TypeRecord>
         => RawTypeDef {
             name: name.0.clone(),
             name_span: name.1,
@@ -222,12 +222,8 @@ AdtName: (String, (usize, usize)) = {
     <l:@L> <name:ConIdent> <r:@R> => (name, (l, r)),
 };
 
-AdtParam: RawTypeParam = {
+TypeParamDecl: RawTypeParam = {
     <l:@L> <name:Ident> <r:@R> => RawTypeParam { name, span: (l, r) },
-};
-
-TypeParams: Vec<String> = {
-    <vars:Ident*> => vars
 };
 
 // ----------------------------------------------
@@ -319,13 +315,13 @@ TypeRecordField: (String, RawType) = {
 // ----------------------------------------------
 // === trait declarations ===
 DeclTrait: RawTrait = {
-    "trait" <name:ConIdent> <params:TypeParams> "{" <members:DeclTraitMember+> "}"
-        => RawTrait { name: name, params: params, members: members, },
+    "trait" <l:@L> <name:ConIdent> <r:@R> <params:TypeParamDecl+> "{" <members:DeclTraitMember+> "}"
+        => RawTrait { name, name_span: (l, r), params, members },
 };
 
 DeclTraitMember: RawTraitMember = {
-    <name:Ident> ":" <ty:Type> ";"
-        => RawTraitMember { name: name, ty: Box::new(ty), },
+    <l:@L> <name:Ident> <name_end:@R> ":" <ty:Type> <r:@R> ";"
+        => RawTraitMember { span: (l, r), name_span: (l, name_end), name, ty: Box::new(ty) },
 };
 
 // ----------------------------------------------
@@ -336,8 +332,8 @@ DeclImpl: RawImpl = {
 };
 
 DeclImplMember: RawImplMember = {
-    <name:Ident> "=" <expr:Expr> ";"
-        => RawImplMember { name: name, expr: Box::new(expr) },
+    <l:@L> <name:Ident> <name_end:@R> "=" <expr:Expr> <r:@R> ";"
+        => RawImplMember { span: (l, r), name_span: (l, name_end), name, expr: Box::new(expr) },
 };
 
 // ----------------------------------------------

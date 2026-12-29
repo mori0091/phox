@@ -108,7 +108,7 @@ impl Validator {
             }
             Decl::Trait(raw) => {
                 ordinary_name(&raw.name)?;
-                raw.params.iter().try_for_each(|name| ordinary_name(name))?;
+                raw.params.iter().try_for_each(|param| ordinary_name(&param.name))?;
                 for member in &raw.members {
                     ordinary_name(&member.name)?;
                     raw_type(&member.ty)?;

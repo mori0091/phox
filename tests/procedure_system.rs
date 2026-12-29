@@ -167,7 +167,7 @@ fn procedure_syntax_excludes_first_class_values_and_type_annotations() {
         "let x = foo!;",
         "m::foo!",
         "proc! {}",
-        "trait T { foo!: Int; };",
+        "trait T a { foo!: a; };",
         "impl T Int { foo! = proc() {}; };",
         "{ *let foo! = proc() {}; 1 }",
         "use ::m::foo! as foo;",

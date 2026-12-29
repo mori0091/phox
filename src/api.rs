@@ -649,7 +649,7 @@ mod trait_scope_review_tests {
                 let mut ctx = TypeContext::new();
                 let mut resolver = TypeResolver::new(&declarations, &imports, &module, &mut ctx);
                 let implementation = resolver.resolve_impl(raw).unwrap();
-                let ExprBody::Abs(_, body) = &implementation.members[0].1.body else { panic!() };
+                let ExprBody::Abs(_, body) = &implementation.members[0].expr.body else { panic!() };
                 if shadow {
                     assert!(matches!(&body.body, ExprBody::Var(Symbol::Local(name)) if name == "same"));
                 } else {

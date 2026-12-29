@@ -213,16 +213,16 @@ fn items(items: &[ResolvedItem], declarations: &DeclarationIndex, counts: &mut C
             }
             Body::Trait(tr) => {
                 symbol(&tr.name, declarations, counts);
-                for (s, t) in &tr.members {
-                    symbol(s, declarations, counts);
-                    ty(t, declarations, counts);
+                for member in &tr.members {
+                    symbol(&member.name, declarations, counts);
+                    ty(&member.ty, declarations, counts);
                 }
             }
             Body::Impl(implementation) => {
                 head(&implementation.head.head, declarations, counts);
-                for (s, e) in &implementation.members {
-                    symbol(s, declarations, counts);
-                    expr(e, declarations, counts);
+                for member in &implementation.members {
+                    symbol(&member.name, declarations, counts);
+                    expr(&member.expr, declarations, counts);
                 }
             }
             Body::Starlet(starlet) => {

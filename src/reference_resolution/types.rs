@@ -8,7 +8,7 @@ use crate::api::DeclarationId;
 use crate::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
 use crate::module::{Path, Symbol};
 use crate::syntax::ast::{
-    Expr, ExprBody, ImplValidationError, Item, ItemBody, NamedImpl, NamedStarlet, RawImpl,
+    Expr, ExprBody, ImplValidationError, Item, ItemBody, NamedImpl, NamedImplMember, NamedStarlet, RawImpl,
     RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeBody, RawTypeDef, RawVariantBody, Stmt,
     ResolvedTraitHead, TypeAnnotationBody, TypeDef, TypeParam, Variant, VariantArg, VariantBody,
 };
@@ -21,11 +21,37 @@ pub type TypeParameters = IndexMap<String, TypeVarId>;
 
 /// A trait definition with resolved member types. Member ownership is the
 /// enclosing trait's name.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NamedTrait {
     pub name: Symbol,
-    pub params: Vec<TypeVarId>,
-    pub members: Vec<(Symbol, Type)>,
+    pub name_span: (usize, usize),
+    pub params: Vec<TypeParam>,
+    pub members: Vec<NamedTraitMember>,
+}
+
+impl std::fmt::Debug for NamedTrait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NamedTrait")
+            .field("name", &self.name)
+            .field("params", &self.params)
+            .field("members", &self.members)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct NamedTraitMember {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub name: Symbol,
+    pub ty: Type,
+    pub ty_span: (usize, usize),
+}
+
+impl std::fmt::Debug for NamedTraitMember {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&(&self.name, &self.ty), f)
+    }
 }
 
 /// The type context is used only to allocate fresh variable IDs. A later type
@@ -207,17 +233,23 @@ impl<'a> TypeResolver<'a> {
                 parameters,
             });
         }
-        let (ids, params) = self.declared_params(&raw.params);
+        let names: Vec<_> = raw.params.iter().map(|param| param.name.clone()).collect();
+        let (ids, params) = self.declared_params(&names);
         let mut members = Vec::new();
         for member in &raw.members {
-            members.push((
-                Symbol::Method(member.name.clone()),
-                self.resolve_type(&member.ty, &mut params.clone())?,
-            ));
+            members.push(NamedTraitMember {
+                span: member.span,
+                name_span: member.name_span,
+                name: Symbol::Method(member.name.clone()),
+                ty: self.resolve_type(&member.ty, &mut params.clone())?,
+                ty_span: member.ty.span,
+            });
         }
         Ok(NamedTrait {
             name: self.declared_symbol(&raw.name),
-            params: ids,
+            name_span: raw.name_span,
+            params: ids.into_iter().zip(&raw.params)
+                .map(|(id, param)| TypeParam { id, span: param.span }).collect(),
             members,
         })
     }
@@ -256,7 +288,12 @@ impl<'a> TypeResolver<'a> {
                 self.expression_types(&mut expr, &mut params)?;
                 expr
             };
-            members.push((Symbol::Method(member.name.clone()), expr));
+            members.push(NamedImplMember {
+                span: member.span,
+                name_span: member.name_span,
+                name: Symbol::Method(member.name.clone()),
+                expr,
+            });
         }
         Ok(NamedImpl { head, members })
     }

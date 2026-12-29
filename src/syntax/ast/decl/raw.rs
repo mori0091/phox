@@ -30,6 +30,12 @@ pub struct RawTypeParam {
     pub span: (usize, usize),
 }
 
+impl RawTypeParam {
+    pub fn new(name: String) -> Self {
+        Self { name, span: (0, 0) }
+    }
+}
+
 impl fmt::Debug for RawTypeParam {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&self.name, f)
@@ -118,12 +124,24 @@ pub enum RawTypeBody {
 }
 
 // ----------------------------------------------
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTrait {
     pub name: String,
-    pub params: Vec<String>,
+    pub name_span: (usize, usize),
+    pub params: Vec<RawTypeParam>,
     pub members: Vec<RawTraitMember>,
 }
+
+impl fmt::Debug for RawTrait {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawTrait")
+            .field("name", &self.name)
+            .field("params", &self.params)
+            .field("members", &self.members)
+            .finish()
+    }
+}
+
 
 impl RawTrait {
     /// Head parameters must occur somewhere in the collection of member types.
@@ -156,15 +174,34 @@ impl RawTrait {
         for member in &self.members {
             collect(&member.ty, &mut used);
         }
-        self.params.iter().filter(|name| !used.contains(*name)).cloned().collect()
+        self.params.iter().filter(|param| !used.contains(&param.name))
+            .map(|param| param.name.clone()).collect()
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RawTraitMember{
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawTraitMember {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
     pub name: String,
     pub ty: Box<RawType>,
 }
+
+impl RawTraitMember {
+    pub fn new(name: String, ty: Box<RawType>) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, ty }
+    }
+}
+
+impl fmt::Debug for RawTraitMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawTraitMember")
+            .field("name", &self.name)
+            .field("ty", &self.ty)
+            .finish()
+    }
+}
+
 
 // ----------------------------------------------
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -173,11 +210,29 @@ pub struct RawImpl {
     pub members: Vec<RawImplMember>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawImplMember {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
     pub name: String,
     pub expr: Box<Expr>,
 }
+
+impl RawImplMember {
+    pub fn new(name: String, expr: Box<Expr>) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, expr }
+    }
+}
+
+impl fmt::Debug for RawImplMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawImplMember")
+            .field("name", &self.name)
+            .field("expr", &self.expr)
+            .finish()
+    }
+}
+
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ImplValidationError {
@@ -188,7 +243,7 @@ pub enum ImplValidationError {
 }
 
 impl std::fmt::Display for ImplValidationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Arity { expected, actual } => write!(f, "expected {expected} type arguments, got {actual}"),
             Self::UnknownMember(name) => write!(f, "unknown member `{name}`"),

@@ -38,10 +38,10 @@ fn instantiate_impl(
             constraints.push(crate::typesys::Constraint::type_eq(&impl_record_type(implementation), ty));
         }
         if let Some((member, ty)) = member_type {
-            let (_, _, actual) = implementation.members.iter()
-                .find(|(name, _, _)| name == member)
+            let actual = implementation.members.iter()
+                .find(|entry| &entry.name == member)
                 .expect("selected impl contains the declared member");
-            constraints.push(Constraint::type_eq(actual, ty));
+            constraints.push(Constraint::type_eq(&actual.ty, ty));
         }
         constraints
     }).map_err(CandidateApplicationError::Type)?;
@@ -107,13 +107,13 @@ impl PreparedApplication {
             Self::Starlet { candidate, expected } => Ok(apply_one(engine, &candidate, &expected)?.expression),
             Self::Method { template, head, member, expected } => {
                 let implementation = instantiate_impl(engine, &template, &head, None, Some((&member, &expected)))?;
-                implementation.members.into_iter().find(|(name, _, _)| *name == member)
-                    .map(|(_, expr, _)| expr).ok_or(CandidateApplicationError::NoMatchingCandidate)
+                implementation.members.into_iter().find(|entry| entry.name == member)
+                    .map(|entry| entry.expr).ok_or(CandidateApplicationError::NoMatchingCandidate)
             }
             Self::Record { template, head, expected } => {
                 let implementation = instantiate_impl(engine, &template, &head, Some(&expected), None)?;
                 Ok(Expr::record(implementation.members.into_iter()
-                    .map(|(name, expression, _)| (name.to_string(), expression)).collect()))
+                    .map(|member| (member.name.to_string(), member.expr)).collect()))
             }
         }
     }
@@ -130,8 +130,8 @@ impl PreparedApplication {
             }
             Self::Method { template, head, member, expected } => {
                 let scheme = template.scheme_ref();
-                let actual = scheme.target.members.iter().find(|(s, _, _)| s == member)
-                    .expect("selected impl contains the declared member").2.clone();
+                let actual = scheme.target.members.iter().find(|entry| &entry.name == member)
+                    .expect("selected impl contains the declared member").ty.clone();
                 validate_impl(engine, scheme, head, Some((actual, expected.clone())))
             }
             Self::Record { template, head, expected } =>
@@ -235,10 +235,11 @@ fn apply_one(
                 .clone();
             let member = Symbol::trait_member(name);
             let implementation = select_impl(engine, &head, None, Some((&member, expected)))?;
-            let (_, expression, _) = implementation
+            let expression = implementation
                 .members
                 .into_iter()
-                .find(|(symbol, _, _)| symbol == &member)
+                .find(|entry| entry.name == member)
+                .map(|entry| entry.expr)
                 .ok_or_else(|| CandidateApplicationError::InvalidCandidate(id.clone()))?;
             Ok(AppliedOverload {
                 id: id.clone(),
@@ -354,7 +355,7 @@ impl PhoxEngine {
             implementation
                 .members
                 .into_iter()
-                .map(|(name, expression, _)| (name.to_string(), expression))
+                .map(|member| (member.name.to_string(), member.expr))
                 .collect(),
         ))
     }

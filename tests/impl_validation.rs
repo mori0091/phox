@@ -16,7 +16,14 @@ fn raw_impl(source: &str) -> RawImpl {
 #[test]
 fn trait_syntax_requires_at_least_one_member() {
     assert!(parse_items("trait EmptyE3 a { };").is_err());
-    assert!(parse_items("trait NoParamsE3 { value_e3 : Int; };").is_ok());
+}
+
+#[test]
+fn trait_declarations_require_type_parameters() {
+    assert!(parse_items("trait NoParamsE3 { value_e3 : Int; };").is_err());
+    assert!(parse_items("trait OneE3 a { value_e3 : a; };").is_ok());
+    assert!(parse_items("trait TwoE3 a b { value_e3 : a -> b; };").is_ok());
+    assert!(parse_items("type FlagE3 = OnE3 | OffE3;").is_ok());
     assert!(parse_items("impl NoParamsE3 { value_e3 = 1; };").is_err());
     assert!(parse_items("impl OneE3 { value_e3 = 1; };").is_err());
 }
