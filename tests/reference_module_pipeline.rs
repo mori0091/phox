@@ -85,9 +85,9 @@ fn head(h: &TraitHead, declarations: &DeclarationIndex, counts: &mut Counts) {
 
 fn pattern(p: &Pat, declarations: &DeclarationIndex, counts: &mut Counts) {
     match &p.body {
-        PatBody::Var(s) => symbol(s, declarations, counts),
+        PatBody::Var(s) => symbol(&s.value, declarations, counts),
         PatBody::Con(s, ps) => {
-            symbol(s, declarations, counts);
+            symbol(&s.value, declarations, counts);
             for p in ps {
                 pattern(p, declarations, counts);
             }
@@ -97,7 +97,7 @@ fn pattern(p: &Pat, declarations: &DeclarationIndex, counts: &mut Counts) {
                 pattern(p, declarations, counts);
             }
             if let PatBody::Array(_, Some(PatRest { body: PatRestBody::Named(s), .. })) = &p.body {
-                symbol(s, declarations, counts);
+                symbol(&s.value, declarations, counts);
             }
         }
         PatBody::Record(fields) => {
@@ -125,9 +125,9 @@ fn expr(e: &Expr, declarations: &DeclarationIndex, counts: &mut Counts) {
         None => {}
     }
     match &e.body {
-        ExprBody::Var(s) => symbol(s, declarations, counts),
+        ExprBody::Var(s) => symbol(&s.value, declarations, counts),
         ExprBody::Con(s, es) => {
-            symbol(s, declarations, counts);
+            symbol(&s.value, declarations, counts);
             for e in es {
                 expr(e, declarations, counts);
             }
@@ -294,10 +294,7 @@ fn resolves_complete_module_tree_without_raw_references() {
     let ExprBody::App(method, _) = &body.body else {
         panic!("application")
     };
-    let ExprBody::Var(Symbol::WithCandidates {
-        declarations: methods,
-        ..
-    }) = &method.body
+    let ExprBody::Var(phox::syntax::ast::NameOccurrence { value: Symbol::WithCandidates { declarations: methods, .. }, .. }) = &method.body
     else {
         panic!("method")
     };
@@ -322,10 +319,7 @@ fn resolves_complete_module_tree_without_raw_references() {
     let ExprBody::App(function, _) = &chosen.body else {
         panic!("application")
     };
-    let ExprBody::Var(Symbol::WithCandidates {
-        declarations: starlets,
-        ..
-    }) = &function.body
+    let ExprBody::Var(phox::syntax::ast::NameOccurrence { value: Symbol::WithCandidates { declarations: starlets, .. }, .. }) = &function.body
     else {
         panic!("Starlet")
     };
@@ -357,7 +351,7 @@ fn resolves_complete_module_tree_without_raw_references() {
     let Body::Stmt(Stmt::Let(_, unpack)) = &resolved[4].body else {
         panic!("unpack")
     };
-    let ExprBody::Abs(Pat { body: PatBody::Con(Symbol::Unique(path), _), .. }, _) = &unpack.body else {
+    let ExprBody::Abs(Pat { body: PatBody::Con(phox::syntax::ast::NameOccurrence { value: Symbol::Unique(path), .. }, _), .. }, _) = &unpack.body else {
         panic!("constructor pattern")
     };
     assert_eq!(*path, model.concat_str(&["Boxed"]));

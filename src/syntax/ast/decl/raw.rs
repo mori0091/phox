@@ -1,6 +1,6 @@
 use std::fmt;
 use crate::module::Symbol;
-use crate::syntax::ast::Expr;
+use crate::syntax::ast::{Expr, NameOccurrence};
 use std::collections::HashSet;
 
 // ----------------------------------------------
@@ -119,10 +119,10 @@ impl fmt::Debug for RawTypeField {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RawTypeBody {
     /// 型変数 (例: "a")
-    VarName(String),
+    VarName(NameOccurrence<String>),
 
     /// 型コンストラクタ (例: "Int", "Option")
-    ConName(Symbol),
+    ConName(NameOccurrence<Symbol>),
 
     /// 型適用 (例: "Option a", "Result a b")
     App(Box<RawType>, Box<RawType>),
@@ -168,7 +168,7 @@ impl RawTrait {
     pub fn missing_parameters(&self) -> Vec<String> {
         fn collect(ty: &RawType, names: &mut HashSet<String>) {
             match &ty.body {
-                RawTypeBody::VarName(name) => { names.insert(name.clone()); }
+                RawTypeBody::VarName(name) => { names.insert(name.value.clone()); }
                 RawTypeBody::ConName(_) => {}
                 RawTypeBody::App(a, b) | RawTypeBody::Fun(a, b) => {
                     collect(a, names);

@@ -193,14 +193,14 @@ pub enum ExprBody {
     Lit(Lit),
     Abs(Pat, Box<Expr>),
     Builtin(Builtin),
-    Con(Symbol, Vec<Expr>),
+    Con(NameOccurrence<Symbol>, Vec<Expr>),
     Array(Vec<Expr>),             // ex. `@[1,2,3]`
     Tuple(Vec<Expr>),             // ex. `(1,)`, `(1, true, ())`
     RawTraitRecord(RawTraitHead), // ex. `@{ Eq Int }`
     TraitRecord(ResolvedTraitHead),       //
     Record(Vec<ExprField>),  // ex. `@{ x:a, y:b }`
 
-    Var(Symbol),
+    Var(NameOccurrence<Symbol>),
     App(Box<Expr>, Box<Expr>),
     Proc(Vec<Pat>, Box<Expr>),
     ProcCall(Box<Expr>, Vec<Expr>),
@@ -274,13 +274,17 @@ impl Expr {
         Expr { span:(0,0), body: e, ty: None, ty_annotated: None, overload: None, purity: None }
     }
     pub fn local_var<S: Into<String>>(s: S) -> Self {
-        Expr::expr(ExprBody::Var(Symbol::local(s)))
+        Expr::expr(ExprBody::Var(NameOccurrence::new(Symbol::local(s))))
     }
     pub fn unresolved_var<S: Into<String>>(s: S) -> Self {
-        Expr::expr(ExprBody::Var(Symbol::unresolved(s)))
+        Expr::expr(ExprBody::Var(NameOccurrence::new(Symbol::unresolved(s))))
     }
+    pub(crate) fn var_at(symbol: Symbol, start: usize, end: usize) -> Self {
+        Expr::expr(ExprBody::Var(NameOccurrence::at(symbol, start, end))).with_span(start, end)
+    }
+
     pub fn unresolved_qvar(path: Path) -> Self {
-        Expr::expr(ExprBody::Var(Symbol::Unresolved(path)))
+        Expr::expr(ExprBody::Var(NameOccurrence::new(Symbol::Unresolved(path))))
     }
     pub fn app(f: Expr, x: Expr) -> Self {
         Expr::expr(ExprBody::App(Box::new(f), Box::new(x)))
@@ -302,7 +306,7 @@ impl Expr {
         Expr::expr(ExprBody::Builtin(f))
     }
     pub fn con(name: Symbol, es: Vec<Expr>) -> Self {
-        Expr::expr(ExprBody::Con(name, es))
+        Expr::expr(ExprBody::Con(NameOccurrence::new(name), es))
     }
     pub fn if_(e1: Expr, e2: Expr, e3: Expr) -> Self {
         Expr::expr(ExprBody::If(Box::new(e1), Box::new(e2), Box::new(e3)))
@@ -488,7 +492,7 @@ impl Repr for Expr {
             ExprBody::Builtin(_) => { self.clone() }
             ExprBody::Con(name, es) => {
                 let es = es.iter().map(|e| e.repr(ctx)).collect();
-                Expr::con(name.clone(), es)
+                Expr::expr(ExprBody::Con(name.clone(), es))
             }
             ExprBody::Array(es) => {
                 let es = es.iter().map(|e| e.repr(ctx)).collect();
@@ -587,7 +591,7 @@ impl ApplySubst for Expr {
             ExprBody::Builtin(_) => { self.clone() }
             ExprBody::Con(name, es) => {
                 let es = es.iter().map(|e| e.apply_subst(subst)).collect();
-                Expr::con(name.clone(), es)
+                Expr::expr(ExprBody::Con(name.clone(), es))
             }
             ExprBody::Array(es) => {
                 let es = es.iter().map(|e| e.apply_subst(subst)).collect();
@@ -644,7 +648,7 @@ impl fmt::Display for Expr {
         match &self.body {
             ExprBody::Lit(a)            => write!(f, "{}", a),
             // ExprBody::Var(x)            => write!(f, "{}", x),
-            ExprBody::Var(x)            => write!(f, "{}", x.pretty()),
+            ExprBody::Var(x)            => write!(f, "{}", x.value.pretty()),
             ExprBody::Abs(x, e)         => write!(f, "λ{}.{}", x, e),
             ExprBody::App(e1, e2) => {
                 match e2.body {
@@ -662,7 +666,7 @@ impl fmt::Display for Expr {
             }
             ExprBody::ProcCall(callee, args) => {
                 let args: Vec<_> = args.iter().map(ToString::to_string).collect();
-                if let ExprBody::Var(Symbol::Unresolved(path)) = &callee.body {
+                if let ExprBody::Var(NameOccurrence { value: Symbol::Unresolved(path), .. }) = &callee.body {
                     write!(f, "{}({})", path.pretty(), args.join(", "))
                 } else {
                     write!(f, "{}({})", callee, args.join(", "))
@@ -679,7 +683,7 @@ impl fmt::Display for Expr {
             ExprBody::Builtin(b) => write!(f, "{:?}", b),
             ExprBody::Con(name, args) => {
                 if args.is_empty() {
-                    write!(f, "{name}")
+                    write!(f, "{}", name.value)
                 }
                 else {
                     // 引数が複雑なら括弧を付ける
@@ -690,7 +694,7 @@ impl fmt::Display for Expr {
                             _ => format!("({})", v),
                         }
                     }).collect();
-                    write!(f, "{} {}", name, inner.join(" "))
+                    write!(f, "{} {}", name.value, inner.join(" "))
                 }
             }
             ExprBody::Tuple(es) => {
@@ -812,7 +816,7 @@ impl RenameForPretty for Expr {
             ExprBody::Builtin(_) => { self.clone() }
             ExprBody::Con(name, es) => {
                 let es = es.iter().map(|e| e.rename_var(map)).collect();
-                Expr::con(name.clone(), es)
+                Expr::expr(ExprBody::Con(name.clone(), es))
             }
             ExprBody::Array(es) => {
                 let es = es.iter().map(|e| e.rename_var(map)).collect();

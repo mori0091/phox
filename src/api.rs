@@ -651,10 +651,10 @@ mod trait_scope_review_tests {
                 let implementation = resolver.resolve_impl(raw).unwrap();
                 let ExprBody::Abs(_, body) = &implementation.members[0].expr.body else { panic!() };
                 if shadow {
-                    assert!(matches!(&body.body, ExprBody::Var(Symbol::Local(name)) if name == "same"));
+                    assert!(matches!(&body.body, ExprBody::Var(NameOccurrence { value: Symbol::Local(name), .. }) if name == "same"));
                 } else {
                     let ExprBody::App(function, _) = &body.body else { panic!() };
-                    let ExprBody::Var(Symbol::WithCandidates { declarations: ids, .. }) = &function.body else { panic!() };
+                    let ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { declarations: ids, .. }, .. }) = &function.body else { panic!() };
                     assert_eq!(ids.len(), expected_count);
                     assert!(ids.iter().any(|id| id.module == root.concat_str(&["aa"])));
                     assert!(ids.iter().any(|id| id.module == root.concat_str(&["bb"])));

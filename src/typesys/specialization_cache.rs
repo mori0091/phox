@@ -209,9 +209,9 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
         pat.visit_bindings(&mut |s| { bound.insert(s.clone()); });
     }
     match &expr.body {
-        ExprBody::Var(s) => match s {
+        ExprBody::Var(s) => match &s.value {
             Symbol::Unique(_) => true,
-            Symbol::Local(_) => bound.contains(s),
+            Symbol::Local(_) => bound.contains(&s.value),
             _ => false,
         },
         ExprBody::Abs(p, body) => {
@@ -262,7 +262,7 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
         ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) =>
             closed_expr(a, bound, open_metadata) && closed_expr(b, bound, open_metadata),
         ExprBody::If(a, b, c) => closed_expr(a, bound, open_metadata) && closed_expr(b, bound, open_metadata) && closed_expr(c, bound, open_metadata),
-        ExprBody::Con(s, es) => matches!(s, Symbol::Unique(_)) && es.iter().all(|e| closed_expr(e, bound, open_metadata)),
+        ExprBody::Con(s, es) => matches!(s.value, Symbol::Unique(_)) && es.iter().all(|e| closed_expr(e, bound, open_metadata)),
         ExprBody::Array(es) | ExprBody::Tuple(es) => es.iter().all(|e| closed_expr(e, bound, open_metadata)),
         ExprBody::Record(fields) => fields.iter().all(|field| closed_expr(&field.value, bound, open_metadata)),
         ExprBody::TupleAccess(e, _) | ExprBody::FieldAccess(e, _) => closed_expr(e, bound, open_metadata),
@@ -274,6 +274,7 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
 #[cfg(all(test, feature = "test-fixtures"))]
 mod tests {
     use super::*;
+    use crate::syntax::ast::NameOccurrence;
     use crate::api::PhoxEngine;
     use crate::syntax::ast::PatBody;
     #[test]
@@ -281,14 +282,14 @@ mod tests {
         let parameter = Symbol::local("parameter");
         let captured = Symbol::local("captured");
         let procedure = |symbol| Expr::proc(
-            vec![Pat::pat(PatBody::Var(parameter.clone()))],
-            Expr::expr(ExprBody::Var(symbol)),
+            vec![Pat::pat(PatBody::Var(NameOccurrence::new(parameter.clone())))],
+            Expr::expr(ExprBody::Var(NameOccurrence::new(symbol))),
         );
         let closed = procedure(parameter.clone());
         let open = procedure(captured.clone());
         let call = Expr::proc_call(
             closed.clone(),
-            vec![Expr::expr(ExprBody::Var(captured))],
+            vec![Expr::expr(ExprBody::Var(NameOccurrence::new(captured)))],
         );
 
         assert!(closed_expr(&closed, &HashSet::new(), &mut false));
@@ -506,8 +507,21 @@ mod tests {
                                 assert_eq!(span, expected);
                                 assert_eq!(&definitions[span.0..span.1], text);
                             }
-                            assert_eq!(child.body, PatBody::Var(Symbol::local("head")));
-                            assert_eq!(rest.body, PatRestBody::Named(Symbol::local("tail")));
+                            let (PatBody::Var(head), PatBody::Var(original_head)) = (&child.body, &original_child.body)
+                            else { panic!("expected head binder") };
+                            let (PatRestBody::Named(tail), PatRestBody::Named(original_tail)) = (&rest.body, &original_rest.body)
+                            else { panic!("expected named rest") };
+                            let (ExprBody::Var(reference), ExprBody::Var(original_reference)) = (&arm.expr.body, &original_arm.expr.body)
+                            else { panic!("expected reference to head") };
+                            for (name, original, spelling) in [
+                                (head, original_head, "head"),
+                                (tail, original_tail, "tail"),
+                                (reference, original_reference, "head"),
+                            ] {
+                                assert_eq!(name.value, Symbol::local(spelling));
+                                assert_eq!(name.span, original.span);
+                                assert_eq!(&definitions[name.span.0..name.span.1], spelling);
+                            }
                             assert_eq!(arm.expr.ty, Some(Type::int()));
                             let annotation = arm.expr.ty_annotated.as_ref().unwrap();
                             let original_annotation = original_arm.expr.ty_annotated.as_ref().unwrap();
@@ -517,8 +531,11 @@ mod tests {
                             assert_eq!(&definitions[annotation.span.0..annotation.span.1], ": Int");
                         }
                     } else {
-                        assert!(matches!(starlet.body, ExprBody::Var(_)));
-                        assert!(matches!(method.body, ExprBody::Var(_)));
+                        for (expr, spelling) in [(starlet, "span_star"), (method, "span_member")] {
+                            let ExprBody::Var(name) = &expr.body else { panic!("expected original reference") };
+                            assert_eq!(name.span, expr.span);
+                            assert_eq!(&source[name.span.0..name.span.1], spelling);
+                        }
                         assert!(matches!(record.body, ExprBody::RawTraitRecord(_)));
                     }
                 }

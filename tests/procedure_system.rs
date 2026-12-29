@@ -4,7 +4,7 @@ use phox::coreir::CoreIR;
 use phox::error::Error;
 use phox::module::{ImportAlias, ModuleExt, Path, PathGlob, PathGlobLeaf, PathGlobNode, PathGlobNodeBody, Symbol};
 use phox::syntax::ast::{
-    Decl, Expr, ExprBody, Item, ItemBody, ModuleDecl, OverloadState, Pat, PatBody, Purity, RawType, RawTypeBody, Stmt, TypeAnnotation, TypeAnnotationBody,
+    Decl, Expr, ExprBody, Item, ItemBody, ModuleDecl, NameOccurrence, OverloadState, Pat, PatBody, Purity, RawType, RawTypeBody, Stmt, TypeAnnotation, TypeAnnotationBody,
 };
 use phox::syntax::lexer::Lexer;
 use phox::syntax::token::Token;
@@ -131,7 +131,7 @@ fn parses_calls_in_shared_expression_grammar_and_procedure_imports() {
     };
     assert_eq!(
         callee.body,
-        ExprBody::Var(Symbol::Unresolved(Path::absolute(vec!["m", "outer!"])))
+        ExprBody::Var(NameOccurrence { value: Symbol::Unresolved(Path::absolute(vec!["m", "outer!"])), span: (0, 11) })
     );
     assert_eq!(callee.span, (0, "::m::outer!".len()));
     assert_eq!(args.len(), 2);
@@ -331,7 +331,7 @@ fn direct_procedure_references_are_rejected_before_resolution() {
             declarations: vec![],
         },
     ] {
-        let expr = Expr::expr(ExprBody::Var(symbol));
+        let expr = Expr::expr(ExprBody::Var(NameOccurrence::new(symbol)));
         let mut items = vec![Item::expr(expr)];
         assert!(matches!(
             engine.run_items(&root, &mut items),
@@ -389,7 +389,7 @@ fn raw_procedure_type_is_not_accepted_as_an_ast_annotation() {
     let mut engine = test_support::engine();
     let mut expr = Expr::unit();
     expr.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::Array(Box::new(
-        RawType::new(RawTypeBody::Proc(vec![], Box::new(RawType::new(RawTypeBody::VarName("a".into()))))),
+        RawType::new(RawTypeBody::Proc(vec![], Box::new(RawType::new(RawTypeBody::VarName(NameOccurrence::new("a".into())))))),
     ))))));
     assert!(matches!(
         engine.infer_expr_scheme(&expr),
@@ -442,9 +442,9 @@ fn direct_ast_cannot_use_procedures_as_values_or_in_ordinary_positions() {
         Expr::int(1),
         Expr::abs(Pat::pat(PatBody::Wildcard), Expr::unit()),
         Expr::app(Expr::unresolved_var("f"), Expr::unit()),
-        Expr::expr(ExprBody::Var(Symbol::Unique(Path::absolute(vec![
+        Expr::expr(ExprBody::Var(NameOccurrence::new(Symbol::Unique(Path::absolute(vec![
             "m", "q!",
-        ])))),
+        ]))))),
     ] {
         let call = Expr::proc_call(callee, vec![]);
         let item = starlet("work!", Expr::proc(vec![], body(call)));
@@ -489,7 +489,7 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
         assert!(error.contains("alias"), "{error}");
     }
 
-    let proc_type = || RawType::new(RawTypeBody::Proc(vec![], Box::new(RawType::new(RawTypeBody::VarName("a".into())))));
+    let proc_type = || RawType::new(RawTypeBody::Proc(vec![], Box::new(RawType::new(RawTypeBody::VarName(NameOccurrence::new("a".into()))))));
     for source in [
         "type Wrap a = Wrap a;",
         "trait T a { slot: a; };",
@@ -591,7 +591,8 @@ fn specialized_calls_lower_to_scoped_strict_bindings() {
         let CoreExpr::Let(Pat { body: PatBody::Var(name), .. }, argument, tail) = *body else {
             panic!("expected an argument binding")
         };
-        assert_eq!(name, Symbol::local(format!("?proc_arg{index}")));
+        assert_eq!(name.value, Symbol::local(format!("?proc_arg{index}")));
+        assert_eq!(name.span, (0, 0));
         assert!(matches!(*argument, CoreExpr::Lit(phox::vm::Lit::Int(n)) if n == value));
         body = tail;
     }

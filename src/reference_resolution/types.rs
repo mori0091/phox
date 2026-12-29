@@ -127,11 +127,11 @@ impl<'a> TypeResolver<'a> {
         Ok(match &raw.body {
             RawTypeBody::VarName(name) => {
                 let id = *params
-                    .entry(name.clone())
+                    .entry(name.value.clone())
                     .or_insert_with(|| self.types.fresh_var_id());
                 Type::Var(id)
             }
-            RawTypeBody::ConName(symbol) => Type::Con(self.name_in(symbol, Ns::TypeConstructor)?),
+            RawTypeBody::ConName(symbol) => Type::Con(self.name_in(&symbol.value, Ns::TypeConstructor)?),
             RawTypeBody::App(a, b) => Type::app(
                 TypeExpr::Ty(self.resolve_type(a, params)?),
                 TypeExpr::Ty(self.resolve_type(b, params)?),

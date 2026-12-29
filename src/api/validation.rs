@@ -266,7 +266,7 @@ fn validate_expr_metadata(expr: &Expr) -> Result<(), Error> {
 
 fn validate_expression_parts(body: &ExprBody) -> Result<(), Error> {
     match body {
-        ExprBody::Var(symbol) | ExprBody::Con(symbol, _) => ordinary_symbol(symbol),
+        ExprBody::Var(symbol) | ExprBody::Con(symbol, _) => ordinary_symbol(&symbol.value),
         ExprBody::Match(_, arms) => arms.iter().try_for_each(|arm| pattern(&arm.pat)),
         ExprBody::RawTraitRecord(head) => {
             ordinary_symbol(&head.name)?;
@@ -288,8 +288,8 @@ fn raw_type(ty: &RawType) -> Result<(), Error> {
         RawTypeBody::Proc(..) => Err(Error::InvalidAst(
             "internal procedure types are not allowed in source types",
         )),
-        RawTypeBody::VarName(name) => ordinary_name(name),
-        RawTypeBody::ConName(symbol) => ordinary_symbol(symbol),
+        RawTypeBody::VarName(name) => ordinary_name(&name.value),
+        RawTypeBody::ConName(symbol) => ordinary_symbol(&symbol.value),
         RawTypeBody::App(a, b) | RawTypeBody::Fun(a, b) => {
             raw_type(a)?;
             raw_type(b)
@@ -308,16 +308,16 @@ fn raw_type(ty: &RawType) -> Result<(), Error> {
 
 fn pattern(pat: &Pat) -> Result<(), Error> {
     match &pat.body {
-        PatBody::Var(symbol) => binding(symbol),
+        PatBody::Var(symbol) => binding(&symbol.value),
         PatBody::Con(symbol, args) => {
-            ordinary_symbol(symbol)?;
+            ordinary_symbol(&symbol.value)?;
             args.iter().try_for_each(pattern)
         }
         PatBody::Tuple(args) => args.iter().try_for_each(pattern),
         PatBody::Array(args, rest) => {
             args.iter().try_for_each(pattern)?;
             if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest {
-                binding(symbol)?;
+                binding(&symbol.value)?;
             }
             Ok(())
         }
@@ -352,7 +352,7 @@ fn validate_callee(callee: &mut Expr) -> Result<(), Error> {
             "a procedure callee cannot have a value type annotation",
         ));
     }
-    let ExprBody::Var(Symbol::Unresolved(path)) = &callee.body else {
+    let ExprBody::Var(NameOccurrence { value: Symbol::Unresolved(path), .. }) = &callee.body else {
         return Err(Error::InvalidAst(
             "a procedure call requires a procedure name as its callee",
         ));

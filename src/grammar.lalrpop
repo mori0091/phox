@@ -288,16 +288,16 @@ TypeAtom: RawType = {
 
 TypeVar: RawType = {
     <start:@L> <name:Ident> <end:@R>
-        => RawType::new(RawTypeBody::VarName(name)).with_span(start, end),
+        => RawType::new(RawTypeBody::VarName(NameOccurrence::at(name, start, end))).with_span(start, end),
 };
 
 TypeCon: RawType = {
     <start:@L> <path:PathCon> <end:@R>
-        => RawType::new(RawTypeBody::ConName(Symbol::Unresolved(path))).with_span(start, end),
+        => RawType::new(RawTypeBody::ConName(NameOccurrence::at(Symbol::Unresolved(path), start, end))).with_span(start, end),
     <start:@L> "()" <end:@R>
-        => RawType::new(RawTypeBody::ConName(Symbol::unit())).with_span(start, end), // Hmm..
+        => RawType::new(RawTypeBody::ConName(NameOccurrence::at(Symbol::unit(), start, end))).with_span(start, end), // Hmm..
     <start:@L> "@[]" <end:@R>
-        => RawType::new(RawTypeBody::ConName(Symbol::array())).with_span(start, end), // Hmm..
+        => RawType::new(RawTypeBody::ConName(NameOccurrence::at(Symbol::array(), start, end))).with_span(start, end), // Hmm..
 };
 
 TypeParen: RawType = {
@@ -588,9 +588,9 @@ Expr10: Expr = {
 // 単項演算子 (prefix)
 ExprUnary: Expr = {
     <start:@L> "-" <op_end:@R> <r:Expr10> <end:@R>
-        => Expr::app(Expr::unresolved_var("negate").with_span(start, op_end), r).with_span(start, end),
+        => Expr::app(Expr::var_at(Symbol::unresolved("negate"), start, op_end), r).with_span(start, end),
     <start:@L> "!" <op_end:@R> <r:Expr10> <end:@R>
-        => Expr::app(Expr::unresolved_var("not").with_span(start, op_end), r).with_span(start, end),
+        => Expr::app(Expr::var_at(Symbol::unresolved("not"), start, op_end), r).with_span(start, end),
 };
 
 Expr11: Expr = {
@@ -710,12 +710,12 @@ ExprParen: Expr = {
 };
 
 ExprVar: Expr = {
-    Path => Expr::unresolved_qvar(<>),
+    <l:@L> <path:Path> <r:@R> => Expr::var_at(Symbol::Unresolved(path), l, r),
 };
 
 ExprProcCall: Expr = {
     <l:@L> <name:ProcPath> <r:@R> <args:ProcArgs>
-        => Expr::proc_call(Expr::unresolved_qvar(name).with_span(l, r), args),
+        => Expr::proc_call(Expr::var_at(Symbol::Unresolved(name), l, r), args),
 };
 
 ProcPath: Path = {
@@ -801,13 +801,13 @@ Pat0: Pat = {
 };
 
 PatCon: Pat = {
-    <l:@L> <name:PathCon> <args:PatConArg*> <r:@R>
-        => Pat::unresolved_qcon(name, args).with_span(l, r),
+    <l:@L> <name:PathCon> <name_end:@R> <args:PatConArg*> <r:@R>
+        => Pat::pat(PatBody::Con(NameOccurrence::at(Symbol::Unresolved(name), l, name_end), args)).with_span(l, r),
 };
 
 PatConArg: Pat = {
     PatAtom,
-    <l:@L> <name:PathCon> <r:@R> => Pat::unresolved_qcon(name, vec![]).with_span(l, r),
+    <l:@L> <name:PathCon> <r:@R> => Pat::pat(PatBody::Con(NameOccurrence::at(Symbol::Unresolved(name), l, r), vec![])).with_span(l, r),
 };
 
 PatAtom: Pat = {
@@ -824,7 +824,7 @@ PatAtom: Pat = {
 };
 
 PatVar: Pat = {
-    <l:@L> <name:Ident> <r:@R> => Pat::unresolved_var(name).with_span(l, r),
+    <l:@L> <name:Ident> <r:@R> => Pat::pat(PatBody::Var(NameOccurrence::at(Symbol::unresolved(name), l, r))).with_span(l, r),
 };
 
 PatParen: Pat = {
@@ -846,7 +846,7 @@ PatRecordField: PatField = {
     <l:@L> <name:Ident> <r:@R> => PatField {
         span: (l, r),
         name_span: (l, r),
-        pat: Pat::unresolved_var(name.clone()).with_span(l, r),
+        pat: Pat::pat(PatBody::Var(NameOccurrence::at(Symbol::unresolved(name.clone()), l, r))).with_span(l, r),
         name,
     },
 };
@@ -862,8 +862,8 @@ PatArray: Pat = {
 };
 
 PatArrayRest: PatRest = {
-    <l:@L> <name:Ident> ".." <r:@R>
-        => PatRest::rest(PatRestBody::Named(Symbol::unresolved(name))).with_span(l, r),
+    <l:@L> <name:Ident> <name_end:@R> ".." <r:@R>
+        => PatRest::rest(PatRestBody::Named(NameOccurrence::at(Symbol::unresolved(name), l, name_end))).with_span(l, r),
     <l:@L> ".." <r:@R> => PatRest::rest(PatRestBody::Any).with_span(l, r),
 };
 
@@ -955,7 +955,7 @@ InfixOps: String = {
 };
 
 SpannedOperator<Op>: Expr = {
-    <start:@L> <op:Op> <end:@R> => Expr::unresolved_var(op).with_span(start, end),
+    <start:@L> <op:Op> <end:@R> => Expr::var_at(Symbol::unresolved(op), start, end),
 };
 
 IdentOps: String = {

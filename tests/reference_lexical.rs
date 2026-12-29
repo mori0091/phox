@@ -3,7 +3,7 @@ use phox::api::{
 };
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, resolve_expression, ReferenceLookup, ResolutionError};
-use phox::syntax::ast::{Expr, ExprBody, Item, ItemBody, MatchArm, Pat, PatBody, PatField, PatRest, PatRestBody, Stmt};
+use phox::syntax::ast::{Expr, ExprBody, Item, ItemBody, MatchArm, NameOccurrence, Pat, PatBody, PatField, PatRest, PatRestBody, Stmt};
 
 fn root() -> Path {
     Path::absolute(vec!["__main__"])
@@ -27,7 +27,7 @@ fn var(name: &str) -> Expr {
 fn symbols(expr: &Expr) -> Vec<Symbol> {
     fn visit(expr: &Expr, out: &mut Vec<Symbol>) {
         match &expr.body {
-            ExprBody::Var(s) => out.push(s.clone()),
+            ExprBody::Var(s) => out.push(s.value.clone()),
             ExprBody::Abs(_, body) => visit(body, out),
             ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) => {
                 visit(a, out);
@@ -222,17 +222,19 @@ fn nested_pattern_spans_include_delimiters_and_internal_comments() {
         panic!("expected four elements");
     };
     assert_pattern_span(&source, constructor.span, 16, "::m::Node /* gap */ Leaf (Leaf x)");
-    let PatBody::Con(_, arguments) = &constructor.body else {
+    let PatBody::Con(name, arguments) = &constructor.body else {
         panic!("expected constructor");
     };
+    assert_pattern_span(&source, name.span, 16, "::m::Node");
     let [leaf, grouped] = arguments.as_slice() else {
         panic!("expected both constructor arguments");
     };
     assert_pattern_span(&source, leaf.span, 36, "Leaf");
     assert_pattern_span(&source, grouped.span, 41, "(Leaf x)");
-    let PatBody::Con(_, children) = &grouped.body else {
+    let PatBody::Con(name, children) = &grouped.body else {
         panic!("expected grouped constructor");
     };
+    assert_pattern_span(&source, name.span, 42, "Leaf");
     assert_pattern_span(&source, children[0].span, 47, "x");
 
     assert_pattern_span(&source, record.span, 51, "@{ field = (y), short }");
@@ -241,7 +243,7 @@ fn nested_pattern_spans_include_delimiters_and_internal_comments() {
     };
     assert_pattern_span(&source, fields[0].pat.span, 62, "(y)");
     assert_pattern_span(&source, fields[1].pat.span, 67, "short");
-    assert_eq!(fields[1].pat.body, PatBody::Var(Symbol::unresolved("short")));
+    assert!(matches!(&fields[1].pat.body, PatBody::Var(name) if name.value == Symbol::unresolved("short") && name.span == fields[1].name_span));
 
     assert_pattern_span(&source, array.span, 76, "@[z, tail /* rest */ ..]");
     let PatBody::Array(elements, Some(rest)) = &array.body else {
@@ -249,11 +251,14 @@ fn nested_pattern_spans_include_delimiters_and_internal_comments() {
     };
     assert_pattern_span(&source, elements[0].span, 78, "z");
     assert_pattern_span(&source, rest.span, 81, "tail /* rest */ ..");
+    let PatRestBody::Named(name) = &rest.body else { panic!("expected named rest") };
+    assert_pattern_span(&source, name.span, 81, "tail");
 
     assert_pattern_span(&source, unicode.span, 102, "'é'");
-    let PatBody::Con(_, children) = &unicode.body else {
+    let PatBody::Con(name, children) = &unicode.body else {
         panic!("expected Unicode character expansion");
     };
+    assert_eq!(name.span, (0, 0));
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].span, (0, 0));
     assert!(matches!(children[0].body, PatBody::Lit(_)));
@@ -380,10 +385,10 @@ fn parsed_pattern_spans_survive_compilation_without_changing_results() {
         };
     assert_eq!(children[0].span, parsed_children[0].span);
     assert_pattern_span(source, children[0].span, 9, "b");
-    assert_eq!(children[0].body, PatBody::Var(Symbol::local("b")));
+    assert!(matches!(&children[0].body, PatBody::Var(name) if name.value == Symbol::local("b")));
     assert_eq!(rest.span, parsed_rest.span);
     assert_pattern_span(source, rest.span, 12, "tail..");
-    assert_eq!(rest.body, PatRestBody::Named(Symbol::local("tail")));
+    assert!(matches!(&rest.body, PatRestBody::Named(name) if name.value == Symbol::local("tail")));
 }
 
 #[test]
@@ -392,7 +397,7 @@ fn destructuring_and_repeated_pattern_names() {
         Pat::pat(PatBody::Record(vec![PatField::new("field".into(), Pat::unresolved_var("a"))])),
         Pat::pat(PatBody::Array(
             vec![Pat::unresolved_var("b")],
-            Some(PatRest::rest(PatRestBody::Named(Symbol::unresolved("tail")))),
+            Some(PatRest::rest(PatRestBody::Named(NameOccurrence::new(Symbol::unresolved("tail"))))),
         )),
     ]));
     let result = resolve_local(&Expr::abs(pat, Expr::tuple(vec![var("a"), var("tail")])));
@@ -407,7 +412,7 @@ fn destructuring_and_repeated_pattern_names() {
         parts[1],
         Pat::pat(PatBody::Array(
             vec![Pat::local_var("b")],
-            Some(PatRest::rest(PatRestBody::Named(Symbol::local("tail"))))
+            Some(PatRest::rest(PatRestBody::Named(NameOccurrence::new(Symbol::local("tail")))))
         ))
     );
     assert_eq!(symbols(&result), ["a", "tail"].map(Symbol::local));
@@ -508,7 +513,7 @@ fn globals_constructors_methods_and_shadowing() {
         Expr::unresolved_qvar(Path::relative(vec!["p", "exported"])),
     );
     let result = resolve(&qualified).unwrap();
-    let ExprBody::Abs(Pat { body: PatBody::Con(Symbol::Unique(_), _), .. }, _) = result.body else {
+    let ExprBody::Abs(Pat { body: PatBody::Con(NameOccurrence { value: Symbol::Unique(_), .. }, _), .. }, _) = result.body else {
         panic!("expected resolved constructor")
     };
     assert!(matches!(symbols(&result)[0], Symbol::Unique(_)));
@@ -578,9 +583,9 @@ fn public_expression_api_resolves_raw_names_types_and_patterns() {
     use phox::syntax::ast::{RawTraitHead, RawType, RawTypeBody, TypeAnnotation, TypeAnnotationBody};
 
     let mut annotation = Expr::int(1);
-    annotation.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::ConName(
+    annotation.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::ConName(NameOccurrence::new(
         Symbol::unresolved("MissingTypeE6d"),
-    )))));
+    ))))));
     let cases = [
         (Expr::unresolved_var("missing_e6d"), "missing_e6d"),
         (annotation, "MissingTypeE6d"),
@@ -614,4 +619,26 @@ fn declaration_bodies_reject_unknown_references() {
 mod test_support {
     #![allow(dead_code)]
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
+}
+
+#[test]
+fn expression_names_exclude_grouping_and_type_annotation() {
+    for (source, expected, span, path) in [
+        ("/* é */ (foo)", "foo", (10, 13), Path::relative(vec!["foo"])),
+        ("/* é */ (::m::foo : Int)", "::m::foo", (10, 18), Path::absolute(vec!["m", "foo"])),
+        ("/* é */ (m::(+))", "m::(+)", (10, 16), Path::relative(vec!["m", "+"])),
+    ] {
+        let expr = parse_expr(source).unwrap();
+        let ExprBody::Var(name) = &expr.body else { panic!("expected name") };
+        assert_eq!(expr.span, (9, source.len()));
+        assert_eq!(name.span, span);
+        assert_eq!(&source[span.0..span.1], expected);
+        assert_eq!(name.value, Symbol::Unresolved(path));
+        let mut relocated = expr.clone();
+        let ExprBody::Var(relocated_name) = &mut relocated.body else { unreachable!() };
+        relocated_name.span = (0, 0);
+        assert_ne!(expr, relocated);
+        assert_eq!(expr.to_string(), relocated.to_string());
+        assert_eq!(format!("{expr:?}"), format!("{relocated:?}"));
+    }
 }

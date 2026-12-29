@@ -157,7 +157,7 @@ fn procedure_calls_use_the_resolved_import_provider() {
     };
     for expr in std::iter::once(alias).chain(paths) {
         let (callee, _) = call(expr);
-        let ExprBody::Var(Symbol::WithCandidates { declarations, .. }) = &callee.body else {
+        let ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { declarations, .. }, .. }) = &callee.body else {
             panic!("expected declaration candidates");
         };
         assert_eq!(declarations, &ids);
@@ -407,7 +407,7 @@ fn polymorphic_procedure_bodies_specialize_nested_calls() {
         let [arg] = args else {
             panic!("expected one id argument")
         };
-        assert!(matches!(&arg.body, ExprBody::Var(Symbol::Local(name)) if name == "input"));
+        assert!(matches!(&arg.body, ExprBody::Var(NameOccurrence { value: Symbol::Local(name), .. }) if name == "input"));
         assert_eq!(arg.ty.as_ref(), Some(&ty));
         assert_eq!(arg.purity, Some(Purity::Pure));
         assert_eq!(arg.overload, None);
@@ -426,7 +426,7 @@ fn polymorphic_procedure_bodies_specialize_nested_calls() {
             let [actual_param] = params.as_slice() else {
                 panic!("expected one parameter");
             };
-            assert_eq!(actual_param.body, PatBody::Var(Symbol::local(param)));
+            assert!(matches!(&actual_param.body, PatBody::Var(name) if name.value == Symbol::local(param)));
             let ExprBody::Proc(original_params, original_block) = &template.target.expr.body else {
                 panic!("expected a procedure template");
             };
@@ -438,7 +438,7 @@ fn polymorphic_procedure_bodies_specialize_nested_calls() {
         }
 
         let result = expression(&body(id_callee)[0]);
-        assert!(matches!(&result.body, ExprBody::Var(Symbol::Local(name)) if name == "value"));
+        assert!(matches!(&result.body, ExprBody::Var(NameOccurrence { value: Symbol::Local(name), .. }) if name == "value"));
         assert_eq!(result.ty.as_ref(), Some(&ty));
         assert_eq!(result.purity, Some(Purity::Pure));
         assert_eq!(result.overload, None);

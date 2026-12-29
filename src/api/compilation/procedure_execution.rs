@@ -126,8 +126,8 @@ fn host_and_module_reject_forged_entries_and_reserved_locals() {
         Symbol::local("?proc_arg0"),
         Symbol::unresolved("?proc_arg0"),
     ] {
-        let reference = Expr::expr(ExprBody::Var(symbol.clone()));
-        let pattern = Pat::pat(PatBody::Var(symbol.clone()));
+        let reference = Expr::expr(ExprBody::Var(NameOccurrence::new(symbol.clone())));
+        let pattern = Pat::pat(PatBody::Var(NameOccurrence::new(symbol.clone())));
         invalid.extend([
             reference.clone(),
             Expr::block(vec![
@@ -136,7 +136,7 @@ fn host_and_module_reject_forged_entries_and_reserved_locals() {
             ]),
             Expr::abs(Pat::pat(PatBody::Tuple(vec![pattern])), Expr::unit()),
             Expr::abs(
-                Pat::pat(PatBody::Array(vec![], Some(PatRest::rest(PatRestBody::Named(symbol))))),
+                Pat::pat(PatBody::Array(vec![], Some(PatRest::rest(PatRestBody::Named(NameOccurrence::new(symbol)))))),
                 Expr::unit(),
             ),
         ]);

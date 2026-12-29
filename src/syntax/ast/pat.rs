@@ -1,6 +1,6 @@
 use std::fmt;
 use std::collections::HashSet;
-use super::Lit;
+use super::{Lit, NameOccurrence};
 use crate::module::*;
 
 pub(crate) fn binding_name(symbol: &Symbol) -> Option<&str> {
@@ -48,8 +48,8 @@ impl fmt::Debug for PatField {
 pub enum PatBody {
     Wildcard,                   // `_`
     Lit(Lit),                   // `()`, `true`, `1`, etc.
-    Var(Symbol),                // `x`
-    Con(Symbol, Vec<Pat>),      // `Cons x xs`
+    Var(NameOccurrence<Symbol>),                // `x`
+    Con(NameOccurrence<Symbol>, Vec<Pat>),      // `Cons x xs`
     Tuple(Vec<Pat>),            // `(p,)`, `(p1, p2)`
     Record(Vec<PatField>),
     Array(Vec<Pat>, Option<PatRest>), // `@[]`, `@[p, ps..]`
@@ -63,7 +63,7 @@ pub struct PatRest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PatRestBody {
-    Named(Symbol),              // `ps..`
+    Named(NameOccurrence<Symbol>),              // `ps..`
     Any,                        // `..`
 }
 
@@ -80,7 +80,7 @@ impl Pat {
     /// Visit variable bindings in source order, including named array rests.
     pub(crate) fn visit_bindings(&self, visit: &mut impl FnMut(&Symbol)) {
         match &self.body {
-            PatBody::Var(symbol) => visit(symbol),
+            PatBody::Var(symbol) => visit(&symbol.value),
             PatBody::Con(_, parts) | PatBody::Tuple(parts) => {
                 for part in parts { part.visit_bindings(visit); }
             }
@@ -89,7 +89,7 @@ impl Pat {
             }
             PatBody::Array(parts, rest) => {
                 for part in parts { part.visit_bindings(visit); }
-                if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest { visit(symbol); }
+                if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest { visit(&symbol.value); }
             }
             PatBody::Wildcard | PatBody::Lit(_) => {}
         }
@@ -110,19 +110,19 @@ impl Pat {
     }
 
     pub fn local_var<S: Into<String>>(s: S) -> Self {
-        Self::pat(PatBody::Var(Symbol::local(s)))
+        Self::pat(PatBody::Var(NameOccurrence::new(Symbol::local(s))))
     }
     pub fn unresolved_var<S: Into<String>>(s: S) -> Self {
-        Self::pat(PatBody::Var(Symbol::unresolved(s)))
+        Self::pat(PatBody::Var(NameOccurrence::new(Symbol::unresolved(s))))
     }
     pub fn unresolved_con<S: Into<String>>(s: S, args: Vec<Pat>) -> Self {
-        Self::pat(PatBody::Con(Symbol::unresolved(s), args))
+        Self::pat(PatBody::Con(NameOccurrence::new(Symbol::unresolved(s)), args))
     }
     pub fn unresolved_qcon(path: Path, args: Vec<Pat>) -> Self {
-        Self::pat(PatBody::Con(Symbol::Unresolved(path), args))
+        Self::pat(PatBody::Con(NameOccurrence::new(Symbol::Unresolved(path)), args))
     }
     pub fn con(name: Symbol, es: Vec<Pat>) -> Self {
-        Self::pat(PatBody::Con(name, es))
+        Self::pat(PatBody::Con(NameOccurrence::new(name), es))
     }
     pub fn u32_(x: u32) -> Self {
         Self::pat(PatBody::Lit(Lit::U32(x)))
@@ -162,15 +162,15 @@ impl fmt::Display for Pat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.body {
             PatBody::Lit(a) => write!(f, "{}", a),
-            PatBody::Var(x) => write!(f, "{}", x),
+            PatBody::Var(x) => write!(f, "{}", x.value),
             PatBody::Wildcard => write!(f, "_"),
             PatBody::Con(name, args) => {
                 if args.is_empty() {
-                    write!(f, "{}", name)
+                    write!(f, "{}", name.value)
                 }
                 else {
                     let s: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-                    write!(f, "{} {}", name, s.join(" "))
+                    write!(f, "{} {}", name.value, s.join(" "))
                 }
             }
             PatBody::Tuple(es) => {
@@ -202,7 +202,7 @@ impl fmt::Display for Pat {
                         .collect();
                 if let Some(rest) = rest {
                     match &rest.body {
-                        PatRestBody::Named(s) => xs.push(format!("{}..", s)),
+                        PatRestBody::Named(s) => xs.push(format!("{}..", s.value)),
                         PatRestBody::Any => xs.push("..".to_string()),
                     }
                 }

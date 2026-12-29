@@ -182,9 +182,9 @@ impl Resolver<'_> {
     fn pattern_parts(&mut self, pat: &mut Pat) -> Result<(), ResolutionError> {
         match &mut pat.body {
             PatBody::Wildcard | PatBody::Lit(_) => Ok(()),
-            PatBody::Var(symbol) => self.bind(symbol),
+            PatBody::Var(symbol) => self.bind(&mut symbol.value),
             PatBody::Con(symbol, args) => {
-                self.reference(symbol, &[Ns::ValueConstructor], false)?;
+                self.reference(&mut symbol.value, &[Ns::ValueConstructor], false)?;
                 for arg in args {
                     self.pattern_parts(arg)?;
                 }
@@ -207,7 +207,7 @@ impl Resolver<'_> {
                     self.pattern_parts(arg)?;
                 }
                 if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest {
-                    self.bind(symbol)?;
+                    self.bind(&mut symbol.value)?;
                 }
                 Ok(())
             }
@@ -371,7 +371,7 @@ impl Resolver<'_> {
                 let ExprBody::Var(symbol) = &mut callee.body else {
                     return Err(ResolutionError::InvalidProcedureCallee);
                 };
-                self.reference(symbol, &[Ns::Starlet], false)?;
+                self.reference(&mut symbol.value, &[Ns::Starlet], false)?;
                 for arg in args {
                     self.expr(arg)?;
                 }
@@ -382,7 +382,7 @@ impl Resolver<'_> {
             | ExprBody::RawTraitRecord(_)
             | ExprBody::TraitRecord(_) => Ok(()),
             ExprBody::Var(symbol) => self.reference(
-                symbol,
+                &mut symbol.value,
                 &[
                     Ns::Value,
                     Ns::ValueConstructor,
@@ -392,7 +392,7 @@ impl Resolver<'_> {
                 true,
             ),
             ExprBody::Con(symbol, args) => {
-                self.reference(symbol, &[Ns::ValueConstructor], false)?;
+                self.reference(&mut symbol.value, &[Ns::ValueConstructor], false)?;
                 for arg in args {
                     self.expr(arg)?;
                 }

@@ -288,6 +288,7 @@ pub fn infer_stmt(
         Stmt::LetRec(pat, expr) => {
             match &pat.body {
                 PatBody::Var(x) => {
+                    let x = &x.value;
                     let tv = Type::Var(phox.ctx.ty.fresh_var_id());
                     let mut icx2 = icx.duplicate();
                     icx2.put_type_scheme(x.clone(), TypeScheme::mono(tv.clone()));
@@ -364,7 +365,7 @@ pub fn infer_expr(
             constraints.push(Constraint::type_eq(&callee_ty, &Type::proc(arg_types, result.clone())));
             (result, constraints)
         }
-        ExprBody::Var(Symbol::WithCandidates { symbol, declarations }) => {
+        ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { symbol, declarations }, .. }) => {
             let site = phox.allocate_overload_site()?;
             let ty = Type::Var(phox.ctx.ty.fresh_var_id());
             let constraint = phox.overload_constraint(site, symbol, &ty, declarations)?;
@@ -372,6 +373,7 @@ pub fn infer_expr(
             (ty, vec![constraint])
         }
         ExprBody::Var(symbol) => {
+            let symbol = &symbol.value;
             let scheme = icx.get_type_scheme(symbol)
                 .ok_or_else(|| Error::UnboundVariable(symbol.clone()))?;
             let (constraints, ty) = scheme.instantiate(&mut phox.ctx);
@@ -492,6 +494,7 @@ pub fn infer_expr(
         }
 
         ExprBody::Con(name, es) => {
+            let name = &name.value;
             let scheme = icx.get_type_scheme(name).ok_or(Error::UnknownConstructor(name.clone()))?;
             let (cs, con_ty) = scheme.instantiate(&mut phox.ctx);
             let mut cs = cs.into_vec();

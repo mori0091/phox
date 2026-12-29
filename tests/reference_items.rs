@@ -8,7 +8,7 @@ use phox::module::{Path, PathComponent, PathGlob, PathGlobLeaf, PathGlobNodeBody
 use phox::reference_resolution::{
     lookup, ReferenceLookup, ResolutionError, ResolvedItemBody as Body, TypeResolver,
 };
-use phox::syntax::ast::{Decl, ExprBody, Item, ItemBody, Lit, ModuleDecl, Pat, PatBody, Stmt};
+use phox::syntax::ast::{Decl, ExprBody, Item, ItemBody, Lit, ModuleDecl, NameOccurrence, Pat, PatBody, Stmt};
 use phox::typesys::TypeContext;
 
 fn assert_item_span(source: &str, item: &Item, span: (usize, usize), text: &str) {
@@ -119,6 +119,10 @@ fn item_spans_survive_inference_substitution_and_normalization() {
         let ItemBody::Expr(expr) = &locals[0].body else {
             panic!("expected block tail");
         };
+        let ExprBody::Var(name) = &expr.body else { panic!("expected reference") };
+        assert_eq!(name.value, Symbol::local("x"));
+        assert_eq!(name.span, (7, 8));
+        assert_eq!(&source[name.span.0..name.span.1], "x");
         expr.ty.clone()
     };
     let Some(Type::Var(var)) = inner_type(&items[0]) else {
@@ -156,22 +160,22 @@ fn resolves_module_items_with_forward_names_and_global_patterns() {
         panic!("let")
     };
     assert!(
-        matches!(&value.body, phox::syntax::ast::ExprBody::Var(Symbol::Unique(path)) if *path == root.concat_str(&["later"]))
+        matches!(&value.body, phox::syntax::ast::ExprBody::Var(NameOccurrence { value: Symbol::Unique(path), .. }) if *path == root.concat_str(&["later"]))
     );
-    let Body::Stmt(Stmt::Let(Pat { body: PatBody::Con(Symbol::Unique(con), args), .. }, _)) = &result[3].body else {
+    let Body::Stmt(Stmt::Let(Pat { body: PatBody::Con(NameOccurrence { value: Symbol::Unique(con), .. }, args), .. }, _)) = &result[3].body else {
         panic!("pattern")
     };
     assert_eq!(*con, root.concat_str(&["Boxed"]));
     let [arg] = args.as_slice() else {
         panic!("expected one constructor argument");
     };
-    assert_eq!(arg.body, PatBody::Var(Symbol::Unique(root.concat_str(&["x"]))));
+    assert!(matches!(&arg.body, PatBody::Var(name) if name.value == Symbol::Unique(root.concat_str(&["x"]))));
     let ItemBody::Stmt(Stmt::Let(Pat { body: PatBody::Con(_, original), .. }, _)) = &items[3].body else {
         panic!("expected parsed constructor pattern");
     };
     assert_eq!(arg.span, original[0].span);
     assert!(
-        matches!(&result[4].body, Body::Expr(e) if matches!(&e.body, phox::syntax::ast::ExprBody::Var(Symbol::Unique(path)) if *path == root.concat_str(&["x"])))
+        matches!(&result[4].body, Body::Expr(e) if matches!(&e.body, phox::syntax::ast::ExprBody::Var(NameOccurrence { value: Symbol::Unique(path), .. }) if *path == root.concat_str(&["x"])))
     );
 }
 
@@ -301,7 +305,7 @@ fn resolves_repl_submissions_with_redefinitions_and_frozen_reexports() {
         panic!("let")
     };
     assert!(
-        matches!(&value.body, ExprBody::Var(Symbol::Unique(path)) if *path == previous.module.concat_str(&["previous"]))
+        matches!(&value.body, ExprBody::Var(NameOccurrence { value: Symbol::Unique(path), .. }) if *path == previous.module.concat_str(&["previous"]))
     );
     drop(resolver);
 
@@ -348,11 +352,11 @@ fn core_global_projection_preserves_nested_pattern_and_rest_spans() {
         (&mut first.body, &mut element.body, &mut rest.body) else {
             panic!("expected binders");
         };
-    let globals = [first.clone(), element.clone(), rest.clone()];
+    let globals = [first.value.clone(), element.value.clone(), rest.value.clone()];
     assert!(globals.iter().all(|symbol| matches!(symbol, Symbol::Unique(_))));
-    *first = Symbol::local("?global0");
-    *element = Symbol::local("?global1");
-    *rest = Symbol::local("?global2");
+    first.value = Symbol::local("?global0");
+    element.value = Symbol::local("?global1");
+    rest.value = Symbol::local("?global2");
 
     let mut core = CoreIR::new();
     core.lower(&items).unwrap();
@@ -590,5 +594,5 @@ fn record_and_selector_spans_survive_compilation() {
     let CoreExpr::Match(_, arms) = &core.globals[&global] else { panic!("expected global projection") };
     check_pattern(&arms[0].0);
     let PatBody::Record(fields) = &arms[0].0.body else { unreachable!() };
-    assert_eq!(fields[0].pat.body, PatBody::Var(Symbol::local("?global0")));
+    assert!(matches!(&fields[0].pat.body, PatBody::Var(name) if name.value == Symbol::local("?global0")));
 }

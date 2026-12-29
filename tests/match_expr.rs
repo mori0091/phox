@@ -65,7 +65,7 @@ fn arm_spans_survive_resolution_and_type_reconstruction() {
         panic!("expected expression item");
     };
     let parsed_arm = lambda_arm(parsed).clone();
-    assert_eq!(parsed_arm.pat.body, PatBody::Var(Symbol::unresolved("y")));
+    assert!(matches!(&parsed_arm.pat.body, PatBody::Var(name) if name.value == Symbol::unresolved("y")));
     assert!(parsed_arm.expr.ty.is_none());
 
     let mut engine = test_support::engine();
@@ -79,8 +79,8 @@ fn arm_spans_survive_resolution_and_type_reconstruction() {
         assert_eq!(arm.pat.span, parsed_arm.pat.span);
         assert_eq!(arm.expr.span, parsed_arm.expr.span);
         assert_span(source, arm.span, 17, "y => y");
-        assert_eq!(arm.pat.body, PatBody::Var(Symbol::local("y")));
-        assert!(matches!(&arm.expr.body, ExprBody::Var(symbol) if *symbol == Symbol::local("y")));
+        assert!(matches!(&arm.pat.body, PatBody::Var(name) if name.value == Symbol::local("y")));
+        assert!(matches!(&arm.expr.body, ExprBody::Var(symbol) if symbol.value == Symbol::local("y")));
     };
     let arm = lambda_arm(compiled);
     check_arm(arm);
@@ -142,7 +142,7 @@ fn specialized_arm_keeps_its_span_without_changing_display_or_evaluation() {
     assert_eq!(arm.pat.span, parsed_arm.pat.span);
     assert_eq!(arm.expr.span, parsed_arm.expr.span);
     assert_span(source, arm.span, 36, "y => y");
-    assert_eq!(arm.pat.body, PatBody::Var(Symbol::local("y")));
+    assert!(matches!(&arm.pat.body, PatBody::Var(name) if name.value == Symbol::local("y")));
     assert_eq!(arm.expr.ty, Some(Type::int()));
 }
 

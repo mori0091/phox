@@ -96,6 +96,7 @@ impl UnifiedContext {
             }
 
             PatBody::Var(x) => {
+                let x = &x.value;
                 if monotype_bindings {
                     let sch = TypeScheme::mono(ty.clone());
                     icx.put_type_scheme(x.clone(), sch);
@@ -106,6 +107,7 @@ impl UnifiedContext {
             }
 
             PatBody::Con(name, args) => {
+                let name = &name.value;
                 let scheme = icx.get_type_scheme(name).ok_or(Error::UnknownConstructor(name.clone()))?;
                 let (cs, con_ty) = scheme.instantiate(self);
                 let mut css = cs.into_vec();
@@ -213,7 +215,7 @@ impl UnifiedContext {
                             constraints.extend(cs);
                         }
                         if let Some(PatRest { body: PatRestBody::Named(sym), .. }) = rest {
-                            let cs = self.match_pattern(icx, &Pat::pat(PatBody::Var(sym.clone())), &ty, monotype_bindings, bindings)?;
+                            let cs = self.match_pattern(icx, &Pat::pat(PatBody::Var(NameOccurrence::new(sym.value.clone()))), &ty, monotype_bindings, bindings)?;
                             constraints.extend(cs);
                         }
                     }
@@ -228,7 +230,7 @@ impl UnifiedContext {
                             css.extend(cs);
                         }
                         if let Some(PatRest { body: PatRestBody::Named(sym), .. }) = rest {
-                            let cs = self.match_pattern(icx, &Pat::pat(PatBody::Var(sym.clone())), &array_ty, monotype_bindings, bindings)?;
+                            let cs = self.match_pattern(icx, &Pat::pat(PatBody::Var(NameOccurrence::new(sym.value.clone()))), &array_ty, monotype_bindings, bindings)?;
                             css.extend(cs);
                         }
 

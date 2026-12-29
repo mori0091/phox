@@ -2,7 +2,7 @@ use phox::api::{parse_items};
 use phox::error::Error;
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeResolver};
-use phox::syntax::ast::{Decl, ItemBody, RawTrait, RawTraitMember, RawType, RawTypeBody, RawTypeField, RawTypeParam};
+use phox::syntax::ast::{Decl, ItemBody, NameOccurrence, RawTrait, RawTraitMember, RawType, RawTypeBody, RawTypeField, RawTypeParam};
 use phox::typesys::TypeContext;
 
 fn raw_trait(source: &str) -> RawTrait {
@@ -15,9 +15,9 @@ fn raw_trait(source: &str) -> RawTrait {
 
 #[test]
 fn parameters_may_be_distributed_across_members_and_nested_types() {
-    let a = || RawType::new(RawTypeBody::VarName("a".into()));
-    let b = || RawType::new(RawTypeBody::VarName("b".into()));
-    let c = || RawType::new(RawTypeBody::VarName("c".into()));
+    let a = || RawType::new(RawTypeBody::VarName(NameOccurrence::new("a".into())));
+    let b = || RawType::new(RawTypeBody::VarName(NameOccurrence::new("b".into())));
+    let c = || RawType::new(RawTypeBody::VarName(NameOccurrence::new("c".into())));
     let raw = RawTrait {
         name: "Nested".into(),
         name_span: (0, 0),
@@ -26,7 +26,7 @@ fn parameters_may_be_distributed_across_members_and_nested_types() {
             RawTraitMember::new(
                 "first".into(), Box::new(RawType::new(RawTypeBody::Fun(
                     Box::new(RawType::new(RawTypeBody::App(
-                        Box::new(RawType::new(RawTypeBody::ConName(Symbol::Local("Box".into())))),
+                        Box::new(RawType::new(RawTypeBody::ConName(NameOccurrence::new(Symbol::Local("Box".into()))))),
                         Box::new(a()),
                     ))),
                     Box::new(RawType::new(RawTypeBody::Array(Box::new(b())))),

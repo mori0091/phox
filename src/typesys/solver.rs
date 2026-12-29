@@ -192,7 +192,7 @@ impl Solver for TypeConstraint {
                 } else {
                     Error::NoMatchingOverload(Expr {
                         span: (0, 0),
-                        body: ExprBody::Var(sym),
+                        body: ExprBody::Var(NameOccurrence::new(sym)),
                         ty: Some(ty),
                         ty_annotated: None,
                         overload: None,
@@ -300,7 +300,7 @@ fn solve_resolved_overloaded(
     if matches.is_empty() {
         return Err(Error::NoMatchingOverload(Expr {
             span: (0,0), // \TODO unused yet
-            body: ExprBody::Var(sym),
+            body: ExprBody::Var(NameOccurrence::new(sym)),
             ty: Some(repr_ty),
             ty_annotated: None,
             overload: Some(OverloadState::Pending(site)),

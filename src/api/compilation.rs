@@ -868,7 +868,7 @@ mod tests {
         let mut types = TypeContext::new();
         let mut resolver = TypeResolver::new(&declarations, &imports, &module, &mut types);
 
-        let reference = Item::expr(Expr::expr(ExprBody::Var(Symbol::unresolved("Clash"))));
+        let reference = Item::expr(Expr::unresolved_var("Clash"));
         assert!(matches!(
             resolver.resolve_ordinary_item_with_providers(&reference),
             Err(ResolutionError::Ambiguous(_, ids)) if ids.len() == 2

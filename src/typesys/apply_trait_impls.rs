@@ -174,7 +174,7 @@ fn apply_expr_cached(
                 apply_item_cached(phox, module, cache, item)?;
             }
         }
-        ExprBody::Var(Symbol::WithCandidates { .. }) => {
+        ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { .. }, .. }) => {
             return apply_overloaded_expr(phox, module, cache, expr);
         }
         ExprBody::Var(_) => {}
@@ -202,8 +202,8 @@ fn apply_overloaded_expr(
     let (key, prepared, record) = match &expr.overload {
         Some(OverloadState::Pending(_)) => panic!("pending overload after type checking"),
         Some(OverloadState::MethodHead(_)) | None
-            if matches!(expr.body, ExprBody::Var(Symbol::WithCandidates { .. })) => {
-            let ExprBody::Var(Symbol::WithCandidates { declarations, .. }) = &expr.body else { unreachable!() };
+            if matches!(expr.body, ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { .. }, .. })) => {
+            let ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { declarations, .. }, .. }) = &expr.body else { unreachable!() };
             let head = match &expr.overload {
                 Some(OverloadState::MethodHead(head)) => Some(head.repr(&mut phox.ctx)),
                 _ => None,
