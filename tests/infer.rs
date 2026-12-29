@@ -483,18 +483,28 @@ fn test_seq() {
 
 #[test]
 fn expression_annotations_survive_grouping() {
+    use phox::syntax::ast::TypeAnnotation;
+
     let mut engine = test_support::engine();
     for depth in 0..=4 {
         let group = |source| format!("{}{source}{}", "(".repeat(depth), ")".repeat(depth));
         let valid = group("1 : Int");
         let expr = parse_expr(&valid).unwrap();
-        assert_eq!(expr.ty_annotated, parse_expr("1 : Int").unwrap().ty_annotated);
+        let Some(TypeAnnotation::Raw(annotation)) = expr.ty_annotated else {
+            panic!("expected raw annotation");
+        };
+        assert_eq!(annotation.body, parse_type("Int").unwrap().body);
+        assert_eq!(annotation.span, (depth + 4, depth + 7));
         assert_eq!(expr.span, (0, valid.len()));
         assert_eq!(engine.run(&valid).unwrap().0.to_string(), "1");
 
         let invalid = group("1 : Bool");
         let expr = parse_expr(&invalid).unwrap();
-        assert_eq!(expr.ty_annotated, parse_expr("1 : Bool").unwrap().ty_annotated);
+        let Some(TypeAnnotation::Raw(annotation)) = expr.ty_annotated else {
+            panic!("expected raw annotation");
+        };
+        assert_eq!(annotation.body, parse_type("Bool").unwrap().body);
+        assert_eq!(annotation.span, (depth + 4, depth + 8));
         let error = engine.run(&invalid).unwrap_err().to_string();
         assert!(error.contains("type mismatch"), "{invalid}: {error}");
     }

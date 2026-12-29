@@ -7,27 +7,38 @@ use phox::syntax::ast::{
 };
 use phox::typesys::{Type, TypeContext, TypeExpr};
 
+fn assert_type_span(source: &str, ty: &RawType, start: usize, text: &str) {
+    assert_eq!(ty.span, (start, start + text.len()));
+    assert_eq!(&source[ty.span.0..ty.span.1], text);
+}
+
 #[test]
 fn raw_type_spans_are_syntax_metadata() {
     use phox::api::{DeclarationIndex, ImportIndex};
 
-    let original = parse_type("a -> @[a]").unwrap();
-    let mut located = original.clone();
-    assert_eq!(located.span, (0, 0));
-    located.span = (0, 9);
-    let RawTypeBody::Fun(input, output) = &mut located.body else {
+    let source = "a -> @[a]";
+    let located = parse_type(source).unwrap();
+    assert_type_span(source, &located, 0, source);
+    let mut original = located.clone();
+    original.span = (0, 0);
+    let RawTypeBody::Fun(input, output) = &mut original.body else {
         panic!("expected function type");
     };
-    assert_eq!(input.span, (0, 0));
+    assert_type_span(source, input, 0, "a");
     assert_eq!(input.body, RawTypeBody::VarName("a".into()));
-    assert_eq!(output.span, (0, 0));
-    output.span = (5, 9);
+    input.span = (0, 0);
+    assert_type_span(source, output, 5, "@[a]");
+    output.span = (0, 0);
     let RawTypeBody::Array(element) = &mut output.body else {
         panic!("expected array type");
     };
-    assert_eq!(element.span, (0, 0));
+    assert_type_span(source, element, 7, "a");
     assert_eq!(element.body, RawTypeBody::VarName("a".into()));
-    element.span = (7, 8);
+    element.span = (0, 0);
+    assert_eq!(
+        RawType::new(RawTypeBody::Proc(vec![], Box::new(original.clone()))).span,
+        (0, 0)
+    );
     assert_ne!(located, original);
     let cloned = located.clone();
     assert_eq!(cloned, located);
@@ -42,6 +53,61 @@ fn raw_type_spans_are_syntax_metadata() {
     let expected = resolver.resolve_type(&original, &mut params).unwrap();
     assert_eq!(resolver.resolve_type(&cloned, &mut params).unwrap(), expected);
     assert_eq!(cloned, located);
+}
+
+#[test]
+fn raw_type_spans_cover_intermediate_and_grouped_nodes() {
+    let source = " /* é */ (::m::F a b -> @[(@{field: (), tail: @[]}, c)] -> d) /* tail */";
+    let ty = parse_type(source).unwrap();
+    assert_type_span(source, &ty, 10, "(::m::F a b -> @[(@{field: (), tail: @[]}, c)] -> d)");
+    let RawTypeBody::Fun(left, right) = &ty.body else { panic!("expected function") };
+    assert_type_span(source, left, 11, "::m::F a b");
+    let RawTypeBody::App(inner, b) = &left.body else { panic!("expected application") };
+    assert_type_span(source, inner, 11, "::m::F a");
+    assert_type_span(source, b, 20, "b");
+    let RawTypeBody::App(con, a) = &inner.body else { panic!("expected inner application") };
+    assert_type_span(source, con, 11, "::m::F");
+    assert!(matches!(con.body, RawTypeBody::ConName(_)));
+    assert_type_span(source, a, 18, "a");
+    assert_type_span(source, right, 25, "@[(@{field: (), tail: @[]}, c)] -> d");
+    let RawTypeBody::Fun(array, d) = &right.body else { panic!("expected right-associated function") };
+    assert_type_span(source, d, 60, "d");
+    assert_type_span(source, array, 25, "@[(@{field: (), tail: @[]}, c)]");
+    let RawTypeBody::Array(tuple) = &array.body else { panic!("expected array") };
+    assert_type_span(source, tuple, 27, "(@{field: (), tail: @[]}, c)");
+    let RawTypeBody::Tuple(elements) = &tuple.body else { panic!("expected tuple") };
+    assert_type_span(source, &elements[0], 28, "@{field: (), tail: @[]}");
+    let RawTypeBody::Record(fields) = &elements[0].body else { panic!("expected record") };
+    assert_type_span(source, &fields[0].1, 37, "()");
+    assert_type_span(source, &fields[1].1, 47, "@[]");
+
+    let source = "a /* é */ -> b /* tail */";
+    let ty = parse_type(source).unwrap();
+    assert_type_span(source, &ty, 0, "a /* é */ -> b");
+    let RawTypeBody::Fun(a, b) = &ty.body else { panic!("expected function") };
+    assert_type_span(source, a, 0, "a");
+    assert_type_span(source, b, 14, "b");
+}
+
+#[test]
+fn embedded_raw_types_use_offsets_in_the_full_input() {
+    let source = "/* λ */ type Box a = Box @[a]; trait Echo a { echo : a -> a; }; impl Echo @[Int] { echo = λx. x; }; (1 : (F a), @{Echo (F b)})";
+    let items = parse_items(source).unwrap();
+    let ItemBody::Decl(Decl::RawType(def)) = &items[0].body else { panic!("expected type") };
+    let RawVariant::Tuple(_, args) = &def.variants[0] else { panic!("expected constructor") };
+    assert_type_span(source, &args[0], 26, "@[a]");
+    let ItemBody::Decl(Decl::Trait(trait_def)) = &items[1].body else { panic!("expected trait") };
+    assert_type_span(source, &trait_def.members[0].ty, 54, "a -> a");
+    let ItemBody::Decl(Decl::RawImpl(implementation)) = &items[2].body else { panic!("expected impl") };
+    assert_type_span(source, &implementation.params[0], 75, "@[Int]");
+    let ItemBody::Expr(tuple) = &items[3].body else { panic!("expected expression") };
+    let ExprBody::Tuple(elements) = &tuple.body else { panic!("expected tuple") };
+    let Some(TypeAnnotation::Raw(annotation)) = &elements[0].ty_annotated else {
+        panic!("expected raw annotation");
+    };
+    assert_type_span(source, annotation, 107, "(F a)");
+    let ExprBody::RawTraitRecord(head) = &elements[1].body else { panic!("expected trait record") };
+    assert_type_span(source, &head.params[0], 121, "(F b)");
 }
 
 #[test]

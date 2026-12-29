@@ -245,12 +245,14 @@ pub Type: RawType = {
 };
 
 TypeFun: RawType = {
-    <l:TypeApp> "->" <r:TypeFun> => RawType::new(RawTypeBody::Fun(Box::new(l), Box::new(r))),
+    <start:@L> <l:TypeApp> "->" <r:TypeFun> <end:@R>
+        => RawType::new(RawTypeBody::Fun(Box::new(l), Box::new(r))).with_span(start, end),
     TypeApp,
 };
 
 TypeApp: RawType = {
-    <f:TypeApp> <x:TypeAtom> => RawType::new(RawTypeBody::App(Box::new(f), Box::new(x))),
+    <start:@L> <f:TypeApp> <x:TypeAtom> <end:@R>
+        => RawType::new(RawTypeBody::App(Box::new(f), Box::new(x))).with_span(start, end),
     TypeAtom,
 };
 
@@ -264,30 +266,36 @@ TypeAtom: RawType = {
 };
 
 TypeVar: RawType = {
-    Ident => RawType::new(RawTypeBody::VarName(<>)),
+    <start:@L> <name:Ident> <end:@R>
+        => RawType::new(RawTypeBody::VarName(name)).with_span(start, end),
 };
 
 TypeCon: RawType = {
-    PathCon => RawType::new(RawTypeBody::ConName(Symbol::Unresolved(<>))),
-    <"()"> => RawType::new(RawTypeBody::ConName(Symbol::unit())), // Hmm..
-    <"@[]"> => RawType::new(RawTypeBody::ConName(Symbol::array())), // Hmm..
+    <start:@L> <path:PathCon> <end:@R>
+        => RawType::new(RawTypeBody::ConName(Symbol::Unresolved(path))).with_span(start, end),
+    <start:@L> "()" <end:@R>
+        => RawType::new(RawTypeBody::ConName(Symbol::unit())).with_span(start, end), // Hmm..
+    <start:@L> "@[]" <end:@R>
+        => RawType::new(RawTypeBody::ConName(Symbol::array())).with_span(start, end), // Hmm..
 };
 
 TypeParen: RawType = {
-    "(" <t:Type> ")" => t,
+    <start:@L> "(" <t:Type> ")" <end:@R> => t.with_span(start, end),
 };
 
 TypeArray: RawType = {
-    "@" "[" <ty:Type> "]" => RawType::new(RawTypeBody::Array(Box::new(ty))),
+    <start:@L> "@" "[" <ty:Type> "]" <end:@R>
+        => RawType::new(RawTypeBody::Array(Box::new(ty))).with_span(start, end),
 };
 
 TypeTuple: RawType = {
-    "(" <ts:SepByComma<Type>> ")" => RawType::new(RawTypeBody::Tuple(ts)),
+    <start:@L> "(" <ts:SepByComma<Type>> ")" <end:@R>
+        => RawType::new(RawTypeBody::Tuple(ts)).with_span(start, end),
 };
 
 TypeRecord: RawType = {
-    "@" "{" <fields:SepByComma0<TypeRecordField>> "}"
-        => RawType::new(RawTypeBody::Record(fields))
+    <start:@L> "@" "{" <fields:SepByComma0<TypeRecordField>> "}" <end:@R>
+        => RawType::new(RawTypeBody::Record(fields)).with_span(start, end)
 };
 
 TypeRecordField: (String, RawType) = {

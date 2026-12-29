@@ -34,6 +34,11 @@ impl RawType {
     pub fn new(body: RawTypeBody) -> Self {
         Self { span: (0, 0), body }
     }
+
+    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
+        self.span = (start, end);
+        self
+    }
 }
 
 // Preserve the representation used by declaration display.
