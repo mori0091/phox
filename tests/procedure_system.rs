@@ -495,7 +495,7 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
         let nested = RawType::new(RawTypeBody::Array(Box::new(proc_type())));
         match &mut items[0].body {
             ItemBody::Decl(Decl::RawType(raw)) => {
-                let phox::syntax::ast::RawVariant::Tuple(_, fields) = &mut raw.variants[0] else {
+                let phox::syntax::ast::RawVariantBody::Tuple(_, fields) = &mut raw.variants[0].body else {
                     panic!("expected a constructor with fields");
                 };
                 fields[0] = nested;

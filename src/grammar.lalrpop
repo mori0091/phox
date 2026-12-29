@@ -188,30 +188,42 @@ DeclUse: Decl = {
 // ----------------------------------------------
 // === ADT type declarations ===
 DeclType: RawTypeDef = {
-    "type" <name:ConIdent> <params:TypeParams> "=" <variants:VariantList>
+    "type" <name:AdtName> <params:AdtParam*> "=" <variants:VariantList>
         => RawTypeDef {
-            name: name.clone(),
+            name: name.0.clone(),
+            name_span: name.1,
             params: params,
             variants: variants,
         },
-    "type" <name:ConIdent> <params:TypeParams> "=" <array:TypeArray>
+    "type" <name:AdtName> <params:AdtParam*> "=" <array:TypeArray>
         => RawTypeDef {
-            name: name.clone(),
+            name: name.0.clone(),
+            name_span: name.1,
             params: params,
-            variants: vec![RawVariant::Tuple(name.clone(), vec![array])],
+            variants: vec![RawVariant::new(RawVariantBody::Tuple(name.0, vec![array]))],
         },
-    "type" <name:ConIdent> <params:TypeParams> "=" <tuple:TypeTuple>
+    "type" <name:AdtName> <params:AdtParam*> "=" <tuple:TypeTuple>
         => RawTypeDef {
-            name: name.clone(),
+            name: name.0.clone(),
+            name_span: name.1,
             params: params,
-            variants: vec![RawVariant::Tuple(name.clone(), vec![tuple])],
+            variants: vec![RawVariant::new(RawVariantBody::Tuple(name.0, vec![tuple]))],
         },
-    "type" <name:ConIdent> <params:TypeParams> "=" <record:TypeRecord>
+    "type" <name:AdtName> <params:AdtParam*> "=" <record:TypeRecord>
         => RawTypeDef {
-            name: name.clone(),
+            name: name.0.clone(),
+            name_span: name.1,
             params: params,
-            variants: vec![RawVariant::Tuple(name.clone(), vec![record])],
+            variants: vec![RawVariant::new(RawVariantBody::Tuple(name.0, vec![record]))],
         },
+};
+
+AdtName: (String, (usize, usize)) = {
+    <l:@L> <name:ConIdent> <r:@R> => (name, (l, r)),
+};
+
+AdtParam: RawTypeParam = {
+    <l:@L> <name:Ident> <r:@R> => RawTypeParam { name, span: (l, r) },
 };
 
 TypeParams: Vec<String> = {
@@ -228,13 +240,15 @@ VariantList: Vec<RawVariant> = {
 };
 
 Variant: RawVariant = {
-    <name:ConIdent> <ts:TypeAtom*> => {
-        if ts.is_empty() {
-            RawVariant::Unit(name)
-        }
-        else {
-            RawVariant::Tuple(name, ts)
-        }
+    <name:AdtName> <ts:TypeAtom*> => {
+        let (name, name_span) = name;
+        let end = ts.last().map_or(name_span.1, |ty| ty.span.1);
+        let body = if ts.is_empty() {
+            RawVariantBody::Unit(name)
+        } else {
+            RawVariantBody::Tuple(name, ts)
+        };
+        RawVariant { span: (name_span.0, end), name_span, body }
     }
 };
 

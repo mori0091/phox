@@ -5,17 +5,59 @@ use std::collections::HashSet;
 
 // ----------------------------------------------
 /// パース直後の型定義（まだ型変数は名前のまま）
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTypeDef {
     /// 代数的データ型 (sum type)
     pub name: String,              // 型名 (例: "Option")
-    pub params: Vec<String>,       // 型パラメータ名 (例: ["a"])
+    pub name_span: (usize, usize),
+    pub params: Vec<RawTypeParam>,
     pub variants: Vec<RawVariant>, // バリアント群
 }
 
+impl fmt::Debug for RawTypeDef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawTypeDef")
+            .field("name", &self.name)
+            .field("params", &self.params)
+            .field("variants", &self.variants)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawTypeParam {
+    pub name: String,
+    pub span: (usize, usize),
+}
+
+impl fmt::Debug for RawTypeParam {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.name, f)
+    }
+}
+
 /// バリアント(データ構築子)定義
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawVariant {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub body: RawVariantBody,
+}
+
+impl RawVariant {
+    pub fn new(body: RawVariantBody) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), body }
+    }
+}
+
+impl fmt::Debug for RawVariant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.body, f)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum RawVariant {
+pub enum RawVariantBody {
     /// 単位バリアント (例: None)
     Unit(String),
 

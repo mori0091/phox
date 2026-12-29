@@ -3,13 +3,138 @@ use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeParameters, TypeResolver};
 use phox::syntax::ast::{
     Decl, Expr, ExprBody, ItemBody, RawStarlet, RawTrait, RawTraitHead, RawTraitMember, RawType, RawTypeBody,
-    RawTypeDef, RawVariant, TypeAnnotation, TypeAnnotationBody, Variant,
+    RawTypeDef, RawTypeParam, RawVariant, RawVariantBody, TypeAnnotation, TypeAnnotationBody, VariantBody,
 };
 use phox::typesys::{Type, TypeContext, TypeExpr};
 
 fn assert_type_span(source: &str, ty: &RawType, start: usize, text: &str) {
     assert_eq!(ty.span, (start, start + text.len()));
     assert_eq!(&source[ty.span.0..ty.span.1], text);
+}
+
+#[test]
+fn adt_spans_survive_both_resolution_paths() {
+    use phox::api::DEFAULT_USER_ROOT_MODULE_NAME;
+    use phox::reference_resolution::ResolvedItemBody;
+
+    let source = "/* é */ type Choice a b = Empty /* after */ | Both a /* inner */ b /* tail */; type Arr a = @[a]; type Pair a = (a, a); type Row a = @{value: a}; match (Both 1 true) { Both x _ => x, Empty => 0 }";
+    let parsed = parse_items(source).unwrap();
+    let raw = |index: usize| {
+        let ItemBody::Decl(Decl::RawType(def)) = &parsed[index].body else {
+            panic!("expected raw type declaration");
+        };
+        def
+    };
+    let check = |span: (usize, usize), start: usize, text: &str| {
+        assert_eq!(span, (start, start + text.len()));
+        assert_eq!(&source[span.0..span.1], text);
+    };
+    let choice = raw(0);
+    check(choice.name_span, 14, "Choice");
+    assert_eq!(choice.params.len(), 2);
+    check(choice.params[0].span, 21, "a");
+    check(choice.params[1].span, 23, "b");
+    let [empty, both] = choice.variants.as_slice() else { panic!("expected two variants") };
+    check(empty.span, 27, "Empty");
+    assert_eq!(empty.span, empty.name_span);
+    check(both.span, 47, "Both a /* inner */ b");
+    check(both.name_span, 47, "Both");
+    let RawVariantBody::Tuple(_, args) = &both.body else { panic!("expected constructor args") };
+    assert_eq!(args.len(), 2);
+    check(args[0].span, 52, "a");
+    check(args[1].span, 66, "b");
+
+    for (index, name_start, name, rhs_start, rhs) in [
+        (1, 85, "Arr", 93, "@[a]"),
+        (2, 104, "Pair", 113, "(a, a)"),
+        (3, 126, "Row", 134, "@{value: a}"),
+    ] {
+        let def = raw(index);
+        check(def.name_span, name_start, name);
+        let [variant] = def.variants.as_slice() else { panic!("expected one synthesized variant") };
+        assert_eq!(variant.span, (0, 0));
+        assert_eq!(variant.name_span, (0, 0));
+        let RawVariantBody::Tuple(ctor, args) = &variant.body else { panic!("expected constructor") };
+        assert_eq!(ctor, name);
+        assert_eq!(args.len(), 1);
+        check(args[0].span, rhs_start, rhs);
+    }
+
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let mut compiled = parsed.clone();
+    let (value, _) = engine.run_items(&root, &mut compiled).unwrap();
+    assert_eq!(value.to_string(), "1");
+    let path = Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]);
+    let mut types = TypeContext::new();
+    let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &path, &mut types);
+    let resolved = resolver.resolve_module_tree(&parsed, &Default::default()).unwrap();
+    for index in 0..4 {
+        assert_eq!(compiled[index].span, parsed[index].span);
+        assert_eq!(resolved[index].span, parsed[index].span);
+        let ItemBody::Decl(Decl::NamedType(compiled)) = &compiled[index].body else {
+            panic!("expected compiled type");
+        };
+        let ResolvedItemBody::Type(resolved) = &resolved[index].body else {
+            panic!("expected resolved type");
+        };
+        let raw = raw(index);
+        for def in [compiled, resolved] {
+            assert_eq!(def.name_span, raw.name_span);
+            assert_eq!(def.params.len(), raw.params.len());
+            for (actual, original) in def.params.iter().zip(&raw.params) {
+                assert_eq!(actual.span, original.span);
+            }
+            assert_eq!(def.variants.len(), raw.variants.len());
+            for (actual, original) in def.variants.iter().zip(&raw.variants) {
+                assert_eq!(actual.span, original.span);
+                assert_eq!(actual.name_span, original.name_span);
+                match (&actual.body, &original.body) {
+                    (VariantBody::Unit(_), RawVariantBody::Unit(_)) => assert_eq!(actual.arity(), 0),
+                    (VariantBody::Tuple(_, args), RawVariantBody::Tuple(_, originals)) => {
+                        assert_eq!(args.len(), originals.len());
+                        for (arg, original) in args.iter().zip(originals) {
+                            assert_eq!(arg.span, original.span);
+                        }
+                    }
+                    _ => panic!("variant shape changed"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adt_variant_spans_are_syntax_metadata() {
+    let source = "type Flag = On /* trailing */;";
+    let items = parse_items(source).unwrap();
+    let ItemBody::Decl(Decl::RawType(raw)) = &items[0].body else { panic!("expected type") };
+    let variant = &raw.variants[0];
+    assert_eq!(variant.span, (12, 14));
+    assert_eq!(variant.name_span, variant.span);
+    assert_eq!(&source[variant.span.0..variant.span.1], "On");
+    assert_eq!(items[0].span, (0, 14));
+    let unlocated = RawVariant::new(variant.body.clone());
+    assert_eq!((unlocated.span, unlocated.name_span), ((0, 0), (0, 0)));
+    assert_ne!(variant, &unlocated);
+    assert_eq!(format!("{variant:?}"), format!("{unlocated:?}"));
+
+    let declarations = Default::default();
+    let imports = Default::default();
+    let path = Path::absolute(vec!["test"]);
+    let mut types = TypeContext::new();
+    let mut resolver = TypeResolver::new(&declarations, &imports, &path, &mut types);
+    let resolved = resolver.resolve_type_definition(raw).unwrap();
+    let original = &resolved.variants[0];
+    let mut relocated = original.clone();
+    relocated.span = (0, 0);
+    relocated.name_span = (0, 0);
+    assert_ne!(&relocated, original);
+    assert_eq!(
+        relocated.as_scheme(&resolved.name, &[]),
+        original.as_scheme(&resolved.name, &[])
+    );
+    assert_eq!(format!("{relocated:?}"), format!("{original:?}"));
 }
 
 #[test]
@@ -144,7 +269,7 @@ fn embedded_raw_types_use_offsets_in_the_full_input() {
     let source = "/* λ */ type Box a = Box @[a]; trait Echo a { echo : a -> a; }; impl Echo @[Int] { echo = λx. x; }; (1 : (F a), @{Echo (F b)})";
     let items = parse_items(source).unwrap();
     let ItemBody::Decl(Decl::RawType(def)) = &items[0].body else { panic!("expected type") };
-    let RawVariant::Tuple(_, args) = &def.variants[0] else { panic!("expected constructor") };
+    let RawVariantBody::Tuple(_, args) = &def.variants[0].body else { panic!("expected constructor") };
     assert_type_span(source, &args[0], 26, "@[a]");
     let ItemBody::Decl(Decl::Trait(trait_def)) = &items[1].body else { panic!("expected trait") };
     assert_type_span(source, &trait_def.members[0].ty, 54, "a -> a");
@@ -188,12 +313,12 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     };
     let def = resolver.resolve_type_definition(raw).unwrap();
     assert_eq!(def.name, Symbol::Unique(module.concat_str(&["Pair"])));
-    let Variant::Tuple(_, args) = &def.variants[0] else {
+    let VariantBody::Tuple(_, args) = &def.variants[0].body else {
         panic!("variant")
     };
     assert_eq!(
-        args,
-        &vec![Type::Var(def.params[0]), Type::Var(def.params[0])]
+        args.iter().map(|arg| &arg.ty).collect::<Vec<_>>(),
+        vec![&Type::Var(def.params[0].id), &Type::Var(def.params[0].id)]
     );
 
     let ItemBody::Decl(Decl::Trait(raw)) = &items[1].body else {
@@ -362,20 +487,21 @@ fn declaration_parameter_scopes_are_copied() {
     let b = RawType::new(RawTypeBody::VarName("b".into()));
     let raw = RawTypeDef {
         name: "Pair".into(),
-        params: vec!["a".into()],
-        variants: vec![RawVariant::Tuple(
+        name_span: (0, 0),
+        params: vec![RawTypeParam { name: "a".into(), span: (0, 0) }],
+        variants: vec![RawVariant::new(RawVariantBody::Tuple(
             "Pair".into(),
             vec![a.clone(), a.clone(), b.clone(), b.clone()],
-        )],
+        ))],
     };
     let resolved = resolver.resolve_type_definition(&raw).unwrap();
-    let Variant::Tuple(_, args) = &resolved.variants[0] else {
+    let VariantBody::Tuple(_, args) = &resolved.variants[0].body else {
         panic!("tuple")
     };
-    assert_eq!(args[0], Type::Var(resolved.params[0]));
-    assert_eq!(args[0], args[1]);
+    assert_eq!(args[0].ty, Type::Var(resolved.params[0].id));
+    assert_eq!(args[0].ty, args[1].ty);
     // Each constructor argument gets a copy of the declared parameter map.
-    assert_ne!(args[2], args[3]);
+    assert_ne!(args[2].ty, args[3].ty);
 
     let member_type = RawType::new(RawTypeBody::Fun(Box::new(a), Box::new(b)));
     let raw = RawTrait {

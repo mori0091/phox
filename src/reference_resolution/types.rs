@@ -9,8 +9,8 @@ use crate::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
 use crate::module::{Path, Symbol};
 use crate::syntax::ast::{
     Expr, ExprBody, ImplValidationError, Item, ItemBody, NamedImpl, NamedStarlet, RawImpl,
-    RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeBody, RawTypeDef, RawVariant, Stmt, TypeAnnotationBody,
-    TypeDef, Variant,
+    RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeBody, RawTypeDef, RawVariantBody, Stmt,
+    TypeAnnotationBody, TypeDef, TypeParam, Variant, VariantArg, VariantBody,
 };
 use crate::typesys::{TraitHead, Type, TypeContext, TypeExpr, TypeVarId};
 
@@ -159,24 +159,35 @@ impl<'a> TypeResolver<'a> {
         &mut self,
         raw: &RawTypeDef,
     ) -> Result<TypeDef, ResolutionError> {
-        let (ids, params) = self.declared_params(&raw.params);
+        let names: Vec<_> = raw.params.iter().map(|param| param.name.clone()).collect();
+        let (ids, params) = self.declared_params(&names);
         let mut variants = Vec::new();
         for variant in &raw.variants {
-            variants.push(match variant {
-                RawVariant::Unit(name) => Variant::Unit(self.declared_symbol(name)),
-                RawVariant::Tuple(name, types) => {
+            let body = match &variant.body {
+                RawVariantBody::Unit(name) => VariantBody::Unit(self.declared_symbol(name)),
+                RawVariantBody::Tuple(name, types) => {
                     let mut args = Vec::new();
                     for ty in types {
                         // Use the declared parameter scope for each variant.
-                        args.push(self.resolve_type(ty, &mut params.clone())?);
+                        args.push(VariantArg {
+                            ty: self.resolve_type(ty, &mut params.clone())?,
+                            span: ty.span,
+                        });
                     }
-                    Variant::Tuple(self.declared_symbol(name), args)
+                    VariantBody::Tuple(self.declared_symbol(name), args)
                 }
+            };
+            variants.push(Variant {
+                span: variant.span,
+                name_span: variant.name_span,
+                body,
             });
         }
         Ok(TypeDef {
             name: self.declared_symbol(&raw.name),
-            params: ids,
+            name_span: raw.name_span,
+            params: ids.into_iter().zip(&raw.params)
+                .map(|(id, param)| TypeParam { id, span: param.span }).collect(),
             variants,
         })
     }

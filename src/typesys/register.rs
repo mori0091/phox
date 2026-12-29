@@ -44,11 +44,12 @@ pub fn register_decl(
             icx.put_kind(named.name.clone(), kind);
 
             // 各コンストラクタの型スキームを登録
+            let params: Vec<_> = named.params.iter().map(|param| param.id).collect();
             for v in named.variants.iter() {
                 // Type scheme of the data constructor `v`.
                 icx.put_type_scheme(
                     v.name(),
-                    v.as_scheme(&named.name, &named.params)
+                    v.as_scheme(&named.name, &params)
                 );
             }
 

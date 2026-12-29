@@ -117,11 +117,11 @@ impl Validator {
             }
             Decl::RawType(raw) => {
                 ordinary_name(&raw.name)?;
-                raw.params.iter().try_for_each(|name| ordinary_name(name))?;
+                raw.params.iter().try_for_each(|param| ordinary_name(&param.name))?;
                 for variant in &raw.variants {
-                    match variant {
-                        RawVariant::Unit(name) => ordinary_name(name)?,
-                        RawVariant::Tuple(name, types) => {
+                    match &variant.body {
+                        RawVariantBody::Unit(name) => ordinary_name(name)?,
+                        RawVariantBody::Tuple(name, types) => {
                             ordinary_name(name)?;
                             types.iter().try_for_each(raw_type)?;
                         }

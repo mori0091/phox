@@ -8,7 +8,7 @@ use phox::module::{Path, Symbol};
 use phox::reference_resolution::{
     lookup, ReferenceLookup, ResolutionError, ResolvedItem, ResolvedItemBody as Body, TypeResolver,
 };
-use phox::syntax::ast::{Expr, ExprBody, Pat, PatBody, PatRest, PatRestBody, Stmt, TypeAnnotationBody, Variant};
+use phox::syntax::ast::{Expr, ExprBody, Pat, PatBody, PatRest, PatRestBody, Stmt, TypeAnnotationBody, VariantBody};
 use phox::typesys::{TraitHead, Type, TypeContext, TypeExpr};
 
 #[derive(Default)]
@@ -204,9 +204,9 @@ fn items(items: &[ResolvedItem], declarations: &DeclarationIndex, counts: &mut C
                 symbol(&def.name, declarations, counts);
                 for v in &def.variants {
                     symbol(&v.name(), declarations, counts);
-                    if let Variant::Tuple(_, args) = v {
-                        for t in args {
-                            ty(t, declarations, counts);
+                    if let VariantBody::Tuple(_, args) = &v.body {
+                        for arg in args {
+                            ty(&arg.ty, declarations, counts);
                         }
                     }
                 }

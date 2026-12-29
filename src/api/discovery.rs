@@ -4,7 +4,7 @@ use crate::api::{load_module_src, parse};
 use crate::error::Error;
 pub use crate::module::DeclarationId;
 use crate::module::{Path, PathComponent, Symbol};
-use crate::syntax::ast::{Decl, Item, ItemBody, Pat, RawVariant, Stmt};
+use crate::syntax::ast::{Decl, Item, ItemBody, Pat, RawVariantBody, Stmt};
 
 mod import_resolution;
 mod declaration_validation;
@@ -87,8 +87,8 @@ fn visit_source_declarations(
         ItemBody::Decl(Decl::RawType(def)) => {
             emit(def.name.clone(), DeclarationNamespace::TypeConstructor, None, None);
             for (index, variant) in def.variants.iter().enumerate() {
-                let name = match variant {
-                    RawVariant::Unit(name) | RawVariant::Tuple(name, _) => name,
+                let name = match &variant.body {
+                    RawVariantBody::Unit(name) | RawVariantBody::Tuple(name, _) => name,
                 };
                 emit(name.clone(), DeclarationNamespace::ValueConstructor, None, Some(index));
             }
