@@ -548,6 +548,39 @@ mod tests {
     }
 
     #[test]
+    fn cached_starlet_reference_keeps_definition_name_span() {
+        use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
+
+        let mut engine = PhoxEngine::with_boot_fixture();
+        let definitions = "let cache_global = 7; *let cache_read = cache_global; 0";
+        let name_start = definitions.rfind("cache_global").unwrap();
+        engine.run(definitions).unwrap();
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let (_, stats) = measure_specializations(true, true, || {
+            for prefix in ["", "/* 日本語 */ "] {
+                let source = format!("{prefix}(cache_read)");
+                let mut items = parse(&source).unwrap();
+                let (value, ty) = engine.run_items(&root, &mut items).unwrap();
+                assert_eq!(value.to_string(), "7");
+                assert_eq!(ty.target, Type::int());
+                let ItemBody::Expr(expr) = &items[0].body else {
+                    panic!("expected expression item");
+                };
+                let ExprBody::Var(name) = &expr.body else {
+                    panic!("expected specialized reference to a global");
+                };
+                assert!(matches!(name.value, Symbol::Unique(_)));
+                assert_eq!(name.span, (name_start, name_start + "cache_global".len()));
+                assert_eq!(&definitions[name.span.0..name.span.1], "cache_global");
+                assert_eq!(expr.span, (prefix.len(), source.len()));
+                assert_eq!(&source[expr.span.0..expr.span.1], "(cache_read)");
+            }
+        });
+        assert_eq!(stats.starlet.misses, 1, "{stats:?}");
+        assert_eq!(stats.starlet.hits, 1, "{stats:?}");
+    }
+
+    #[test]
     fn cache_preserves_candidate_restrictions_and_errors() {
         let mut engine = PhoxEngine::with_boot_fixture();
         engine.run(r#"
