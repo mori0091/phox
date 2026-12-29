@@ -403,13 +403,34 @@ mod tests {
     #[test]
     fn specialization_cache_preserves_spans_at_distinct_use_sites() {
         use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
+        use crate::syntax::ast::{Decl, MatchArm, PatRestBody};
+
+        fn match_parts(expr: &Expr) -> (&Pat, &MatchArm, &Pat, &crate::syntax::ast::PatRest) {
+            let ExprBody::Abs(param, body) = &expr.body else { panic!("expected lambda") };
+            let ExprBody::Match(_, arms) = &body.body else { panic!("expected match") };
+            let [arm] = arms.as_slice() else { panic!("expected one arm") };
+            let PatBody::Array(elements, Some(rest)) = &arm.pat.body else {
+                panic!("expected array pattern with rest");
+            };
+            let [element] = elements.as_slice() else { panic!("expected one element") };
+            (param, arm, element, rest)
+        }
 
         let mut engine = PhoxEngine::with_boot_fixture();
-        engine.run(r"
+        let definitions = r"
             trait SpanTrait a { span_member : a -> Int; };
-            impl SpanTrait Int { span_member = \x. 42; };
-            *let span_star = \x. x;
-        ").unwrap();
+            impl SpanTrait Int { span_member = \x. match (@[x, 42]) { @[head, tail..] => head }; };
+            *let span_star = \x. match (@[x, 42]) { @[head, tail..] => head };
+        ";
+        let parsed = parse(definitions).unwrap();
+        let ItemBody::Decl(Decl::RawImpl(implementation)) = &parsed[1].body else {
+            panic!("expected impl declaration");
+        };
+        let ItemBody::Decl(Decl::RawStarlet(starlet)) = &parsed[2].body else {
+            panic!("expected starlet declaration");
+        };
+        let starlet_definition = starlet.expr.as_ref();
+        engine.run(definitions).unwrap();
         let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
         let (_, stats) = measure_specializations(true, true, || {
             for prefix in ["", " /* second use */ "] {
@@ -441,8 +462,28 @@ mod tests {
                         assert_eq!(&source[expr.span.0..expr.span.1], text);
                     }
                     if specialized {
-                        assert!(matches!(starlet.body, ExprBody::Abs(..)));
-                        assert!(matches!(method.body, ExprBody::Abs(..)));
+                        for (actual, original) in [
+                            (starlet.as_ref(), starlet_definition),
+                            (method.as_ref(), implementation.members[0].expr.as_ref()),
+                        ] {
+                            let (param, arm, child, rest) = match_parts(actual);
+                            let (original_param, original_arm, original_child, original_rest) =
+                                match_parts(original);
+                            for (span, expected, text) in [
+                                (param.span, original_param.span, "x"),
+                                (arm.span, original_arm.span, "@[head, tail..] => head"),
+                                (arm.pat.span, original_arm.pat.span, "@[head, tail..]"),
+                                (arm.expr.span, original_arm.expr.span, "head"),
+                                (child.span, original_child.span, "head"),
+                                (rest.span, original_rest.span, "tail.."),
+                            ] {
+                                assert_eq!(span, expected);
+                                assert_eq!(&definitions[span.0..span.1], text);
+                            }
+                            assert_eq!(child.body, PatBody::Var(Symbol::local("head")));
+                            assert_eq!(rest.body, PatRestBody::Named(Symbol::local("tail")));
+                            assert_eq!(arm.expr.ty, Some(Type::int()));
+                        }
                         assert!(matches!(record.body, ExprBody::Record(_)));
                     } else {
                         assert!(matches!(starlet.body, ExprBody::Var(_)));

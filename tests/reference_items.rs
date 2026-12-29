@@ -301,3 +301,50 @@ mod test_support {
     #![allow(dead_code)]
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }
+
+#[test]
+fn core_global_projection_preserves_nested_pattern_and_rest_spans() {
+    use phox::coreir::{CoreExpr, CoreIR};
+    use phox::syntax::ast::PatRestBody;
+
+    let source = "let (x, @[y, rest..]) = (1, @[2, 3]); rest";
+    let mut items = parse_items(source).unwrap();
+    let mut engine = test_support::engine();
+    let module = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    engine.run_items(&module, &mut items).unwrap();
+
+    let ItemBody::Stmt(Stmt::Let(original, _)) = &items[0].body else {
+        panic!("expected global binding");
+    };
+    let mut expected = original.clone();
+    assert_eq!(expected.span, (4, 21));
+    assert_eq!(&source[expected.span.0..expected.span.1], "(x, @[y, rest..])");
+    let PatBody::Tuple(parts) = &mut expected.body else { panic!("expected tuple") };
+    let [first, array] = parts.as_mut_slice() else { panic!("expected two parts") };
+    assert_eq!(array.span, (8, 20));
+    let PatBody::Array(elements, Some(rest)) = &mut array.body else {
+        panic!("expected array with rest");
+    };
+    assert_eq!(rest.span, (13, 19));
+    let [element] = elements.as_mut_slice() else { panic!("expected one element") };
+    let (PatBody::Var(first), PatBody::Var(element), PatRestBody::Named(rest)) =
+        (&mut first.body, &mut element.body, &mut rest.body) else {
+            panic!("expected binders");
+        };
+    let globals = [first.clone(), element.clone(), rest.clone()];
+    assert!(globals.iter().all(|symbol| matches!(symbol, Symbol::Unique(_))));
+    *first = Symbol::local("?global0");
+    *element = Symbol::local("?global1");
+    *rest = Symbol::local("?global2");
+
+    let mut core = CoreIR::new();
+    core.lower(&items).unwrap();
+    for (index, global) in globals.iter().enumerate() {
+        let CoreExpr::Match(_, arms) = &core.globals[global] else {
+            panic!("expected global projection");
+        };
+        let [(pattern, value)] = arms.as_slice() else { panic!("expected one arm") };
+        assert_eq!(pattern, &expected);
+        assert_eq!(value, &CoreExpr::local_var(format!("?global{index}")));
+    }
+}
