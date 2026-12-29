@@ -483,14 +483,14 @@ fn test_seq() {
 
 #[test]
 fn expression_annotations_survive_grouping() {
-    use phox::syntax::ast::TypeAnnotation;
+    use phox::syntax::ast::{TypeAnnotation, TypeAnnotationBody};
 
     let mut engine = test_support::engine();
     for depth in 0..=4 {
         let group = |source| format!("{}{source}{}", "(".repeat(depth), ")".repeat(depth));
         let valid = group("1 : Int");
         let expr = parse_expr(&valid).unwrap();
-        let Some(TypeAnnotation::Raw(annotation)) = expr.ty_annotated else {
+        let Some(TypeAnnotation { body: TypeAnnotationBody::Raw(annotation), .. }) = expr.ty_annotated else {
             panic!("expected raw annotation");
         };
         assert_eq!(annotation.body, parse_type("Int").unwrap().body);
@@ -500,7 +500,7 @@ fn expression_annotations_survive_grouping() {
 
         let invalid = group("1 : Bool");
         let expr = parse_expr(&invalid).unwrap();
-        let Some(TypeAnnotation::Raw(annotation)) = expr.ty_annotated else {
+        let Some(TypeAnnotation { body: TypeAnnotationBody::Raw(annotation), .. }) = expr.ty_annotated else {
             panic!("expected raw annotation");
         };
         assert_eq!(annotation.body, parse_type("Bool").unwrap().body);

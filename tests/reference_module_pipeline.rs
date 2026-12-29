@@ -8,7 +8,7 @@ use phox::module::{Path, Symbol};
 use phox::reference_resolution::{
     lookup, ReferenceLookup, ResolutionError, ResolvedItem, ResolvedItemBody as Body, TypeResolver,
 };
-use phox::syntax::ast::{Expr, ExprBody, Pat, PatBody, PatRest, PatRestBody, Stmt, TypeAnnotation, Variant};
+use phox::syntax::ast::{Expr, ExprBody, Pat, PatBody, PatRest, PatRestBody, Stmt, TypeAnnotationBody, Variant};
 use phox::typesys::{TraitHead, Type, TypeContext, TypeExpr};
 
 #[derive(Default)]
@@ -116,9 +116,9 @@ fn statement(s: &Stmt, declarations: &DeclarationIndex, counts: &mut Counts) {
 }
 
 fn expr(e: &Expr, declarations: &DeclarationIndex, counts: &mut Counts) {
-    match &e.ty_annotated {
-        Some(TypeAnnotation::Raw(_)) => panic!("raw annotation"),
-        Some(TypeAnnotation::Named(t)) => {
+    match e.ty_annotated.as_ref().map(|annotation| &annotation.body) {
+        Some(TypeAnnotationBody::Raw(_)) => panic!("raw annotation"),
+        Some(TypeAnnotationBody::Named(t)) => {
             counts.annotations += 1;
             ty(t, declarations, counts);
         }

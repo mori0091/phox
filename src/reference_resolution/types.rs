@@ -9,7 +9,7 @@ use crate::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
 use crate::module::{Path, Symbol};
 use crate::syntax::ast::{
     Expr, ExprBody, ImplValidationError, Item, ItemBody, NamedImpl, NamedStarlet, RawImpl,
-    RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeBody, RawTypeDef, RawVariant, Stmt, TypeAnnotation,
+    RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeBody, RawTypeDef, RawVariant, Stmt, TypeAnnotationBody,
     TypeDef, Variant,
 };
 use crate::typesys::{TraitHead, Type, TypeContext, TypeExpr, TypeVarId};
@@ -328,8 +328,10 @@ impl<'a> TypeResolver<'a> {
         expr: &mut Expr,
         params: &mut TypeParameters,
     ) -> Result<(), ResolutionError> {
-        if let Some(TypeAnnotation::Raw(raw)) = &expr.ty_annotated {
-            expr.ty_annotated = Some(TypeAnnotation::Named(self.resolve_type(raw, params)?));
+        if let Some(annotation) = &mut expr.ty_annotated {
+            if let TypeAnnotationBody::Raw(raw) = &annotation.body {
+                annotation.body = TypeAnnotationBody::Named(self.resolve_type(raw, params)?);
+            }
         }
         match &mut expr.body {
             ExprBody::ProcCall(callee, args) => {

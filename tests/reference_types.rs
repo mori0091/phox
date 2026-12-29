@@ -3,13 +3,63 @@ use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeParameters, TypeResolver};
 use phox::syntax::ast::{
     Decl, Expr, ExprBody, ItemBody, RawStarlet, RawTrait, RawTraitHead, RawTraitMember, RawType, RawTypeBody,
-    RawTypeDef, RawVariant, TypeAnnotation, Variant,
+    RawTypeDef, RawVariant, TypeAnnotation, TypeAnnotationBody, Variant,
 };
 use phox::typesys::{Type, TypeContext, TypeExpr};
 
 fn assert_type_span(source: &str, ty: &RawType, start: usize, text: &str) {
     assert_eq!(ty.span, (start, start + text.len()));
     assert_eq!(&source[ty.span.0..ty.span.1], text);
+}
+
+#[test]
+fn annotation_span_survives_resolution_and_expression_reconstruction() {
+    use phox::api::DEFAULT_USER_ROOT_MODULE_NAME;
+    use phox::typesys::{ApplySubst, RenameForPretty, Repr, Subst, Var, VarNameMap};
+
+    fn lambda_body(expr: &Expr) -> &Expr {
+        let ExprBody::Abs(_, body) = &expr.body else { panic!("expected lambda") };
+        body
+    }
+
+    let source = " /* é */ λx. ((x : /* λ */ a)) /* tail */";
+    let mut items = parse_items(source).unwrap();
+    let ItemBody::Expr(parsed) = &items[0].body else { panic!("expected expression") };
+    assert_eq!(parsed.span, (10, 33));
+    let body = lambda_body(parsed);
+    assert_eq!(body.span, (15, 33));
+    assert_eq!(&source[15..33], "((x : /* λ */ a))");
+    let annotation = body.ty_annotated.as_ref().unwrap();
+    assert_eq!(annotation.span, (19, 31));
+    assert_eq!(&source[annotation.span.0..annotation.span.1], ": /* λ */ a");
+    let TypeAnnotationBody::Raw(raw) = &annotation.body else { panic!("expected raw annotation") };
+    assert_type_span(source, raw, 30, "a");
+    let unlocated = TypeAnnotation::new(annotation.body.clone());
+    assert_eq!(unlocated.span, (0, 0));
+    assert_ne!(&unlocated, annotation);
+    assert_eq!(format!("{unlocated:?}"), format!("{annotation:?}"));
+    let annotation_span = annotation.span;
+
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    engine.run_items(&root, &mut items).unwrap();
+    let ItemBody::Expr(compiled) = &items[0].body else { panic!("expected expression") };
+    let body = lambda_body(compiled);
+    let annotation = body.ty_annotated.as_ref().unwrap();
+    assert_eq!(annotation.span, annotation_span);
+    assert!(matches!(annotation.body, TypeAnnotationBody::Named(Type::Var(_))));
+    let Some(Type::Var(var)) = body.ty else { panic!("expected inferred variable") };
+
+    let substituted = compiled.apply_subst(&Subst::from([(Var::Ty(var), Type::int())]));
+    assert_eq!(lambda_body(&substituted).ty, Some(Type::int()));
+    engine.ctx.ty.unify(&Type::Var(var), &Type::int()).unwrap();
+    let normalized = compiled.repr(&mut engine.ctx);
+    assert_eq!(lambda_body(&normalized).ty, Some(Type::int()));
+    let renamed = compiled.rename_var(&mut VarNameMap::new());
+    assert!(matches!(lambda_body(&renamed).ty, Some(Type::Con(_))));
+    for expr in [&substituted, &normalized, &renamed] {
+        assert_eq!(lambda_body(expr).ty_annotated.as_ref(), Some(annotation));
+    }
 }
 
 #[test]
@@ -102,7 +152,7 @@ fn embedded_raw_types_use_offsets_in_the_full_input() {
     assert_type_span(source, &implementation.params[0], 75, "@[Int]");
     let ItemBody::Expr(tuple) = &items[3].body else { panic!("expected expression") };
     let ExprBody::Tuple(elements) = &tuple.body else { panic!("expected tuple") };
-    let Some(TypeAnnotation::Raw(annotation)) = &elements[0].ty_annotated else {
+    let Some(TypeAnnotation { body: TypeAnnotationBody::Raw(annotation), .. }) = &elements[0].ty_annotated else {
         panic!("expected raw annotation");
     };
     assert_type_span(source, annotation, 107, "(F a)");
@@ -167,7 +217,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     let ExprBody::Abs(_, body) = &implementation.members[0].1.body else {
         panic!("lambda")
     };
-    assert!(matches!(body.ty_annotated, Some(TypeAnnotation::Named(_))));
+    assert!(matches!(body.ty_annotated, Some(TypeAnnotation { body: TypeAnnotationBody::Named(_), .. })));
 
     let ItemBody::Decl(Decl::RawStarlet(raw)) = &items[3].body else {
         panic!("starlet")
@@ -233,14 +283,14 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     let mut raw = raw_impl(&items);
     raw.params = vec![RawType::new(RawTypeBody::VarName("a".into()))];
     let mut annotated = Expr::unit();
-    annotated.ty_annotated = Some(TypeAnnotation::Raw(RawType::new(RawTypeBody::VarName("a".into()))));
+    annotated.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::VarName("a".into())))));
     raw.members[0].expr = Box::new(annotated.clone());
     raw.members[1].expr = Box::new(parse_expr("@{ Echo a }").unwrap());
     let first = resolver.resolve_impl(&raw).unwrap();
     let a = first.head.params[0].clone();
     assert_eq!(
         first.members[0].1.ty_annotated,
-        Some(TypeAnnotation::Named(a.clone()))
+        Some(TypeAnnotation::new(TypeAnnotationBody::Named(a.clone())))
     );
     let ExprBody::TraitRecord(head) = &first.members[1].1.body else {
         panic!("record")
@@ -263,7 +313,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     };
     assert_eq!(
         parts[0].ty_annotated,
-        Some(TypeAnnotation::Named(head.params[0].clone()))
+        Some(TypeAnnotation::new(TypeAnnotationBody::Named(head.params[0].clone())))
     );
     assert_ne!(head.params[0], a);
 }
@@ -357,7 +407,7 @@ fn independent_starlets_and_expression_scopes_allocate_in_the_supplied_context()
     let module = Path::absolute(vec!["test"]);
     let mut context = TypeContext::new();
     let mut annotated = Expr::unit();
-    annotated.ty_annotated = Some(TypeAnnotation::Raw(RawType::new(RawTypeBody::VarName("a".into()))));
+    annotated.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::VarName("a".into())))));
     let starlet = RawStarlet {
         name: "example".into(),
         expr: Box::new(annotated.clone()),
@@ -374,7 +424,7 @@ fn independent_starlets_and_expression_scopes_allocate_in_the_supplied_context()
     let ids: Vec<_> = [first, second, third]
         .into_iter()
         .map(|expr| {
-            let Some(TypeAnnotation::Named(Type::Var(id))) = expr.ty_annotated else {
+            let Some(TypeAnnotation { body: TypeAnnotationBody::Named(Type::Var(id)), .. }) = expr.ty_annotated else {
                 panic!("variable")
             };
             id

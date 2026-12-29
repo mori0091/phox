@@ -255,9 +255,9 @@ fn validate_expr_metadata(expr: &Expr) -> Result<(), Error> {
             "submission cannot contain inferred expression types or overload selections",
         ));
     }
-    match &expr.ty_annotated {
-        Some(TypeAnnotation::Raw(ty)) => raw_type(ty),
-        Some(TypeAnnotation::Named(_)) => Err(Error::InvalidAst(
+    match expr.ty_annotated.as_ref().map(|annotation| &annotation.body) {
+        Some(TypeAnnotationBody::Raw(ty)) => raw_type(ty),
+        Some(TypeAnnotationBody::Named(_)) => Err(Error::InvalidAst(
             "submission requires source type annotations",
         )),
         None => Ok(()),

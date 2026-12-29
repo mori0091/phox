@@ -4,7 +4,7 @@ use phox::coreir::CoreIR;
 use phox::error::Error;
 use phox::module::{ModuleExt, Path, Symbol};
 use phox::syntax::ast::{
-    Decl, Expr, ExprBody, Item, ItemBody, OverloadState, Pat, PatBody, Purity, RawType, RawTypeBody, Stmt, TypeAnnotation,
+    Decl, Expr, ExprBody, Item, ItemBody, OverloadState, Pat, PatBody, Purity, RawType, RawTypeBody, Stmt, TypeAnnotation, TypeAnnotationBody,
 };
 use phox::syntax::lexer::Lexer;
 use phox::syntax::token::Token;
@@ -388,9 +388,9 @@ fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
 fn raw_procedure_type_is_not_accepted_as_an_ast_annotation() {
     let mut engine = test_support::engine();
     let mut expr = Expr::unit();
-    expr.ty_annotated = Some(TypeAnnotation::Raw(RawType::new(RawTypeBody::Array(Box::new(
+    expr.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::Array(Box::new(
         RawType::new(RawTypeBody::Proc(vec![], Box::new(RawType::new(RawTypeBody::VarName("a".into()))))),
-    )))));
+    ))))));
     assert!(matches!(
         engine.infer_expr_scheme(&expr),
         Err(Error::InvalidAst(_))
@@ -514,7 +514,7 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
 
     let signature = Type::array(Type::proc(vec![], Type::unit()));
     let mut annotated = Expr::int(1);
-    annotated.ty_annotated = Some(TypeAnnotation::Named(signature.clone()));
+    annotated.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Named(signature.clone())));
     let mut typed = Expr::int(1);
     typed.ty = Some(signature);
     let mut overloaded = Expr::unresolved_var("ordinary");

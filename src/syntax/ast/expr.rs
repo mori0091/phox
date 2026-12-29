@@ -6,8 +6,31 @@ use crate::typesys::*;
 use crate::module::*;
 use crate::runtime::*;
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TypeAnnotation {
+    pub span: (usize, usize),
+    pub body: TypeAnnotationBody,
+}
+
+impl TypeAnnotation {
+    pub fn new(body: TypeAnnotationBody) -> Self {
+        Self { span: (0, 0), body }
+    }
+
+    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
+        self.span = (start, end);
+        self
+    }
+}
+
+impl fmt::Debug for TypeAnnotation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.body, f)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum TypeAnnotation {
+pub enum TypeAnnotationBody {
     Raw(RawType),
     Named(Type),
 }

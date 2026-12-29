@@ -1,7 +1,7 @@
 //! Specialized expressions owned by one engine, cleared when declarations change.
 use std::collections::{HashMap, HashSet};
 use crate::module::Symbol;
-use crate::syntax::ast::{Expr, ExprBody, ItemBody, Pat, Stmt, TypeAnnotation, Purity};
+use crate::syntax::ast::{Expr, ExprBody, ItemBody, Pat, Stmt, TypeAnnotationBody, Purity};
 use crate::typesys::{FreeVars, Repr, TraitHead, Type, UnifiedContext};
 
 #[cfg(any(test, feature = "performance-tools"))]
@@ -197,9 +197,9 @@ pub(crate) fn cache_mode() -> CacheMode {
 fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -> bool {
     // FreeVars follows inferred types, while Expr::repr preserves annotations.
     // Never retain an annotation with unnormalized type variables.
-    if match &expr.ty_annotated {
-        Some(TypeAnnotation::Named(ty)) => ty.contains_type_var(),
-        Some(TypeAnnotation::Raw(_)) => true,
+    if match expr.ty_annotated.as_ref().map(|annotation| &annotation.body) {
+        Some(TypeAnnotationBody::Named(ty)) => ty.contains_type_var(),
+        Some(TypeAnnotationBody::Raw(_)) => true,
         None => false,
     } {
         *open_metadata = true;

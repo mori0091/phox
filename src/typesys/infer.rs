@@ -682,7 +682,7 @@ pub fn infer_expr(
         }
     };
     expr.ty = Some(ty.clone());
-    if let Some(TypeAnnotation::Named(annot)) = &expr.ty_annotated {
+    if let Some(TypeAnnotation { body: TypeAnnotationBody::Named(annot), .. }) = &expr.ty_annotated {
         cs.push(Constraint::type_eq(&ty, annot));
     }
     Ok((ty, cs))
