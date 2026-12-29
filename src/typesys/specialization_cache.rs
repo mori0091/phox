@@ -419,8 +419,8 @@ mod tests {
         let mut engine = PhoxEngine::with_boot_fixture();
         let definitions = r"
             trait SpanTrait a { span_member : a -> Int; };
-            impl SpanTrait Int { span_member = \x. match (@[x, 42]) { @[head, tail..] => head }; };
-            *let span_star = \x. match (@[x, 42]) { @[head, tail..] => head };
+            impl SpanTrait Int { span_member = \x. match (@[x, 42]) { @[head, tail..] => (head : Int) }; };
+            *let span_star = \x. match (@[x, 42]) { @[head, tail..] => (head : Int) };
         ";
         let parsed = parse(definitions).unwrap();
         let ItemBody::Decl(Decl::RawImpl(implementation)) = &parsed[1].body else {
@@ -462,18 +462,25 @@ mod tests {
                         assert_eq!(&source[expr.span.0..expr.span.1], text);
                     }
                     if specialized {
+                        let ExprBody::Record(fields) = &record.body else {
+                            panic!("expected specialized trait record");
+                        };
+                        let [(_, record_member)] = fields.as_slice() else {
+                            panic!("expected one trait record member");
+                        };
                         for (actual, original) in [
                             (starlet.as_ref(), starlet_definition),
                             (method.as_ref(), implementation.members[0].expr.as_ref()),
+                            (record_member, implementation.members[0].expr.as_ref()),
                         ] {
                             let (param, arm, child, rest) = match_parts(actual);
                             let (original_param, original_arm, original_child, original_rest) =
                                 match_parts(original);
                             for (span, expected, text) in [
                                 (param.span, original_param.span, "x"),
-                                (arm.span, original_arm.span, "@[head, tail..] => head"),
+                                (arm.span, original_arm.span, "@[head, tail..] => (head : Int)"),
                                 (arm.pat.span, original_arm.pat.span, "@[head, tail..]"),
-                                (arm.expr.span, original_arm.expr.span, "head"),
+                                (arm.expr.span, original_arm.expr.span, "(head : Int)"),
                                 (child.span, original_child.span, "head"),
                                 (rest.span, original_rest.span, "tail.."),
                             ] {
@@ -483,8 +490,13 @@ mod tests {
                             assert_eq!(child.body, PatBody::Var(Symbol::local("head")));
                             assert_eq!(rest.body, PatRestBody::Named(Symbol::local("tail")));
                             assert_eq!(arm.expr.ty, Some(Type::int()));
+                            let annotation = arm.expr.ty_annotated.as_ref().unwrap();
+                            let original_annotation = original_arm.expr.ty_annotated.as_ref().unwrap();
+                            assert!(matches!(original_annotation.body, TypeAnnotationBody::Raw(_)));
+                            assert_eq!(annotation.body, TypeAnnotationBody::Named(Type::int()));
+                            assert_eq!(annotation.span, original_annotation.span);
+                            assert_eq!(&definitions[annotation.span.0..annotation.span.1], ": Int");
                         }
-                        assert!(matches!(record.body, ExprBody::Record(_)));
                     } else {
                         assert!(matches!(starlet.body, ExprBody::Var(_)));
                         assert!(matches!(method.body, ExprBody::Var(_)));
