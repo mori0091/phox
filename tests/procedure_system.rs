@@ -2,7 +2,7 @@ use indexmap::IndexSet;
 use phox::api::{parse, parse_expr, parse_type, DEFAULT_USER_ROOT_MODULE_NAME};
 use phox::coreir::CoreIR;
 use phox::error::Error;
-use phox::module::{ModuleExt, Path, Symbol};
+use phox::module::{ImportAlias, ModuleExt, Path, PathGlob, PathGlobLeaf, PathGlobNode, PathGlobNodeBody, Symbol};
 use phox::syntax::ast::{
     Decl, Expr, ExprBody, Item, ItemBody, ModuleDecl, OverloadState, Pat, PatBody, Purity, RawType, RawTypeBody, Stmt, TypeAnnotation, TypeAnnotationBody,
 };
@@ -475,10 +475,14 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
     }
 
     for (provider, alias) in [("work!", "ordinary"), ("ordinary", "work!")] {
-        let glob = phox::module::PathGlob::Relative(phox::module::PathGlobNode::List(
+        let glob = PathGlob::Relative(PathGlobNode::new(PathGlobNodeBody::List(
             vec!["m".into()],
-            phox::module::PathGlobLeaf::Elem(provider.into(), Some(alias.into())),
-        ));
+            PathGlobLeaf::Elem {
+                name: provider.into(),
+                name_span: (0, 0),
+                alias: Some(ImportAlias { name: alias.into(), name_span: (0, 0) }),
+            },
+        )));
         let error = engine
             .run_items(&root, &mut vec![Item::decl(Decl::Use(glob))])
             .unwrap_err();

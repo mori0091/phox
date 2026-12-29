@@ -368,37 +368,41 @@ ProcParams: Vec<Pat> = {
 // ----------------------------------------------
 // === path-glob pattern for `use` statements. ===
 PathGlob: PathGlob = {
-    "::" <ps:PathGlobNode> => PathGlob::Absolute(ps),
-    <ps:PathGlobNode>      => PathGlob::Relative(ps),
+    <l:@L> "::" <mut root:PathGlobNode> => {
+        root.span.0 = l;
+        PathGlob::Absolute(root)
+    },
+    <root:PathGlobNode> => PathGlob::Relative(root),
 };
 
 PathGlobNode: PathGlobNode = {
-    <ps:"mod_ident"*> <leaf:PathGlobLeaf> => {
-        PathGlobNode::List(ps, leaf)
+    <l:@L> <ps:"mod_ident"*> <leaf:PathGlobLeaf> => {
+        let end = match &leaf {
+            PathGlobLeaf::Elem { name_span, alias, .. } =>
+                alias.as_ref().map_or(name_span.1, |alias| alias.name_span.1),
+            PathGlobLeaf::Wildcard { span } => span.1,
+        };
+        PathGlobNode { span: (l, end), body: PathGlobNodeBody::List(ps, leaf) }
     },
-    <ps:"mod_ident"+> "{" <tree:SepByComma<PathGlobNode>> "}" => {
-        PathGlobNode::Tree(ps, tree)
+    <l:@L> <ps:"mod_ident"+> "{" <tree:SepByComma<PathGlobNode>> "}" <r:@R> => {
+        PathGlobNode { span: (l, r), body: PathGlobNodeBody::Tree(ps, tree) }
     },
 };
 
 PathGlobLeaf: PathGlobLeaf = {
-    // baz as quax
-    <p:Ident> <alias:("as" <Ident>)?> => {
-        PathGlobLeaf::Elem(p, alias)
-    },
-    <p:"proc_ident"> <alias:("as" <"proc_ident">)?> => {
-        PathGlobLeaf::Elem(p, alias)
-    },
-    // Baz as Quax
-    <p:ConIdent> <alias:("as" <ConIdent>)?> => {
-        PathGlobLeaf::Elem(p, alias)
-    },
-    "()" <alias:("as" <ConIdent>)?> => {
-        PathGlobLeaf::Elem("()".to_string(), alias)
-    },
-    "*" => {
-        PathGlobLeaf::Wildcard
-    },
+    <l:@L> <name:Ident> <r:@R> <alias:PathGlobAlias<Ident>?> =>
+        PathGlobLeaf::Elem { name, name_span: (l, r), alias },
+    <l:@L> <name:"proc_ident"> <r:@R> <alias:PathGlobAlias<"proc_ident">?> =>
+        PathGlobLeaf::Elem { name, name_span: (l, r), alias },
+    <l:@L> <name:ConIdent> <r:@R> <alias:PathGlobAlias<ConIdent>?> =>
+        PathGlobLeaf::Elem { name, name_span: (l, r), alias },
+    <l:@L> "()" <r:@R> <alias:PathGlobAlias<ConIdent>?> =>
+        PathGlobLeaf::Elem { name: "()".to_string(), name_span: (l, r), alias },
+    <l:@L> "*" <r:@R> => PathGlobLeaf::Wildcard { span: (l, r) },
+};
+
+PathGlobAlias<Name>: ImportAlias = {
+    "as" <l:@L> <name:Name> <r:@R> => ImportAlias { name, name_span: (l, r) },
 };
 
 // ----------------------------------------------

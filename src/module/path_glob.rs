@@ -4,16 +4,35 @@ pub enum PathGlob {
     Relative(PathGlobNode),     // `foo::bar::{baz, quax::*}`
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PathGlobNode {
+    pub span: (usize, usize),
+    pub body: PathGlobNodeBody,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PathGlobNode {
+pub enum PathGlobNodeBody {
     List(Vec<String>, PathGlobLeaf),      // `ab::cd::foo as bar`
     Tree(Vec<String>, Vec<PathGlobNode>), // `ab::cd::{foo, foo::bar}`
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum PathGlobLeaf {
-    Elem(String, Option<String>), // `foo`, `foo as bar`
-    Wildcard,                     // `*`
+    Elem {
+        name: String,
+        name_span: (usize, usize),
+        alias: Option<ImportAlias>,
+    },
+    Wildcard {
+        // The terminal's range, including when its enclosing branch has a prefix.
+        span: (usize, usize),
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ImportAlias {
+    pub name: String,
+    pub name_span: (usize, usize),
 }
 
 // -------------------------------------------------------------
@@ -35,16 +54,20 @@ impl PathGlob {
 }
 
 impl PathGlobNode {
+    pub fn new(body: PathGlobNodeBody) -> Self {
+        Self { span: (0, 0), body }
+    }
+
     pub fn flatten(&self) -> Vec<(String, Path)> {
-        match self {
-            PathGlobNode::List(ps, leaf) => match leaf {
-                PathGlobLeaf::Elem(name, alias) => {
-                    let alias = alias.clone().unwrap_or_else(|| name.clone());
+        match &self.body {
+            PathGlobNodeBody::List(ps, leaf) => match leaf {
+                PathGlobLeaf::Elem { name, alias, .. } => {
+                    let alias = alias.as_ref().map_or_else(|| name.clone(), |alias| alias.name.clone());
                     let mut ps = ps.clone();
                     ps.push(name.clone());
                     vec![(alias, Path::relative(ps))]
                 }
-                PathGlobLeaf::Wildcard => {
+                PathGlobLeaf::Wildcard { .. } => {
                     let mut ps = ps
                         .iter()
                         .map(|s| PathComponent::Name(s.clone()))
@@ -53,7 +76,7 @@ impl PathGlobNode {
                     vec![("<wildcard>".to_string(), Path::Relative(ps))]
                 }
             },
-            PathGlobNode::Tree(ps, nodes) => nodes
+            PathGlobNodeBody::Tree(ps, nodes) => nodes
                 .iter()
                 .flat_map(|node| {
                     node.flatten().into_iter().map(|(a, p)| {
@@ -90,8 +113,8 @@ impl fmt::Display for PathGlob {
 
 impl fmt::Display for PathGlobNode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            PathGlobNode::List(ps, leaf) => {
+        match &self.body {
+            PathGlobNodeBody::List(ps, leaf) => {
                 if ps.is_empty() {
                     write!(f, "{}", leaf)
                 }
@@ -100,7 +123,7 @@ impl fmt::Display for PathGlobNode {
                     write!(f, "{}::{}", s.join("::"), leaf)
                 }
             }
-            PathGlobNode::Tree(ps, tree) => {
+            PathGlobNodeBody::Tree(ps, tree) => {
                 let t = tree.iter().map(|x| x.to_string()).collect::<Vec<_>>();
                 if ps.is_empty() {
                     write!(f, "{{{}}}", t.join(", "))
@@ -119,19 +142,40 @@ use crate::module::Symbol;
 impl fmt::Display for PathGlobLeaf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PathGlobLeaf::Elem(p, opt) => {
-                let p = Symbol::Local(p.clone());
-                match opt {
+            PathGlobLeaf::Elem { name, alias, .. } => {
+                let p = Symbol::Local(name.clone());
+                match alias {
                     None => write!(f, "{}", p.pretty()),
                     Some(alias) => {
-                        let alias = Symbol::Local(alias.clone());
+                        let alias = Symbol::Local(alias.name.clone());
                         write!(f, "{} as {}", p.pretty(), alias.pretty())
                     }
                 }
             }
-            PathGlobLeaf::Wildcard => {
+            PathGlobLeaf::Wildcard { .. } => {
                 write!(f, "*")
             }
         }
+    }
+}
+
+impl fmt::Debug for PathGlobNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.body, f)
+    }
+}
+
+impl fmt::Debug for PathGlobLeaf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Elem { name, alias, .. } => f.debug_tuple("Elem").field(name).field(alias).finish(),
+            Self::Wildcard { .. } => f.write_str("Wildcard"),
+        }
+    }
+}
+
+impl fmt::Debug for ImportAlias {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.name, f)
     }
 }

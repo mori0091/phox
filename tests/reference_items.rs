@@ -4,7 +4,7 @@ use phox::api::{
     parse_items, DeclarationIndex, DeclarationNamespace as Ns, ImportIndex,
     DEFAULT_USER_ROOT_MODULE_NAME,
 };
-use phox::module::{Path, Symbol};
+use phox::module::{Path, PathComponent, PathGlob, PathGlobLeaf, PathGlobNodeBody, Symbol};
 use phox::reference_resolution::{
     lookup, ReferenceLookup, ResolutionError, ResolvedItemBody as Body, TypeResolver,
 };
@@ -215,7 +215,14 @@ fn resolves_inline_and_discovered_modules_using_the_same_indexes() {
     assert!(matches!(child[1].body, Body::Trait(_)));
     assert!(matches!(child[2].body, Body::Impl(_)));
     assert!(matches!(child[3].body, Body::Starlet(_)));
-    assert!(matches!(inline[1].body, Body::Use(_)));
+    let (ItemBody::Decl(Decl::Use(source_use)), ItemBody::Decl(Decl::Use(compiled_use)), Body::Use(resolved_use)) =
+        (&items[1].body, &compiled[1].body, &inline[1].body)
+    else {
+        panic!("expected import in all three ASTs");
+    };
+    assert_eq!(resolved_use, source_use);
+    assert_eq!(compiled_use, source_use);
+    assert_eq!(inline[1].span, items[1].span);
 
     let ItemBody::Decl(Decl::Mod(ModuleDecl { items: Some(child_source), .. })) = &items[0].body else {
         panic!("inline")
@@ -418,4 +425,85 @@ fn nested_module_spans_survive_resolution_and_compilation() {
         assert_eq!((&compiled.name, compiled.name_span, compiled.body_span), (&parsed.name, parsed.name_span, parsed.body_span));
         assert_eq!((name, *name_span, *body_span), (&parsed.name, parsed.name_span, parsed.body_span));
     }
+}
+
+#[test]
+fn import_branch_spans_cover_written_paths_and_aliases() {
+    let source = "/* é */ use /* α */ ::m::{n::{x /* β */ as y, p! as q!,}, z::*, *, () as UnitAlias,} /* tail */;";
+    let items = parse_items(source).unwrap();
+    assert_item_span(source, &items[0], (9, 87),
+        "use /* α */ ::m::{n::{x /* β */ as y, p! as q!,}, z::*, *, () as UnitAlias,}");
+    let ItemBody::Decl(Decl::Use(glob @ PathGlob::Absolute(root))) = &items[0].body else {
+        panic!("expected absolute import");
+    };
+    let check = |span: (usize, usize), start: usize, text: &str| {
+        assert_eq!(span, (start, start + text.len()), "{text}");
+        assert_eq!(&source[span.0..span.1], text);
+    };
+    check(root.span, 22, "::m::{n::{x /* β */ as y, p! as q!,}, z::*, *, () as UnitAlias,}");
+    let PathGlobNodeBody::Tree(_, branches) = &root.body else { panic!("expected root group") };
+    let [nested, prefixed_wildcard, wildcard, unit] = branches.as_slice() else {
+        panic!("expected four branches");
+    };
+    check(nested.span, 28, "n::{x /* β */ as y, p! as q!,}");
+    let PathGlobNodeBody::Tree(_, leaves) = &nested.body else { panic!("expected nested group") };
+    assert_eq!(leaves.len(), 2);
+    check(leaves[0].span, 32, "x /* β */ as y");
+    check(leaves[1].span, 49, "p! as q!");
+    check(prefixed_wildcard.span, 61, "z::*");
+    check(wildcard.span, 67, "*");
+    check(unit.span, 70, "() as UnitAlias");
+    for (node, start) in [(prefixed_wildcard, 64), (wildcard, 67)] {
+        let PathGlobNodeBody::List(_, PathGlobLeaf::Wildcard { span }) = &node.body else {
+            panic!("expected wildcard");
+        };
+        check(*span, start, "*");
+    }
+    for (node, name_start, alias_start, expected_name, expected_alias) in [
+        (&leaves[0], 32, 46, "x", "y"),
+        (&leaves[1], 49, 55, "p!", "q!"),
+        (unit, 70, 76, "()", "UnitAlias"),
+    ] {
+        let PathGlobNodeBody::List(_, PathGlobLeaf::Elem { name, name_span, alias: Some(alias) }) = &node.body
+        else { panic!("expected aliased leaf") };
+        assert_eq!(name, expected_name);
+        assert_eq!(alias.name, expected_alias);
+        check(*name_span, name_start, expected_name);
+        check(alias.name_span, alias_start, expected_alias);
+    }
+
+    let absolute_wildcard = |prefix: Vec<&str>| {
+        let mut components: Vec<_> = prefix.into_iter()
+            .map(|part| PathComponent::Name(part.into())).collect();
+        components.push(PathComponent::Wildcard);
+        Path::Absolute(components)
+    };
+    assert_eq!(glob.flatten(), vec![
+        ("y".into(), Path::absolute(vec!["m", "n", "x"])),
+        ("q!".into(), Path::absolute(vec!["m", "n", "p!"])),
+        ("<wildcard>".into(), absolute_wildcard(vec!["m", "z"])),
+        ("<wildcard>".into(), absolute_wildcard(vec!["m"])),
+        ("UnitAlias".into(), Path::absolute(vec!["m", "()"])),
+    ]);
+
+    let relative_source = "use m::x /* tail */;";
+    let relative = parse_items(relative_source).unwrap();
+    let ItemBody::Decl(Decl::Use(glob @ PathGlob::Relative(node))) = &relative[0].body else {
+        panic!("expected relative import");
+    };
+    assert_eq!(node.span, (4, 8));
+    assert_eq!(&relative_source[node.span.0..node.span.1], "m::x");
+    let PathGlobNodeBody::List(_, PathGlobLeaf::Elem { name_span, alias: None, .. }) = &node.body else {
+        panic!("expected unaliased leaf");
+    };
+    assert_eq!(*name_span, (7, 8));
+    let mut relocated = node.clone();
+    relocated.span = (0, 0);
+    let relocated = PathGlob::Relative(relocated);
+    assert_ne!(glob, &relocated);
+    assert_eq!(glob.flatten(), vec![("x".into(), Path::relative(vec!["m", "x"]))]);
+    assert_eq!(glob.flatten(), relocated.flatten());
+    assert_eq!(glob.to_string(), relocated.to_string());
+    assert_eq!(format!("{glob:?}"), r#"Relative(List(["m"], Elem("x", None)))"#);
+    assert_eq!(format!("{glob:?}"), format!("{relocated:?}"));
 }

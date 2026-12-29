@@ -85,24 +85,33 @@ pub(crate) fn compile_module(
 ) -> Result<(), Error> {
     let sub = module.add_submod(name);
     if is_prelude_required_by(&sub) {
-        register_synthetic_use(phox, &sub, "use ::prelude::*;")?;
+        register_synthetic_use(phox, &sub, &implicit_prelude_use())?;
     }
     let mut items = phox.discovered_module_items.remove(&sub.borrow().path())
         .expect("module was discovered before compilation");
     phox.run_prepared_items(&sub, &mut items)?;
-    register_synthetic_use(phox, module, &format!("use {name};"))?;
+    register_synthetic_use(phox, module, &implicit_module_use(name))?;
     *children = Some(items);
     Ok(())
 }
 
-fn register_synthetic_use(phox: &mut PhoxEngine, module: &RefModule, source: &str) -> Result<(), Error> {
-    for item in parse(source).unwrap() {
-        if let ItemBody::Decl(Decl::Use(glob)) = item.body {
-            let mut symbols = phox.get_symbol_env(module);
-            register_import(phox, module, &mut symbols, &glob)?;
-        }
-    }
-    Ok(())
+fn implicit_prelude_use() -> PathGlob {
+    PathGlob::Absolute(PathGlobNode::new(PathGlobNodeBody::List(
+        vec!["prelude".into()],
+        PathGlobLeaf::Wildcard { span: (0, 0) },
+    )))
+}
+
+fn implicit_module_use(name: &str) -> PathGlob {
+    PathGlob::Relative(PathGlobNode::new(PathGlobNodeBody::List(
+        vec![],
+        PathGlobLeaf::Elem { name: name.into(), name_span: (0, 0), alias: None },
+    )))
+}
+
+fn register_synthetic_use(phox: &mut PhoxEngine, module: &RefModule, glob: &PathGlob) -> Result<(), Error> {
+    let mut symbols = phox.get_symbol_env(module);
+    register_import(phox, module, &mut symbols, glob)
 }
 
 fn is_prelude_required_by(module: &RefModule) -> bool {
@@ -184,5 +193,54 @@ fn register_import_target(phox: &mut PhoxEngine, module: &RefModule, path: Path)
             Err(Error::UnknownPath(path))
         }
         _ => Err(Error::UnknownPath(path)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed_use(source: &str) -> PathGlob {
+        let items = parse(source).unwrap();
+        let ItemBody::Decl(Decl::Use(glob)) = &items[0].body else { panic!("expected use") };
+        glob.clone()
+    }
+
+    #[test]
+    fn synthetic_imports_have_zero_spans_and_match_source_registration() {
+        let prelude = implicit_prelude_use();
+        let module = implicit_module_use("provider");
+        let PathGlob::Absolute(prelude_node) = &prelude else { panic!("expected absolute prelude") };
+        let PathGlob::Relative(module_node) = &module else { panic!("expected relative module") };
+        assert_eq!(prelude_node.span, (0, 0));
+        assert_eq!(module_node.span, (0, 0));
+        assert!(matches!(&prelude_node.body,
+            PathGlobNodeBody::List(_, PathGlobLeaf::Wildcard { span: (0, 0) })));
+        assert!(matches!(&module_node.body,
+            PathGlobNodeBody::List(_, PathGlobLeaf::Elem { name_span: (0, 0), alias: None, .. })));
+
+        let mut engine = test_engine();
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let direct = root.add_submod("direct");
+        let parsed = root.add_submod("parsed");
+        direct.add_submod("provider");
+        parsed.add_submod("provider");
+
+        let parsed_prelude = parsed_use("use ::prelude::*;");
+        let parsed_module = parsed_use("use provider;");
+        assert_eq!(prelude.flatten(), parsed_prelude.flatten());
+        assert_eq!(module.flatten(), parsed_module.flatten());
+        register_synthetic_use(&mut engine, &direct, &prelude).unwrap();
+        register_synthetic_use(&mut engine, &parsed, &parsed_prelude).unwrap();
+        assert!(!direct.borrow().using.is_empty());
+        assert_eq!(direct.borrow().using, parsed.borrow().using);
+        assert_eq!(engine.get_symbol_env(&direct).clone_map(), engine.get_symbol_env(&parsed).clone_map());
+
+        register_synthetic_use(&mut engine, &direct, &module).unwrap();
+        register_synthetic_use(&mut engine, &parsed, &parsed_module).unwrap();
+        let provider = Path::relative(vec!["provider"]);
+        for parent in [&direct, &parsed] {
+            assert_eq!(parent.borrow().resolve_alias(&provider), Some(parent.borrow().path().concat_str(&["provider"])));
+        }
     }
 }
