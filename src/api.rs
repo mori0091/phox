@@ -344,7 +344,7 @@ impl PhoxEngine {
 
     /// Parse, compile and evaluate a source submission.
     pub fn run_mod(&mut self, module: &RefModule, src: &str) -> Result<(vm::Term, TypeScheme), Error> {
-        let mut items = parse(src).map_err(|e| Error::Message(format!("parse error: {e:?}")))?;
+        let mut items = parse(src).map_err(|e| Error::Message(format!("parse error: {e}")))?;
         self.run_items(module, &mut items)
     }
 
@@ -481,7 +481,7 @@ impl PhoxEngine {
     fn validate_new_declarations(&self, module: &RefModule, items: &[Item]) -> Result<(), Error> {
         let path = module.borrow().path();
         for item in items {
-            if let ItemBody::Decl(Decl::Mod(name, _)) = &item.body {
+            if let ItemBody::Decl(Decl::Mod(ModuleDecl { name, .. })) = &item.body {
                 if module.get_submod(name).is_some() {
                     return Err(Error::Message(format!("duplicate module `{}`", path.concat_str(&[name]))));
                 }
@@ -527,7 +527,7 @@ impl PhoxEngine {
 // -------------------------------------------------------------
 /// Parse an expression. (for test)
 pub fn parse_expr(src: &str) -> Result<Expr, Error> {
-    parse_expression(src).map_err(|e| Error::Message(format!("parse error: {e:?}")))
+    parse_expression(src).map_err(|e| Error::Message(format!("parse error: {e}")))
 }
 
 pub(crate) fn parse_expression(src: &str) -> Result<Expr, ParseError<usize, Token, LexicalError>> {
@@ -540,7 +540,7 @@ pub fn parse_type(src: &str) -> Result<RawType, Error> {
     let mut lexer = Lexer::new(src);
     TypeParser::new()
         .parse(&mut lexer)
-        .map_err(|e| Error::Message(format!("parse error: {e:?}")))
+        .map_err(|e| Error::Message(format!("parse error: {e}")))
 }
 
 // -------------------------------------------------------------
@@ -649,12 +649,12 @@ mod trait_scope_review_tests {
                 let mut ctx = TypeContext::new();
                 let mut resolver = TypeResolver::new(&declarations, &imports, &module, &mut ctx);
                 let implementation = resolver.resolve_impl(raw).unwrap();
-                let ExprBody::Abs(_, body) = &implementation.members[0].1.body else { panic!() };
+                let ExprBody::Abs(_, body) = &implementation.members[0].expr.body else { panic!() };
                 if shadow {
-                    assert!(matches!(&body.body, ExprBody::Var(Symbol::Local(name)) if name == "same"));
+                    assert!(matches!(&body.body, ExprBody::Var(NameOccurrence { value: Symbol::Local(name), .. }) if name == "same"));
                 } else {
                     let ExprBody::App(function, _) = &body.body else { panic!() };
-                    let ExprBody::Var(Symbol::WithCandidates { declarations: ids, .. }) = &function.body else { panic!() };
+                    let ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { declarations: ids, .. }, .. }) = &function.body else { panic!() };
                     assert_eq!(ids.len(), expected_count);
                     assert!(ids.iter().any(|id| id.module == root.concat_str(&["aa"])));
                     assert!(ids.iter().any(|id| id.module == root.concat_str(&["bb"])));

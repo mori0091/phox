@@ -4,18 +4,39 @@ use std::fmt;
 use super::*;
 
 // ----------------------------------------------
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NamedStarlet {
     pub name: Symbol,
+    pub name_span: (usize, usize),
     pub expr: Expr,
 }
 
+impl fmt::Debug for NamedStarlet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NamedStarlet")
+            .field("name", &self.name)
+            .field("expr", &self.expr)
+            .finish()
+    }
+}
+
 // ----------------------------------------------
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TypedStarlet {
     pub name: Symbol,
+    pub name_span: (usize, usize),
     pub expr: Expr,
     pub ty: Type,
+}
+
+impl fmt::Debug for TypedStarlet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypedStarlet")
+            .field("name", &self.name)
+            .field("expr", &self.expr)
+            .field("ty", &self.ty)
+            .finish()
+    }
 }
 
 // ----------------------------------------------
@@ -34,7 +55,7 @@ impl Repr for TypedStarlet {
         let symbol = self.name.clone();
         let expr = self.expr.repr(ctx);
         let ty = self.ty.repr(ctx);
-        TypedStarlet { name: symbol, expr, ty }
+        TypedStarlet { name: symbol, name_span: self.name_span, expr, ty }
     }
 }
 
@@ -45,7 +66,7 @@ impl ApplySubst for TypedStarlet {
         let symbol = self.name.clone();
         let expr = self.expr.apply_subst(subst);
         let ty = self.ty.apply_subst(subst);
-        TypedStarlet { name: symbol, expr, ty }
+        TypedStarlet { name: symbol, name_span: self.name_span, expr, ty }
     }
 }
 
@@ -56,7 +77,7 @@ impl RenameForPretty for TypedStarlet {
         let symbol = self.name.clone();
         let expr = self.expr.rename_var(map);
         let ty = self.ty.rename_var(map);
-        TypedStarlet { name: symbol, expr, ty }
+        TypedStarlet { name: symbol, name_span: self.name_span, expr, ty }
     }
 }
 

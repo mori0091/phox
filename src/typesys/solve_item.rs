@@ -25,8 +25,8 @@ pub fn solve_decl(
     decl: &mut Decl,
 ) -> Result<(), Error> {
     match decl {
-        Decl::Mod(_name, opt_items) => {
-            let Some(items) = opt_items else { unreachable!() };
+        Decl::Mod(module) => {
+            let Some(items) = &mut module.items else { unreachable!() };
             for item in items.iter_mut() {
                 solve_item(phox, item)?;
             }

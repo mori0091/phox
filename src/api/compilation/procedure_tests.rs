@@ -97,12 +97,22 @@ fn procedure_inference_and_specialization_reuse_starlet_templates() {
     let ExprBody::Tuple(parts) = &result.body else {
         panic!("expected tuple");
     };
-    for (expr, params, result) in [
-        (&parts[0], vec![Type::int()], Type::int()),
-        (&parts[1], vec![Type::bool_()], Type::bool_()),
-        (&parts[4], vec![Type::bool_()], Type::bool_()),
+    let ExprBody::Tuple(original_parts) = &expression(body(template).last().unwrap()).body else {
+        panic!("expected unspecialized tuple");
+    };
+    for (index, params, result) in [
+        (0, vec![Type::int()], Type::int()),
+        (1, vec![Type::bool_()], Type::bool_()),
+        (4, vec![Type::bool_()], Type::bool_()),
     ] {
+        let expr = &parts[index];
         let (callee, _) = call(expr);
+        let ExprBody::ProcCall(original_callee, _) = &original_parts[index].body else {
+            panic!("expected unspecialized procedure call");
+        };
+        assert_ne!(original_callee.span, (0, 0));
+        assert_eq!(callee.span, original_callee.span);
+        assert_eq!(expr.span, original_parts[index].span);
         assert_eq!(expr.ty, Some(result.clone()));
         assert_eq!(callee.ty, Some(Type::proc(params, result)));
         assert!(callee.overload.is_none());
@@ -147,7 +157,7 @@ fn procedure_calls_use_the_resolved_import_provider() {
     };
     for expr in std::iter::once(alias).chain(paths) {
         let (callee, _) = call(expr);
-        let ExprBody::Var(Symbol::WithCandidates { declarations, .. }) = &callee.body else {
+        let ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { declarations, .. }, .. }) = &callee.body else {
             panic!("expected declaration candidates");
         };
         assert_eq!(declarations, &ids);
@@ -252,6 +262,7 @@ fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(self.0.join("file.phx"));
+            let _ = std::fs::remove_file(self.0.join("empty.phx"));
             let _ = std::fs::remove_dir(&self.0);
         }
     }
@@ -262,12 +273,15 @@ fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
           let marker = 1; stage3_{location}_id (match (true) {{ false => 0 }})"
         )
     };
-    std::fs::write(fixture.0.join("file.phx"), probe("file")).unwrap();
+    let file_source = format!("/* é */ {}", probe("file"));
+    let empty_source = format!("/* λ */ {}", probe("empty"));
+    std::fs::write(fixture.0.join("file.phx"), &file_source).unwrap();
+    std::fs::write(fixture.0.join("empty.phx"), &empty_source).unwrap();
 
     let root = Module::new_root(&name);
     engine.roots.add(root.clone());
     let source = format!(
-        "mod inline {{ {} }}; mod file; *let from_file! = proc() {{ file::stage3_file_mark!() }}; {}",
+        "mod inline {{ {} }}; mod file; *let from_file! = proc() {{ file::stage3_file_mark!() }}; mod empty {{ /* β */ }}; {}",
         probe("inline"), probe("root"),
     );
     let globals = engine.globals.len();
@@ -290,12 +304,34 @@ fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
         call(expression(&body(&from_file)[0])).0.ty,
         Some(Type::proc(vec![], Type::int())),
     );
-    for item in &compiled[..2] {
-        let ItemBody::Decl(Decl::Mod(_, Some(children))) = &item.body else {
+    let parsed = parse(&source).unwrap();
+    for (index, external_source) in [(0, None), (1, Some(&file_source)), (3, Some(&empty_source))] {
+        let ItemBody::Decl(Decl::Mod(original)) = &parsed[index].body else {
+            panic!("expected the parsed module AST");
+        };
+        let ItemBody::Decl(Decl::Mod(module)) = &compiled[index].body else {
             panic!("expected the compiled module AST");
         };
+        let children = module.items.as_ref().expect("compiled child items");
         inspect(children);
+        assert_eq!(compiled[index].span, parsed[index].span);
+        assert_eq!(module.name_span, original.name_span);
+        assert_eq!(module.body_span, original.body_span);
+        if let Some(external_source) = external_source {
+            assert!(original.items.is_none());
+            let external = parse(external_source).unwrap();
+            assert_eq!(children.len(), external.len());
+            assert_eq!(children[0].span.0, 9);
+            for (compiled, parsed) in children.iter().zip(external) {
+                assert_eq!(compiled.span, parsed.span);
+            }
+        }
     }
+    let ItemBody::Decl(Decl::Mod(empty)) = &compiled[3].body else { panic!("expected module") };
+    let (start, end) = empty.body_span.expect("explicit empty body");
+    assert_eq!(&source[start..end], "{ /* β */ }");
+    assert!(matches!(&compiled[1].body, ItemBody::Decl(Decl::Mod(module))
+        if module.body_span.is_none() && module.items.is_some()));
 }
 
 #[test]
@@ -371,7 +407,7 @@ fn polymorphic_procedure_bodies_specialize_nested_calls() {
         let [arg] = args else {
             panic!("expected one id argument")
         };
-        assert!(matches!(&arg.body, ExprBody::Var(Symbol::Local(name)) if name == "input"));
+        assert!(matches!(&arg.body, ExprBody::Var(NameOccurrence { value: Symbol::Local(name), .. }) if name == "input"));
         assert_eq!(arg.ty.as_ref(), Some(&ty));
         assert_eq!(arg.purity, Some(Purity::Pure));
         assert_eq!(arg.overload, None);
@@ -387,10 +423,14 @@ fn polymorphic_procedure_bodies_specialize_nested_calls() {
             let ExprBody::Proc(params, block) = &callee.body else {
                 panic!("expected a concrete procedure");
             };
-            assert_eq!(params, &[Pat::Var(Symbol::local(param))]);
-            let ExprBody::Proc(_, original_block) = &template.target.expr.body else {
+            let [actual_param] = params.as_slice() else {
+                panic!("expected one parameter");
+            };
+            assert!(matches!(&actual_param.body, PatBody::Var(name) if name.value == Symbol::local(param)));
+            let ExprBody::Proc(original_params, original_block) = &template.target.expr.body else {
                 panic!("expected a procedure template");
             };
+            assert_eq!(params, original_params);
             assert_eq!(block.span, original_block.span);
             assert_eq!(block.ty.as_ref(), Some(&ty));
             assert_eq!(block.purity, Some(purity));
@@ -398,7 +438,7 @@ fn polymorphic_procedure_bodies_specialize_nested_calls() {
         }
 
         let result = expression(&body(id_callee)[0]);
-        assert!(matches!(&result.body, ExprBody::Var(Symbol::Local(name)) if name == "value"));
+        assert!(matches!(&result.body, ExprBody::Var(NameOccurrence { value: Symbol::Local(name), .. }) if name == "value"));
         assert_eq!(result.ty.as_ref(), Some(&ty));
         assert_eq!(result.purity, Some(Purity::Pure));
         assert_eq!(result.overload, None);
@@ -427,4 +467,64 @@ fn procedure_call_types_survive_inference_of_wrapped_accesses() {
         scheme(&items[6]).target.ty,
         Type::proc(vec![], Type::Tuple(vec![Type::int(); 3])),
     );
+}
+
+#[test]
+fn starlet_name_spans_survive_resolution_and_generalization() {
+    use crate::reference_resolution::ResolvedItemBody;
+    use crate::typesys::{ApplySubst, RenameForPretty, Repr, Subst, VarNameMap};
+
+    let source = r"/* é */ *let /* α */ value_id /* gap */ = \x. x;
+*let /* β */ proc_id! /* gap */ = proc(x) { x };";
+    let parsed = parse(source).unwrap();
+    let mut engine = test_engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let compiled = compile(&mut engine, &root, source).unwrap();
+
+    let path = root.borrow().path();
+    let mut types = TypeContext::new();
+    let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &path, &mut types);
+    let resolved = resolver.resolve_module_tree(&parsed, &Default::default()).unwrap();
+
+    let check = |span: (usize, usize), start: usize, text: &str| {
+        assert_eq!(span, (start, start + text.len()), "{text}");
+        assert_eq!(&source[span.0..span.1], text);
+    };
+    for (i, (name_start, name, item_start, item, expr_start, expr)) in [
+        (23, "value_id", 9, r"*let /* α */ value_id /* gap */ = \x. x", 44, r"\x. x"),
+        (65, "proc_id!", 51, "*let /* β */ proc_id! /* gap */ = proc(x) { x }", 86, "proc(x) { x }"),
+    ].into_iter().enumerate() {
+        let ItemBody::Decl(Decl::RawStarlet(raw)) = &parsed[i].body else { panic!("expected raw starlet") };
+        let ResolvedItemBody::Starlet(named) = &resolved[i].body else { panic!("expected named starlet") };
+        let scheme = scheme(&compiled[i]);
+        check(parsed[i].span, item_start, item);
+        check(raw.name_span, name_start, name);
+        check(raw.expr.span, expr_start, expr);
+        assert_eq!(resolved[i].span, parsed[i].span);
+        assert_eq!(compiled[i].span, parsed[i].span);
+        assert_eq!(named.name_span, raw.name_span);
+        assert_eq!(named.expr.span, raw.expr.span);
+        assert_eq!(scheme.target.name_span, raw.name_span);
+        assert_eq!(scheme.target.expr.span, raw.expr.span);
+        assert_eq!(scheme.vars.len(), 1);
+
+        let (_, instantiated) = scheme.instantiate(&mut engine.ctx);
+        let normalized = scheme.target.repr(&mut engine.ctx);
+        let renamed = scheme.target.rename_var(&mut VarNameMap::new());
+        let substituted = scheme.target.apply_subst(&Subst::from([(scheme.vars[0], Type::int())]));
+        assert_ne!(instantiated.ty, scheme.target.ty);
+        assert_ne!(substituted.ty, scheme.target.ty);
+        for starlet in [&instantiated, &normalized, &renamed, &substituted] {
+            assert_eq!(starlet.name_span, raw.name_span);
+            assert_eq!(starlet.expr.span, raw.expr.span);
+        }
+
+        let mut relocated = scheme.clone();
+        relocated.target.name_span = (0, 0);
+        assert_ne!(relocated.target, scheme.target);
+        assert_eq!(relocated.pretty(), scheme.pretty());
+        assert_eq!(relocated.pretty_all(), scheme.pretty_all());
+        assert_eq!(format!("{relocated:?}"), format!("{scheme:?}"));
+        assert_eq!(relocated.target.to_string(), scheme.target.to_string());
+    }
 }

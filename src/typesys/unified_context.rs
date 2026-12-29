@@ -37,9 +37,9 @@ impl UnifiedContext {
 
 impl UnifiedContext {
     pub fn fresh_type_for_pattern(&mut self, pat: &Pat) -> Type {
-        match pat {
-            Pat::Var(_) | Pat::Wildcard => Type::Var(self.ty.fresh_var_id()),
-            Pat::Lit(lit) => match lit {
+        match &pat.body {
+            PatBody::Var(_) | PatBody::Wildcard => Type::Var(self.ty.fresh_var_id()),
+            PatBody::Lit(lit) => match lit {
                 Lit::Unit    => Type::unit(),
                 Lit::Bool(_) => Type::bool_(),
                 Lit::Int(_)  => Type::int(),
@@ -48,20 +48,20 @@ impl UnifiedContext {
                 Lit::U32(_)  => Type::u32_(),
                 Lit::U64(_)  => Type::u64_(),
             },
-            Pat::Tuple(ps) => {
+            PatBody::Tuple(ps) => {
                 let ts = ps.iter().map(|p| self.fresh_type_for_pattern(p)).collect();
                 Type::Tuple(ts)
             }
-            Pat::Con(_, _) => {
+            PatBody::Con(_, _) => {
                 Type::Var(self.ty.fresh_var_id()) // パターン全体の型は未知とする
             }
-            Pat::Record(fields) => {
+            PatBody::Record(fields) => {
                 let tys = fields.iter()
-                                .map(|(name, _p)| (name.clone(), Type::Var(self.ty.fresh_var_id())))
+                                .map(|field| (field.name.clone(), Type::Var(self.ty.fresh_var_id())))
                                 .collect();
                 Type::Record(tys)
             }
-            Pat::Array(_ps, _rest) => {
+            PatBody::Array(_ps, _rest) => {
                 let ty = Type::Var(self.ty.fresh_var_id());
                 Type::array(ty)
             }
@@ -79,10 +79,10 @@ impl UnifiedContext {
         bindings: &mut Vec<(Symbol, Type)>,
     ) -> Result<Vec<Constraint>, Error> {
         let mut constraints = Vec::new();
-        match pat {
-            Pat::Wildcard => {}, // 束縛なし
+        match &pat.body {
+            PatBody::Wildcard => {}, // 束縛なし
 
-            Pat::Lit(lit) => {
+            PatBody::Lit(lit) => {
                 let expected = match lit {
                     Lit::Unit    => Type::unit(),
                     Lit::Bool(_) => Type::bool_(),
@@ -95,7 +95,8 @@ impl UnifiedContext {
                 constraints.push(Constraint::type_eq(&expected, ty));
             }
 
-            Pat::Var(x) => {
+            PatBody::Var(x) => {
+                let x = &x.value;
                 if monotype_bindings {
                     let sch = TypeScheme::mono(ty.clone());
                     icx.put_type_scheme(x.clone(), sch);
@@ -105,7 +106,8 @@ impl UnifiedContext {
                 }
             }
 
-            Pat::Con(name, args) => {
+            PatBody::Con(name, args) => {
+                let name = &name.value;
                 let scheme = icx.get_type_scheme(name).ok_or(Error::UnknownConstructor(name.clone()))?;
                 let (cs, con_ty) = scheme.instantiate(self);
                 let mut css = cs.into_vec();
@@ -133,7 +135,7 @@ impl UnifiedContext {
                 constraints.extend(css.drain(..));
             }
 
-            Pat::Tuple(ps) => {
+            PatBody::Tuple(ps) => {
                 match ty.repr(self) {
                     Type::Tuple(existing_elems) => {
                         if existing_elems.len() != ps.len() {
@@ -163,10 +165,12 @@ impl UnifiedContext {
                 }
             }
 
-            Pat::Record(fields) => {
+            PatBody::Record(fields) => {
                 match ty.repr(self) {
                     Type::Record(existing_fields) => {
-                        for (fname, p) in fields {
+                        for field in fields {
+                            let fname = &field.name;
+                            let p = &field.pat;
                             let (_, field_ty) = existing_fields
                                 .iter()
                                 .find(|(n, _)| n == fname)
@@ -180,13 +184,15 @@ impl UnifiedContext {
 
                     _ => {
                         let mut tys = Vec::new();
-                        for (n, _p) in fields {
-                            tys.push((n.clone(), Type::Var(self.ty.fresh_var_id())));
+                        for field in fields {
+                            tys.push((field.name.clone(), Type::Var(self.ty.fresh_var_id())));
                         }
 
                         let mut css = Vec::new();
                         css.push(Constraint::type_eq(&Type::Record(tys.clone()), ty));
-                        for (fname, p) in fields {
+                        for field in fields {
+                            let fname = &field.name;
+                            let p = &field.pat;
                             let ft = tys.iter()
                                         .find(|(n, _)| n == fname)
                                         .ok_or_else(|| Error::UnknownField(fname.clone(), ty.clone()))?
@@ -200,7 +206,7 @@ impl UnifiedContext {
                 }
             }
 
-            Pat::Array(ps, rest) => {
+            PatBody::Array(ps, rest) => {
                 let ty = ty.repr(self);
                 match ty {
                     Type::Array(ref elem_ty) => {
@@ -208,8 +214,8 @@ impl UnifiedContext {
                             let cs = self.match_pattern(icx, p, &*elem_ty, monotype_bindings, bindings)?;
                             constraints.extend(cs);
                         }
-                        if let Some(PatRest::Named(sym)) = rest {
-                            let cs = self.match_pattern(icx, &Pat::Var(sym.clone()), &ty, monotype_bindings, bindings)?;
+                        if let Some(PatRest { body: PatRestBody::Named(sym), .. }) = rest {
+                            let cs = self.match_pattern(icx, &Pat::pat(PatBody::Var(NameOccurrence::new(sym.value.clone()))), &ty, monotype_bindings, bindings)?;
                             constraints.extend(cs);
                         }
                     }
@@ -223,8 +229,8 @@ impl UnifiedContext {
                             let cs = self.match_pattern(icx, p, &elem_ty, monotype_bindings, bindings)?;
                             css.extend(cs);
                         }
-                        if let Some(PatRest::Named(sym)) = rest {
-                            let cs = self.match_pattern(icx, &Pat::Var(sym.clone()), &array_ty, monotype_bindings, bindings)?;
+                        if let Some(PatRest { body: PatRestBody::Named(sym), .. }) = rest {
+                            let cs = self.match_pattern(icx, &Pat::pat(PatBody::Var(NameOccurrence::new(sym.value.clone()))), &array_ty, monotype_bindings, bindings)?;
                             css.extend(cs);
                         }
 

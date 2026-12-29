@@ -2,9 +2,9 @@ use indexmap::IndexSet;
 use phox::api::{parse, parse_expr, parse_type, DEFAULT_USER_ROOT_MODULE_NAME};
 use phox::coreir::CoreIR;
 use phox::error::Error;
-use phox::module::{ModuleExt, Path, Symbol};
+use phox::module::{ImportAlias, ModuleExt, Path, PathGlob, PathGlobLeaf, PathGlobNode, PathGlobNodeBody, Symbol};
 use phox::syntax::ast::{
-    Decl, Expr, ExprBody, Item, ItemBody, OverloadState, Pat, Purity, RawType, Stmt, TypeAnnotation,
+    Decl, Expr, ExprBody, Item, ItemBody, ModuleDecl, NameOccurrence, OverloadState, Pat, PatBody, Purity, RawType, RawTypeBody, Stmt, TypeAnnotation, TypeAnnotationBody,
 };
 use phox::syntax::lexer::Lexer;
 use phox::syntax::token::Token;
@@ -92,7 +92,10 @@ fn operators_ending_in_bang_can_be_defined_and_imported() {
 fn parses_procedure_definitions_with_existing_patterns_and_blocks() {
     let source = "*let pack! = proc((x, y), _) { (x, y) }; *let zero! = proc() {};";
     let items = parse(source).unwrap();
-    for (item, name, arity) in [(&items[0], "pack!", 2), (&items[1], "zero!", 0)] {
+    for (item, name, arity, proc_span, body_span, proc_text, body_text) in [
+        (&items[0], "pack!", 2, (13, 39), (29, 39), "proc((x, y), _) { (x, y) }", "{ (x, y) }"),
+        (&items[1], "zero!", 0, (54, 63), (61, 63), "proc() {}", "{}"),
+    ] {
         let ItemBody::Decl(Decl::RawStarlet(def)) = &item.body else {
             panic!("expected Starlet definition");
         };
@@ -102,12 +105,14 @@ fn parses_procedure_definitions_with_existing_patterns_and_blocks() {
         assert_eq!(def.name, name);
         assert_eq!(params.len(), arity);
         assert!(matches!(body.body, ExprBody::Block(_)));
-        assert!(source[def.expr.span.0..def.expr.span.1].starts_with("proc("));
-        assert!(source[body.span.0..body.span.1].starts_with('{'));
+        assert_eq!(def.expr.span, proc_span);
+        assert_eq!(body.span, body_span);
+        assert_eq!(&source[def.expr.span.0..def.expr.span.1], proc_text);
+        assert_eq!(&source[body.span.0..body.span.1], body_text);
         assert!(!def.expr.is_value());
         if arity > 0 {
             assert!(
-                matches!(params.as_slice(), [Pat::Tuple(parts), Pat::Wildcard] if parts.len() == 2)
+                matches!(params.as_slice(), [Pat { body: PatBody::Tuple(parts), .. }, Pat { body: PatBody::Wildcard, .. }] if parts.len() == 2)
             );
             assert!(def
                 .expr
@@ -126,7 +131,7 @@ fn parses_calls_in_shared_expression_grammar_and_procedure_imports() {
     };
     assert_eq!(
         callee.body,
-        ExprBody::Var(Symbol::Unresolved(Path::absolute(vec!["m", "outer!"])))
+        ExprBody::Var(NameOccurrence { value: Symbol::Unresolved(Path::absolute(vec!["m", "outer!"])), span: (0, 11) })
     );
     assert_eq!(callee.span, (0, "::m::outer!".len()));
     assert_eq!(args.len(), 2);
@@ -162,7 +167,7 @@ fn procedure_syntax_excludes_first_class_values_and_type_annotations() {
         "let x = foo!;",
         "m::foo!",
         "proc! {}",
-        "trait T { foo!: Int; };",
+        "trait T a { foo!: a; };",
         "impl T Int { foo! = proc() {}; };",
         "{ *let foo! = proc() {}; 1 }",
         "use ::m::foo! as foo;",
@@ -326,7 +331,7 @@ fn direct_procedure_references_are_rejected_before_resolution() {
             declarations: vec![],
         },
     ] {
-        let expr = Expr::expr(ExprBody::Var(symbol));
+        let expr = Expr::expr(ExprBody::Var(NameOccurrence::new(symbol)));
         let mut items = vec![Item::expr(expr)];
         assert!(matches!(
             engine.run_items(&root, &mut items),
@@ -383,9 +388,9 @@ fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
 fn raw_procedure_type_is_not_accepted_as_an_ast_annotation() {
     let mut engine = test_support::engine();
     let mut expr = Expr::unit();
-    expr.ty_annotated = Some(TypeAnnotation::Raw(RawType::Array(Box::new(
-        RawType::Proc(vec![], Box::new(RawType::VarName("a".into()))),
-    ))));
+    expr.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::Array(Box::new(
+        RawType::new(RawTypeBody::Proc(vec![], Box::new(RawType::new(RawTypeBody::VarName(NameOccurrence::new("a".into())))))),
+    ))))));
     assert!(matches!(
         engine.infer_expr_scheme(&expr),
         Err(Error::InvalidAst(_))
@@ -400,6 +405,7 @@ fn direct_ast_cannot_use_procedures_as_values_or_in_ordinary_positions() {
     let body = |expr| Expr::block(vec![Item::expr(expr)]);
     let starlet = |name: &str, expr| {
         Item::decl(Decl::RawStarlet(phox::syntax::ast::RawStarlet {
+            name_span: (0, 0),
             name: name.into(),
             expr: Box::new(expr),
         }))
@@ -434,11 +440,11 @@ fn direct_ast_cannot_use_procedures_as_values_or_in_ordinary_positions() {
     for callee in [
         Expr::unresolved_var("ordinary"),
         Expr::int(1),
-        Expr::abs(Pat::Wildcard, Expr::unit()),
+        Expr::abs(Pat::pat(PatBody::Wildcard), Expr::unit()),
         Expr::app(Expr::unresolved_var("f"), Expr::unit()),
-        Expr::expr(ExprBody::Var(Symbol::Unique(Path::absolute(vec![
+        Expr::expr(ExprBody::Var(NameOccurrence::new(Symbol::Unique(Path::absolute(vec![
             "m", "q!",
-        ])))),
+        ]))))),
     ] {
         let call = Expr::proc_call(callee, vec![]);
         let item = starlet("work!", Expr::proc(vec![], body(call)));
@@ -469,17 +475,21 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
     }
 
     for (provider, alias) in [("work!", "ordinary"), ("ordinary", "work!")] {
-        let glob = phox::module::PathGlob::Relative(phox::module::PathGlobNode::List(
+        let glob = PathGlob::Relative(PathGlobNode::new(PathGlobNodeBody::List(
             vec!["m".into()],
-            phox::module::PathGlobLeaf::Elem(provider.into(), Some(alias.into())),
-        ));
+            PathGlobLeaf::Elem {
+                name: provider.into(),
+                name_span: (0, 0),
+                alias: Some(ImportAlias { name: alias.into(), name_span: (0, 0) }),
+            },
+        )));
         let error = engine
             .run_items(&root, &mut vec![Item::decl(Decl::Use(glob))])
             .unwrap_err();
         assert!(error.contains("alias"), "{error}");
     }
 
-    let proc_type = || RawType::Proc(vec![], Box::new(RawType::VarName("a".into())));
+    let proc_type = || RawType::new(RawTypeBody::Proc(vec![], Box::new(RawType::new(RawTypeBody::VarName(NameOccurrence::new("a".into()))))));
     for source in [
         "type Wrap a = Wrap a;",
         "trait T a { slot: a; };",
@@ -487,16 +497,16 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
         "@{T Int}",
     ] {
         let mut items = parse(source).unwrap();
-        let nested = RawType::Array(Box::new(proc_type()));
+        let nested = RawType::new(RawTypeBody::Array(Box::new(proc_type())));
         match &mut items[0].body {
             ItemBody::Decl(Decl::RawType(raw)) => {
-                let phox::syntax::ast::RawVariant::Tuple(_, fields) = &mut raw.variants[0] else {
+                let phox::syntax::ast::RawVariantBody::Tuple(_, fields) = &mut raw.variants[0].body else {
                     panic!("expected a constructor with fields");
                 };
                 fields[0] = nested;
             }
             ItemBody::Decl(Decl::Trait(raw)) => raw.members[0].ty = Box::new(nested),
-            ItemBody::Decl(Decl::RawImpl(raw)) => raw.params[0] = nested,
+            ItemBody::Decl(Decl::RawImpl(raw)) => raw.head.params[0] = nested,
             ItemBody::Expr(Expr {
                 body: ExprBody::RawTraitRecord(head),
                 ..
@@ -509,7 +519,7 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
 
     let signature = Type::array(Type::proc(vec![], Type::unit()));
     let mut annotated = Expr::int(1);
-    annotated.ty_annotated = Some(TypeAnnotation::Named(signature.clone()));
+    annotated.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Named(signature.clone())));
     let mut typed = Expr::int(1);
     typed.ty = Some(signature);
     let mut overloaded = Expr::unresolved_var("ordinary");
@@ -529,7 +539,7 @@ fn compiled_submissions_preserve_purity_of_adopted_inline_module_items() {
     let mut items =
         parse(r"mod pure_child { *let stage2_pure_id = \x. x; stage2_pure_id 1 }; 2").unwrap();
     engine.run_items(&root, &mut items).unwrap();
-    let ItemBody::Decl(Decl::Mod(_, Some(child))) = &items[0].body else {
+    let ItemBody::Decl(Decl::Mod(ModuleDecl { items: Some(child), .. })) = &items[0].body else {
         panic!("expected a compiled inline module");
     };
     let ItemBody::Expr(expr) = &child[1].body else {
@@ -566,22 +576,23 @@ fn specialized_calls_lower_to_scoped_strict_bindings() {
         panic!("expected a Unit application")
     };
     assert!(matches!(*unit, CoreExpr::Lit(phox::vm::Lit::Unit)));
-    assert!(matches!(*function, CoreExpr::Lam(Pat::Wildcard, body)
+    assert!(matches!(*function, CoreExpr::Lam(Pat { body: PatBody::Wildcard, .. }, body)
         if matches!(*body, CoreExpr::Lit(phox::vm::Lit::Int(42)))));
 
-    let multiple = call(vec![Pat::Wildcard, Pat::Wildcard], Expr::unit(), vec![Expr::int(1), Expr::int(2)]);
+    let multiple = call(vec![Pat::pat(PatBody::Wildcard), Pat::pat(PatBody::Wildcard)], Expr::unit(), vec![Expr::int(1), Expr::int(2)]);
     let CoreExpr::App(function, unit) = multiple else {
         panic!("expected the argument bindings inside a Unit application")
     };
     assert!(matches!(*unit, CoreExpr::Lit(phox::vm::Lit::Unit)));
-    let CoreExpr::Lam(Pat::Wildcard, mut body) = *function else {
+    let CoreExpr::Lam(Pat { body: PatBody::Wildcard, .. }, mut body) = *function else {
         panic!("expected an isolated call body")
     };
     for (index, value) in [(0, 1), (1, 2)] {
-        let CoreExpr::Let(Pat::Var(name), argument, tail) = *body else {
+        let CoreExpr::Let(Pat { body: PatBody::Var(name), .. }, argument, tail) = *body else {
             panic!("expected an argument binding")
         };
-        assert_eq!(name, Symbol::local(format!("?proc_arg{index}")));
+        assert_eq!(name.value, Symbol::local(format!("?proc_arg{index}")));
+        assert_eq!(name.span, (0, 0));
         assert!(matches!(*argument, CoreExpr::Lit(phox::vm::Lit::Int(n)) if n == value));
         body = tail;
     }
@@ -591,8 +602,8 @@ fn specialized_calls_lower_to_scoped_strict_bindings() {
     let CoreExpr::App(callee, first_arg) = *first else {
         panic!("expected curried procedure")
     };
-    assert!(matches!(*callee, CoreExpr::Lam(Pat::Wildcard, inner)
-        if matches!(*inner, CoreExpr::Lam(Pat::Wildcard, _))));
+    assert!(matches!(*callee, CoreExpr::Lam(Pat { body: PatBody::Wildcard, .. }, inner)
+        if matches!(*inner, CoreExpr::Lam(Pat { body: PatBody::Wildcard, .. }, _))));
     assert!(matches!(*first_arg, CoreExpr::Var(name) if name == Symbol::local("?proc_arg0")));
     assert!(matches!(*second_arg, CoreExpr::Var(name) if name == Symbol::local("?proc_arg1")));
 }

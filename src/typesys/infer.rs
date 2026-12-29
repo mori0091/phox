@@ -78,7 +78,7 @@ pub fn infer_decl(
     decl: &mut Decl,
 ) -> Result<(Type, Vec<Constraint>), Error> {
     match decl {
-        Decl::Mod(_, _) |
+        Decl::Mod(_) |
         Decl::Use(_)    |
         Decl::Trait(_) => {
             Ok((Type::unit(), vec![]))
@@ -142,11 +142,11 @@ fn infer_decl_named_impl(
     icx: &mut InferCtx,
     named: &NamedImpl,
 ) -> Result<Scheme<TypedImpl>, Error> {
-    let trait_sch_tmpls = trait_members(phox, module, &named.head)
-        .ok_or(Error::UnknownTrait(named.head.name.clone()))?;
+    let trait_sch_tmpls = trait_members(phox, module, &named.head.head)
+        .ok_or(Error::UnknownTrait(named.head.head.name.clone()))?;
 
     // infer type (try)
-    for (sym, expr) in named.members.iter() {
+    for NamedImplMember { name: sym, expr, .. } in &named.members {
         let sch_tmpl = trait_sch_tmpls
             .get(&sym.to_string())
             .ok_or(Error::UnknownTraitMember(sym.pretty()))?;
@@ -164,7 +164,7 @@ fn infer_decl_named_impl(
     // infer type
     let mut css = Vec::new();
     let mut members = Vec::new();
-    for (sym, expr) in named.members.iter() {
+    for NamedImplMember { span, name_span, name: sym, expr } in &named.members {
         let sym = sym.clone();
         let mut expr = expr.repr(&mut phox.ctx);
 
@@ -176,13 +176,13 @@ fn infer_decl_named_impl(
         cs.push(Constraint::type_eq(&ty, &ty_inst));
         if let Some(p) = &constraints.primary {
             let hd = *p.clone();
-            for (t1, t2) in hd.params.iter().zip(named.head.params.iter()) {
+            for (t1, t2) in hd.params.iter().zip(named.head.head.params.iter()) {
                 cs.push(Constraint::type_eq(t1, t2));
             }
         }
         css.extend(cs);
 
-        members.push((sym, expr, ty));
+        members.push(TypedImplMember { span: *span, name_span: *name_span, name: sym, expr, ty });
     }
 
     let residual = solve_with_residual(phox, css)?;
@@ -193,8 +193,8 @@ fn infer_decl_named_impl(
     let (requires, errors) = filter_template_residual(&mut phox.ctx, residual, &typed);
 
     solve_error(phox, errors)?;
-    for (_, expr, _) in &mut typed.members {
-        phox.freeze_overload_expression(expr)?;
+    for member in &mut typed.members {
+        phox.freeze_overload_expression(&mut member.expr)?;
     }
     let mut scheme_vars = IndexSet::new();
     typed.free_vars(&mut phox.ctx, &mut scheme_vars);
@@ -229,7 +229,7 @@ fn infer_decl_named_starlet(
     // ★ need to solve here. (since `generalize` requires)
     let residual = solve_with_residual(phox, css)?;
 
-    let mut typed = TypedStarlet { name, expr, ty }.repr(&mut phox.ctx);
+    let mut typed = TypedStarlet { name, name_span: named.name_span, expr, ty }.repr(&mut phox.ctx);
 
     let (requires, errors) = filter_template_residual(&mut phox.ctx, residual, &typed);
 
@@ -286,8 +286,9 @@ pub fn infer_stmt(
             Ok((Type::unit(), pending))
         }
         Stmt::LetRec(pat, expr) => {
-            match pat {
-                Pat::Var(x) => {
+            match &pat.body {
+                PatBody::Var(x) => {
+                    let x = &x.value;
                     let tv = Type::Var(phox.ctx.ty.fresh_var_id());
                     let mut icx2 = icx.duplicate();
                     icx2.put_type_scheme(x.clone(), TypeScheme::mono(tv.clone()));
@@ -364,7 +365,7 @@ pub fn infer_expr(
             constraints.push(Constraint::type_eq(&callee_ty, &Type::proc(arg_types, result.clone())));
             (result, constraints)
         }
-        ExprBody::Var(Symbol::WithCandidates { symbol, declarations }) => {
+        ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { symbol, declarations }, .. }) => {
             let site = phox.allocate_overload_site()?;
             let ty = Type::Var(phox.ctx.ty.fresh_var_id());
             let constraint = phox.overload_constraint(site, symbol, &ty, declarations)?;
@@ -372,6 +373,7 @@ pub fn infer_expr(
             (ty, vec![constraint])
         }
         ExprBody::Var(symbol) => {
+            let symbol = &symbol.value;
             let scheme = icx.get_type_scheme(symbol)
                 .ok_or_else(|| Error::UnboundVariable(symbol.clone()))?;
             let (constraints, ty) = scheme.instantiate(&mut phox.ctx);
@@ -442,7 +444,7 @@ pub fn infer_expr(
 
             // 各アームの式型を集める
             let mut result_types = vec![];
-            for (pat, body) in arms.iter_mut() {
+            for MatchArm { pat, expr: body, .. } in arms {
                 // パターンに対応する型を生成（型変数を含む構造）
                 let t_pat = phox.ctx.fresh_type_for_pattern(&pat);
 
@@ -492,6 +494,7 @@ pub fn infer_expr(
         }
 
         ExprBody::Con(name, es) => {
+            let name = &name.value;
             let scheme = icx.get_type_scheme(name).ok_or(Error::UnknownConstructor(name.clone()))?;
             let (cs, con_ty) = scheme.instantiate(&mut phox.ctx);
             let mut cs = cs.into_vec();
@@ -533,15 +536,16 @@ pub fn infer_expr(
             // 各フィールドの型を推論
             let mut typed_fields = Vec::with_capacity(fields.len());
             let mut css = Vec::new();
-            for (fname, fexpr) in fields.iter_mut() {
-                let (t_field, cs) = infer_expr(phox, module, icx, fexpr)?;
-                typed_fields.push((fname.clone(), t_field));
+            for field in fields {
+                let (t_field, cs) = infer_expr(phox, module, icx, &mut field.value)?;
+                typed_fields.push((field.name.clone(), t_field));
                 css.extend(cs);
             }
             (Type::Record(typed_fields), css)
         }
 
-        ExprBody::FieldAccess(base, field) => {
+        ExprBody::FieldAccess(base, selector) => {
+            let field = &selector.name;
             let mut css = Vec::new();
             let (t_base, c_base) = infer_expr(phox, module, icx, base)?;
             css.extend(c_base);
@@ -557,7 +561,7 @@ pub fn infer_expr(
                 }
                 other => {
                     if let Some(con) = is_tycon(&other) {
-                        let pat = Pat::Con(con, vec![Pat::unresolved_var("r")]);
+                        let pat = Pat::con(con, vec![Pat::unresolved_var("r")]);
                         let p = base.clone();
                         let mut expr = Expr::block(vec![
                             Item::stmt(Stmt::Let(pat, p)),
@@ -591,7 +595,7 @@ pub fn infer_expr(
                 }
                 other => {
                     if let Some(con) = is_tycon(&other) {
-                        let pat = Pat::Con(con, vec![Pat::unresolved_var("t")]);
+                        let pat = Pat::con(con, vec![Pat::unresolved_var("t")]);
                         let p = base.clone();
                         let mut expr = Expr::block(vec![
                             Item::stmt(Stmt::Let(pat, p)),
@@ -609,7 +613,8 @@ pub fn infer_expr(
             }
         }
 
-        ExprBody::TupleAccess(base, index) => {
+        ExprBody::TupleAccess(base, selector) => {
+            let index = selector.index;
             let mut css = Vec::new();
 
             let (t_base, c_base) = infer_expr(phox, module, icx, base)?;
@@ -618,19 +623,19 @@ pub fn infer_expr(
             let mut css = solve_with_residual(phox, css)?;
             match t_base.repr(&mut phox.ctx) {
                 Type::Tuple(elems) => {
-                    if *index < elems.len() {
-                        (elems[*index].clone(), css)
+                    if index < elems.len() {
+                        (elems[index].clone(), css)
                     } else {
-                        return Err(Error::IndexOutOfBounds(*index, Type::Tuple(elems)));
+                        return Err(Error::IndexOutOfBounds(index, Type::Tuple(elems)));
                     }
                 }
                 other => {
                     if let Some(con) = is_tycon(&other) {
-                        let pat = Pat::Con(con, vec![Pat::unresolved_var("t")]);
+                        let pat = Pat::con(con, vec![Pat::unresolved_var("t")]);
                         let p = base.clone();
                         let mut expr = Expr::block(vec![
                             Item::stmt(Stmt::Let(pat, p)),
-                            Item::expr(Expr::tuple_access(Expr::unresolved_var("t"), *index))
+                            Item::expr(Expr::tuple_access(Expr::unresolved_var("t"), index))
                         ]);
                         let (ty, cs) = infer_expr(phox, module, icx, &mut expr)
                             .map_err(|_| Error::ExpectedTuple(other))?;
@@ -648,6 +653,7 @@ pub fn infer_expr(
             unreachable!()
         }
         ExprBody::TraitRecord(head) => {
+            let head = &head.head;
             expr.overload = Some(OverloadState::TraitRecord);
             // eprintln!("TraitRecord({:?})", head);
             // eprintln!("  {}", head.pretty());
@@ -682,7 +688,7 @@ pub fn infer_expr(
         }
     };
     expr.ty = Some(ty.clone());
-    if let Some(TypeAnnotation::Named(annot)) = &expr.ty_annotated {
+    if let Some(TypeAnnotation { body: TypeAnnotationBody::Named(annot), .. }) = &expr.ty_annotated {
         cs.push(Constraint::type_eq(&ty, annot));
     }
     Ok((ty, cs))
@@ -734,6 +740,7 @@ mod residual_tests {
         let mut ctx = UnifiedContext::new();
         let hidden = ctx.ty.fresh_var_id();
         let mut target = TypedStarlet {
+            name_span: (0, 0),
             name: Symbol::local("test"),
             expr: Expr::int(1),
             ty: Type::int(),

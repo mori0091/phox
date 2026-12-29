@@ -4,7 +4,7 @@ use crate::api::{load_module_src, parse};
 use crate::error::Error;
 pub use crate::module::DeclarationId;
 use crate::module::{Path, PathComponent, Symbol};
-use crate::syntax::ast::{Decl, Item, ItemBody, Pat, RawVariant, Stmt};
+use crate::syntax::ast::{Decl, Item, ItemBody, ModuleDecl, Pat, RawVariantBody, Stmt};
 
 mod import_resolution;
 mod declaration_validation;
@@ -87,8 +87,8 @@ fn visit_source_declarations(
         ItemBody::Decl(Decl::RawType(def)) => {
             emit(def.name.clone(), DeclarationNamespace::TypeConstructor, None, None);
             for (index, variant) in def.variants.iter().enumerate() {
-                let name = match variant {
-                    RawVariant::Unit(name) | RawVariant::Tuple(name, _) => name,
+                let name = match &variant.body {
+                    RawVariantBody::Unit(name) | RawVariantBody::Tuple(name, _) => name,
                 };
                 emit(name.clone(), DeclarationNamespace::ValueConstructor, None, Some(index));
             }
@@ -518,7 +518,7 @@ pub(super) fn build_import_index(
 
 fn collect_declared_modules(module: &Path, items: &[Item], modules: &mut Vec<Path>) {
     for item in items {
-        if let ItemBody::Decl(Decl::Mod(name, Some(children))) = &item.body {
+        if let ItemBody::Decl(Decl::Mod(ModuleDecl { name, items: Some(children), .. })) = &item.body {
             let child = module.concat(&[PathComponent::Name(name.clone())]);
             modules.push(child.clone());
             collect_declared_modules(&child, children, modules);
@@ -650,7 +650,7 @@ fn discover_children(
     validate_module_declarations(parent, items)
         .map_err(|conflict| Error::Message(conflict.to_string()))?;
     for item in items {
-        let ItemBody::Decl(Decl::Mod(name, inline_items)) = &item.body else {
+        let ItemBody::Decl(Decl::Mod(ModuleDecl { name, items: inline_items, .. })) = &item.body else {
             continue;
         };
         let child = parent.concat(&[PathComponent::Name(name.clone())]);
@@ -659,7 +659,7 @@ fn discover_children(
             None => {
                 let (file, src) = load_module_src(&child)?;
                 parse(&src).map_err(|e| {
-                    Error::Message(format!("parse error `{}` {:?}", file.display(), e))
+                    Error::Message(format!("parse error `{}` {e}", file.display()))
                 })?
             }
         };

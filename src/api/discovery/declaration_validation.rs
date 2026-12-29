@@ -3,7 +3,7 @@ use std::fmt;
 
 use super::{visit_source_declarations, DeclarationNamespace};
 use crate::module::{Path, Symbol};
-use crate::syntax::ast::{Decl, Item, ItemBody, Stmt};
+use crate::syntax::ast::{Decl, Item, ItemBody, ModuleDecl, Stmt};
 
 /// A zero based source item position and, for constructors and trait members,
 /// a position within that declaration.
@@ -79,7 +79,7 @@ pub fn validate_module_declarations(
                 });
             }
         }
-        if let ItemBody::Decl(Decl::Mod(name, _)) = &item.body {
+        if let ItemBody::Decl(Decl::Mod(ModuleDecl { name, .. })) = &item.body {
             if let Some(first) = modules.insert(name.clone(), site) {
                 return Err(DeclarationConflict {
                     module: module.clone(),
@@ -125,7 +125,7 @@ pub fn validate_module_declarations(
         }
     }
     for item in items {
-        if let ItemBody::Decl(Decl::Mod(name, Some(children))) = &item.body {
+        if let ItemBody::Decl(Decl::Mod(ModuleDecl { name, items: Some(children), .. })) = &item.body {
             validate_module_declarations(&module.concat_str(&[name]), children)?;
         }
     }

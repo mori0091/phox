@@ -47,6 +47,7 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
         (&star_ids[1], Type::fun(Type::bool_(), Type::bool_()), r"\x. if (x) false else true"),
     ] {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
+            name_span: (0, 0),
             name: Symbol::Unique(root.concat_str(&["solver_star_e3"])),
             expr: parse_expr(body).unwrap(),
             ty,
@@ -137,7 +138,7 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
     let candidates = engine.overload_candidates(&ids, &StarletCandidates::default()).unwrap();
     let owner = Symbol::Unique(root.concat_str(&["SolverConstrainedE3"]));
     let implementation = engine.impl_env.get_by_name(&owner).pop().unwrap().fresh_copy(&mut engine.ctx);
-    let head = implementation.target.head.params[0].clone();
+    let head = implementation.target.head.head.params[0].clone();
     let mut vars = indexmap::IndexSet::new();
     head.free_vars(&mut engine.ctx, &mut vars);
     assert!(!vars.is_empty());
@@ -160,7 +161,7 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
     let mut expected_vars = indexmap::IndexSet::new();
     bound.params[0].free_vars(&mut engine.ctx, &mut expected_vars);
     assert_eq!(expected_vars, vars);
-    assert_eq!(bound.params[0], implementation.target.head.params[0].repr(&mut engine.ctx));
+    assert_eq!(bound.params[0], implementation.target.head.head.params[0].repr(&mut engine.ctx));
     engine.ctx.clear_non_touchable();
 
     let ids = [first.id().clone(), second.id().clone(), star_ids[0].clone()];

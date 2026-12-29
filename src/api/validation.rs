@@ -64,7 +64,7 @@ impl Validator {
     fn declaration(&mut self, decl: &mut Decl) -> Result<(), Error> {
         match decl {
             // Discovery supplies the actual child ASTs separately.
-            Decl::Mod(name, _) => ordinary_name(name),
+            Decl::Mod(module) => ordinary_name(&module.name),
             Decl::Use(glob) => {
                 for (alias, path) in glob.flatten() {
                     let procedure = match path.last() {
@@ -98,8 +98,8 @@ impl Validator {
                 }
             }
             Decl::RawImpl(raw) => {
-                ordinary_symbol(&raw.name)?;
-                raw.params.iter().try_for_each(raw_type)?;
+                ordinary_symbol(&raw.head.name)?;
+                raw.head.params.iter().try_for_each(raw_type)?;
                 for member in &mut raw.members {
                     ordinary_name(&member.name)?;
                     self.expression(&mut member.expr, Context::Ordinary)?;
@@ -108,7 +108,7 @@ impl Validator {
             }
             Decl::Trait(raw) => {
                 ordinary_name(&raw.name)?;
-                raw.params.iter().try_for_each(|name| ordinary_name(name))?;
+                raw.params.iter().try_for_each(|param| ordinary_name(&param.name))?;
                 for member in &raw.members {
                     ordinary_name(&member.name)?;
                     raw_type(&member.ty)?;
@@ -117,11 +117,11 @@ impl Validator {
             }
             Decl::RawType(raw) => {
                 ordinary_name(&raw.name)?;
-                raw.params.iter().try_for_each(|name| ordinary_name(name))?;
+                raw.params.iter().try_for_each(|param| ordinary_name(&param.name))?;
                 for variant in &raw.variants {
-                    match variant {
-                        RawVariant::Unit(name) => ordinary_name(name)?,
-                        RawVariant::Tuple(name, types) => {
+                    match &variant.body {
+                        RawVariantBody::Unit(name) => ordinary_name(name)?,
+                        RawVariantBody::Tuple(name, types) => {
                             ordinary_name(name)?;
                             types.iter().try_for_each(raw_type)?;
                         }
@@ -255,9 +255,9 @@ fn validate_expr_metadata(expr: &Expr) -> Result<(), Error> {
             "submission cannot contain inferred expression types or overload selections",
         ));
     }
-    match &expr.ty_annotated {
-        Some(TypeAnnotation::Raw(ty)) => raw_type(ty),
-        Some(TypeAnnotation::Named(_)) => Err(Error::InvalidAst(
+    match expr.ty_annotated.as_ref().map(|annotation| &annotation.body) {
+        Some(TypeAnnotationBody::Raw(ty)) => raw_type(ty),
+        Some(TypeAnnotationBody::Named(_)) => Err(Error::InvalidAst(
             "submission requires source type annotations",
         )),
         None => Ok(()),
@@ -266,8 +266,8 @@ fn validate_expr_metadata(expr: &Expr) -> Result<(), Error> {
 
 fn validate_expression_parts(body: &ExprBody) -> Result<(), Error> {
     match body {
-        ExprBody::Var(symbol) | ExprBody::Con(symbol, _) => ordinary_symbol(symbol),
-        ExprBody::Match(_, arms) => arms.iter().try_for_each(|(pat, _)| pattern(pat)),
+        ExprBody::Var(symbol) | ExprBody::Con(symbol, _) => ordinary_symbol(&symbol.value),
+        ExprBody::Match(_, arms) => arms.iter().try_for_each(|arm| pattern(&arm.pat)),
         ExprBody::RawTraitRecord(head) => {
             ordinary_symbol(&head.name)?;
             head.params.iter().try_for_each(raw_type)
@@ -275,31 +275,31 @@ fn validate_expression_parts(body: &ExprBody) -> Result<(), Error> {
         ExprBody::TraitRecord(_) => Err(Error::InvalidAst(
             "submission requires source trait records",
         )),
-        ExprBody::FieldAccess(_, label) => ordinary_name(label),
+        ExprBody::FieldAccess(_, field) => ordinary_name(&field.name),
         ExprBody::Record(fields) => fields
             .iter()
-            .try_for_each(|(label, _)| ordinary_name(label)),
+            .try_for_each(|field| ordinary_name(&field.name)),
         _ => Ok(()),
     }
 }
 
 fn raw_type(ty: &RawType) -> Result<(), Error> {
-    match ty {
-        RawType::Proc(..) => Err(Error::InvalidAst(
+    match &ty.body {
+        RawTypeBody::Proc(..) => Err(Error::InvalidAst(
             "internal procedure types are not allowed in source types",
         )),
-        RawType::VarName(name) => ordinary_name(name),
-        RawType::ConName(symbol) => ordinary_symbol(symbol),
-        RawType::App(a, b) | RawType::Fun(a, b) => {
+        RawTypeBody::VarName(name) => ordinary_name(&name.value),
+        RawTypeBody::ConName(symbol) => ordinary_symbol(&symbol.value),
+        RawTypeBody::App(a, b) | RawTypeBody::Fun(a, b) => {
             raw_type(a)?;
             raw_type(b)
         }
-        RawType::Array(ty) => raw_type(ty),
-        RawType::Tuple(types) => types.iter().try_for_each(raw_type),
-        RawType::Record(fields) => {
-            for (name, ty) in fields {
-                ordinary_name(name)?;
-                raw_type(ty)?;
+        RawTypeBody::Array(ty) => raw_type(ty),
+        RawTypeBody::Tuple(types) => types.iter().try_for_each(raw_type),
+        RawTypeBody::Record(fields) => {
+            for field in fields {
+                ordinary_name(&field.name)?;
+                raw_type(&field.ty)?;
             }
             Ok(())
         }
@@ -307,28 +307,28 @@ fn raw_type(ty: &RawType) -> Result<(), Error> {
 }
 
 fn pattern(pat: &Pat) -> Result<(), Error> {
-    match pat {
-        Pat::Var(symbol) => binding(symbol),
-        Pat::Con(symbol, args) => {
-            ordinary_symbol(symbol)?;
+    match &pat.body {
+        PatBody::Var(symbol) => binding(&symbol.value),
+        PatBody::Con(symbol, args) => {
+            ordinary_symbol(&symbol.value)?;
             args.iter().try_for_each(pattern)
         }
-        Pat::Tuple(args) => args.iter().try_for_each(pattern),
-        Pat::Array(args, rest) => {
+        PatBody::Tuple(args) => args.iter().try_for_each(pattern),
+        PatBody::Array(args, rest) => {
             args.iter().try_for_each(pattern)?;
-            if let Some(PatRest::Named(symbol)) = rest {
-                binding(symbol)?;
+            if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest {
+                binding(&symbol.value)?;
             }
             Ok(())
         }
-        Pat::Record(fields) => {
-            for (name, pat) in fields {
-                ordinary_name(name)?;
-                pattern(pat)?;
+        PatBody::Record(fields) => {
+            for field in fields {
+                ordinary_name(&field.name)?;
+                pattern(&field.pat)?;
             }
             Ok(())
         }
-        Pat::Lit(_) | Pat::Wildcard => Ok(()),
+        PatBody::Lit(_) | PatBody::Wildcard => Ok(()),
     }
 }
 
@@ -352,7 +352,7 @@ fn validate_callee(callee: &mut Expr) -> Result<(), Error> {
             "a procedure callee cannot have a value type annotation",
         ));
     }
-    let ExprBody::Var(Symbol::Unresolved(path)) = &callee.body else {
+    let ExprBody::Var(NameOccurrence { value: Symbol::Unresolved(path), .. }) = &callee.body else {
         return Err(Error::InvalidAst(
             "a procedure call requires a procedure name as its callee",
         ));

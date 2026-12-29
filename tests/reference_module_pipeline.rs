@@ -8,7 +8,7 @@ use phox::module::{Path, Symbol};
 use phox::reference_resolution::{
     lookup, ReferenceLookup, ResolutionError, ResolvedItem, ResolvedItemBody as Body, TypeResolver,
 };
-use phox::syntax::ast::{Expr, ExprBody, Pat, PatRest, Stmt, TypeAnnotation, Variant};
+use phox::syntax::ast::{Expr, ExprBody, Pat, PatBody, PatRest, PatRestBody, Stmt, TypeAnnotationBody, VariantBody};
 use phox::typesys::{TraitHead, Type, TypeContext, TypeExpr};
 
 #[derive(Default)]
@@ -84,28 +84,28 @@ fn head(h: &TraitHead, declarations: &DeclarationIndex, counts: &mut Counts) {
 }
 
 fn pattern(p: &Pat, declarations: &DeclarationIndex, counts: &mut Counts) {
-    match p {
-        Pat::Var(s) => symbol(s, declarations, counts),
-        Pat::Con(s, ps) => {
-            symbol(s, declarations, counts);
+    match &p.body {
+        PatBody::Var(s) => symbol(&s.value, declarations, counts),
+        PatBody::Con(s, ps) => {
+            symbol(&s.value, declarations, counts);
             for p in ps {
                 pattern(p, declarations, counts);
             }
         }
-        Pat::Tuple(ps) | Pat::Array(ps, _) => {
+        PatBody::Tuple(ps) | PatBody::Array(ps, _) => {
             for p in ps {
                 pattern(p, declarations, counts);
             }
-            if let Pat::Array(_, Some(PatRest::Named(s))) = p {
-                symbol(s, declarations, counts);
+            if let PatBody::Array(_, Some(PatRest { body: PatRestBody::Named(s), .. })) = &p.body {
+                symbol(&s.value, declarations, counts);
             }
         }
-        Pat::Record(fields) => {
-            for (_, p) in fields {
-                pattern(p, declarations, counts);
+        PatBody::Record(fields) => {
+            for field in fields {
+                pattern(&field.pat, declarations, counts);
             }
         }
-        Pat::Wildcard | Pat::Lit(_) => {}
+        PatBody::Wildcard | PatBody::Lit(_) => {}
     }
 }
 
@@ -116,18 +116,18 @@ fn statement(s: &Stmt, declarations: &DeclarationIndex, counts: &mut Counts) {
 }
 
 fn expr(e: &Expr, declarations: &DeclarationIndex, counts: &mut Counts) {
-    match &e.ty_annotated {
-        Some(TypeAnnotation::Raw(_)) => panic!("raw annotation"),
-        Some(TypeAnnotation::Named(t)) => {
+    match e.ty_annotated.as_ref().map(|annotation| &annotation.body) {
+        Some(TypeAnnotationBody::Raw(_)) => panic!("raw annotation"),
+        Some(TypeAnnotationBody::Named(t)) => {
             counts.annotations += 1;
             ty(t, declarations, counts);
         }
         None => {}
     }
     match &e.body {
-        ExprBody::Var(s) => symbol(s, declarations, counts),
+        ExprBody::Var(s) => symbol(&s.value, declarations, counts),
         ExprBody::Con(s, es) => {
-            symbol(s, declarations, counts);
+            symbol(&s.value, declarations, counts);
             for e in es {
                 expr(e, declarations, counts);
             }
@@ -159,9 +159,9 @@ fn expr(e: &Expr, declarations: &DeclarationIndex, counts: &mut Counts) {
         }
         ExprBody::Match(value, arms) => {
             expr(value, declarations, counts);
-            for (p, e) in arms {
-                pattern(p, declarations, counts);
-                expr(e, declarations, counts);
+            for arm in arms {
+                pattern(&arm.pat, declarations, counts);
+                expr(&arm.expr, declarations, counts);
             }
         }
         ExprBody::Block(items) => {
@@ -179,14 +179,14 @@ fn expr(e: &Expr, declarations: &DeclarationIndex, counts: &mut Counts) {
             }
         }
         ExprBody::Record(fields) => {
-            for (_, e) in fields {
-                expr(e, declarations, counts);
+            for field in fields {
+                expr(&field.value, declarations, counts);
             }
         }
         ExprBody::FieldAccess(e, _) | ExprBody::TupleAccess(e, _) => expr(e, declarations, counts),
         ExprBody::TraitRecord(h) => {
             counts.records += 1;
-            head(h, declarations, counts);
+            head(&h.head, declarations, counts);
         }
         ExprBody::RawTraitRecord(_) => panic!("raw trait record"),
         ExprBody::Lit(_) | ExprBody::Builtin(_) => {}
@@ -204,25 +204,25 @@ fn items(items: &[ResolvedItem], declarations: &DeclarationIndex, counts: &mut C
                 symbol(&def.name, declarations, counts);
                 for v in &def.variants {
                     symbol(&v.name(), declarations, counts);
-                    if let Variant::Tuple(_, args) = v {
-                        for t in args {
-                            ty(t, declarations, counts);
+                    if let VariantBody::Tuple(_, args) = &v.body {
+                        for arg in args {
+                            ty(&arg.ty, declarations, counts);
                         }
                     }
                 }
             }
             Body::Trait(tr) => {
                 symbol(&tr.name, declarations, counts);
-                for (s, t) in &tr.members {
-                    symbol(s, declarations, counts);
-                    ty(t, declarations, counts);
+                for member in &tr.members {
+                    symbol(&member.name, declarations, counts);
+                    ty(&member.ty, declarations, counts);
                 }
             }
             Body::Impl(implementation) => {
-                head(&implementation.head, declarations, counts);
-                for (s, e) in &implementation.members {
-                    symbol(s, declarations, counts);
-                    expr(e, declarations, counts);
+                head(&implementation.head.head, declarations, counts);
+                for member in &implementation.members {
+                    symbol(&member.name, declarations, counts);
+                    expr(&member.expr, declarations, counts);
                 }
             }
             Body::Starlet(starlet) => {
@@ -294,10 +294,7 @@ fn resolves_complete_module_tree_without_raw_references() {
     let ExprBody::App(method, _) = &body.body else {
         panic!("application")
     };
-    let ExprBody::Var(Symbol::WithCandidates {
-        declarations: methods,
-        ..
-    }) = &method.body
+    let ExprBody::Var(phox::syntax::ast::NameOccurrence { value: Symbol::WithCandidates { declarations: methods, .. }, .. }) = &method.body
     else {
         panic!("method")
     };
@@ -322,10 +319,7 @@ fn resolves_complete_module_tree_without_raw_references() {
     let ExprBody::App(function, _) = &chosen.body else {
         panic!("application")
     };
-    let ExprBody::Var(Symbol::WithCandidates {
-        declarations: starlets,
-        ..
-    }) = &function.body
+    let ExprBody::Var(phox::syntax::ast::NameOccurrence { value: Symbol::WithCandidates { declarations: starlets, .. }, .. }) = &function.body
     else {
         panic!("Starlet")
     };
@@ -357,7 +351,7 @@ fn resolves_complete_module_tree_without_raw_references() {
     let Body::Stmt(Stmt::Let(_, unpack)) = &resolved[4].body else {
         panic!("unpack")
     };
-    let ExprBody::Abs(Pat::Con(Symbol::Unique(path), _), _) = &unpack.body else {
+    let ExprBody::Abs(Pat { body: PatBody::Con(phox::syntax::ast::NameOccurrence { value: Symbol::Unique(path), .. }, _), .. }, _) = &unpack.body else {
         panic!("constructor pattern")
     };
     assert_eq!(*path, model.concat_str(&["Boxed"]));

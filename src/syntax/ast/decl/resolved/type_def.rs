@@ -1,30 +1,79 @@
 use super::*;
+use std::fmt;
 
 // -------------------------------------------------------------
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TypeDef {
     pub name: Symbol,           // Type constructor name of the ADT type
-    pub params: Vec<TypeVarId>, // Type variables of the ADT type
+    pub name_span: (usize, usize),
+    pub params: Vec<TypeParam>, // Type variables of the ADT type
     pub variants: Vec<Variant>, // Constructor variants
 }
 
+impl fmt::Debug for TypeDef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypeDef")
+            .field("name", &self.name)
+            .field("params", &self.params)
+            .field("variants", &self.variants)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TypeParam {
+    pub id: TypeVarId,
+    pub span: (usize, usize),
+}
+
+impl fmt::Debug for TypeParam {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.id, f)
+    }
+}
+
 // -------------------------------------------------------------
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Variant {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub body: VariantBody,
+}
+
+impl fmt::Debug for Variant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.body, f)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Variant {
+pub enum VariantBody {
     Unit(Symbol),               // ex. `None, `Nil`,
-    Tuple(Symbol, Vec<Type>),   // ex. `Some a`, `Result a e`,
+    Tuple(Symbol, Vec<VariantArg>), // ex. `Some a`, `Result a e`,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct VariantArg {
+    pub ty: Type,
+    pub span: (usize, usize),
+}
+
+impl fmt::Debug for VariantArg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.ty, f)
+    }
 }
 
 impl Variant {
     pub fn name(&self) -> Symbol {
-        match self {
-            Variant::Unit(n) | Variant::Tuple(n, _) => n.clone(),
+        match &self.body {
+            VariantBody::Unit(n) | VariantBody::Tuple(n, _) => n.clone(),
         }
     }
     pub fn arity(&self) -> usize {
-        match self {
-            Variant::Unit(_) => 0,
-            Variant::Tuple(_, ts) => ts.len(),
+        match &self.body {
+            VariantBody::Unit(_) => 0,
+            VariantBody::Tuple(_, ts) => ts.len(),
         }
     }
 
@@ -38,12 +87,12 @@ impl Variant {
         }
 
         // コンストラクタの型を構築
-        let ctor_type = match self {
-            Variant::Unit(_) => applied,
-            Variant::Tuple(_, elems) => {
+        let ctor_type = match &self.body {
+            VariantBody::Unit(_) => applied,
+            VariantBody::Tuple(_, elems) => {
                 let mut t = applied;
                 for arg in elems.iter().rev() {
-                    t = Type::Fun(Box::new(arg.clone()), Box::new(t));
+                    t = Type::Fun(Box::new(arg.ty.clone()), Box::new(t));
                 }
                 t
             }

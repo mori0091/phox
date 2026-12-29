@@ -44,36 +44,36 @@ fn de_bruijn_index_lookup(env: &Vec<Symbol>, v: &Symbol) -> Result<usize, Error>
 }
 
 fn lower_pat(env: &mut Vec<Symbol>, p: &ast::Pat) -> vm::Pat {
-    match p {
-        ast::Pat::Wildcard => {
+    match &p.body {
+        ast::PatBody::Wildcard => {
             vm::Pat::Wildcard
         }
-        ast::Pat::Var(v) => {
-            de_bruijn_index_push(env, v);
+        ast::PatBody::Var(v) => {
+            de_bruijn_index_push(env, &v.value);
             vm::Pat::Var
         }
-        ast::Pat::Lit(x) => {
+        ast::PatBody::Lit(x) => {
             vm::Pat::Lit(x.clone())
         }
-        ast::Pat::Con(name, xs) => {
+        ast::PatBody::Con(name, xs) => {
             let xs: Vec<_> = xs.iter().map(|p| lower_pat(env, p)).collect();
-            vm::Pat::Con(name.clone(), xs)
+            vm::Pat::Con(name.value.clone(), xs)
         }
-        ast::Pat::Tuple(xs) => {
+        ast::PatBody::Tuple(xs) => {
             let xs: Vec<_> = xs.iter().map(|p| lower_pat(env, p)).collect();
             vm::Pat::Tuple(xs)
         }
-        ast::Pat::Record(fs) => {
-            let fs: Vec<_> = fs.iter().map(|(k, p)| (k.clone(), lower_pat(env, p))).collect();
+        ast::PatBody::Record(fs) => {
+            let fs: Vec<_> = fs.iter().map(|field| (field.name.clone(), lower_pat(env, &field.pat))).collect();
             vm::Pat::Record(fs)
         }
-        ast::Pat::Array(xs, rest) => {
+        ast::PatBody::Array(xs, rest) => {
             let xs: Vec<_> = xs.iter().map(|p| lower_pat(env, p)).collect();
-            let rest = match rest {
+            let rest = match rest.as_ref().map(|rest| &rest.body) {
                 None => None,
-                Some(ast::PatRest::Any) => Some(vm::PatRest::Any),
-                Some(ast::PatRest::Named(v)) => {
-                    de_bruijn_index_push(env, v);
+                Some(ast::PatRestBody::Any) => Some(vm::PatRest::Any),
+                Some(ast::PatRestBody::Named(v)) => {
+                    de_bruijn_index_push(env, &v.value);
                     Some(vm::PatRest::Named)
                 }
             };
@@ -114,9 +114,9 @@ fn lower_expr_inner(env: &mut Vec<Symbol>, expr: &CoreExpr) -> Result<vm::Code, 
         }
 
         CoreExpr::Lam(pat, expr) => {
-            match pat {
-                ast::Pat::Var(v) => {
-                    de_bruijn_index_push(env, v);
+            match &pat.body {
+                ast::PatBody::Var(v) => {
+                    de_bruijn_index_push(env, &v.value);
                     let e = lower_expr(env, expr)?;
                     Ok(vm::Code::lam(e))
                 }

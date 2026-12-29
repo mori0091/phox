@@ -31,7 +31,7 @@ impl ImplEnv {
     pub fn get_by_name(&self, trait_name: &Symbol) -> Vec<SchemeTemplate<TypedImpl>> {
         let mut tmpls = Vec::new();
         for tmpl in self.iter() {
-            if tmpl.scheme_ref().target.head.name == *trait_name {
+            if tmpl.scheme_ref().target.head.head.name == *trait_name {
                 tmpls.push(tmpl.clone());
             }
         }
@@ -42,7 +42,7 @@ impl ImplEnv {
     pub fn conflicting_head(&self, head: &TraitHead, ctx: &UnifiedContext) -> Option<TraitHead> {
         for template in self.map.values() {
             let scheme = template.scheme_ref();
-            if scheme.target.head.name != head.name {
+            if scheme.target.head.head.name != head.name {
                 continue;
             }
             let mut trial = ctx.clone();
@@ -51,10 +51,10 @@ impl ImplEnv {
             let mut vars = indexmap::IndexSet::new();
             head.free_vars(&mut trial, &mut vars);
             let incoming = Scheme::poly(vars.into_iter().collect(), head).fresh_copy(&mut trial);
-            let existing = Scheme::poly(scheme.vars.clone(), scheme.target.head.clone())
+            let existing = Scheme::poly(scheme.vars.clone(), scheme.target.head.head.clone())
                 .fresh_copy(&mut trial);
             if incoming.target.unify(&mut trial.ty, &existing.target).is_ok() {
-                return Some(scheme.target.head.clone());
+                return Some(scheme.target.head.head.clone());
             }
         }
         None

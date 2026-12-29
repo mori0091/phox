@@ -78,13 +78,13 @@ pub(super) fn visit_expression_children(
         }
         ExprBody::Match(value, arms) => {
             visit(value)?;
-            for (_, body) in arms { visit(body)?; }
+            for arm in arms { visit(&mut arm.expr)?; }
         }
         ExprBody::Con(_, args) | ExprBody::Array(args) | ExprBody::Tuple(args) => {
             for arg in args { visit(arg)?; }
         }
         ExprBody::Record(fields) => {
-            for (_, value) in fields { visit(value)?; }
+            for field in fields { visit(&mut field.value)?; }
         }
         ExprBody::Block(_) | ExprBody::Lit(_) | ExprBody::Builtin(_) | ExprBody::Var(_)
         | ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => {}
@@ -396,8 +396,8 @@ impl PhoxEngine {
         named_trait: Option<&crate::reference_resolution::NamedTrait>,
     ) -> Result<(), Error> {
         if let ItemBody::Decl(Decl::NamedImpl(named)) = &resolved.body {
-            if let Some(existing) = self.impl_env.conflicting_head(&named.head, &self.ctx) {
-                return Err(Error::OverlappingImpl { it: named.head.clone(), existing });
+            if let Some(existing) = self.impl_env.conflicting_head(&named.head.head, &self.ctx) {
+                return Err(Error::OverlappingImpl { it: named.head.head.clone(), existing });
             }
         }
         if let Some(named) = named_trait {
@@ -450,7 +450,7 @@ impl PhoxEngine {
         for ((item, binding_ids), starlet_id) in items.iter_mut().zip(bindings).zip(starlet_ids) {
             // Module execution and import registration retain source order.
             match &mut item.body {
-                ItemBody::Decl(Decl::Mod(name, children)) => {
+                ItemBody::Decl(Decl::Mod(ModuleDecl { name, items: children, .. })) => {
                     module_compilation::compile_module(self, module, name, children)?;
                 }
                 ItemBody::Decl(Decl::Use(glob)) => {
@@ -485,9 +485,9 @@ impl PhoxEngine {
                     ItemBody::Decl(Decl::RawImpl(raw)) => {
                         let mut named = resolver.resolve_impl_with_providers(raw)
                             .map_err(resolution_error)?;
-                        for (member, _) in &mut named.members {
-                            let Symbol::Method(name) = member else { unreachable!() };
-                            *member = Symbol::trait_member(name.clone());
+                        for member in &mut named.members {
+                            let Symbol::Method(name) = &member.name else { unreachable!() };
+                            member.name = Symbol::trait_member(name.clone());
                         }
                         (Item::decl(Decl::NamedImpl(named)), Vec::new())
                     }
@@ -514,6 +514,7 @@ impl PhoxEngine {
                 providers.extend(resolver.take_additional_providers());
                 (resolved, providers, named_trait)
             };
+            resolved.span = item.span;
             self.prepare_providers(module, &resolved, &binding_ids, &pending, providers)?;
             self.register_resolved_symbols(module, &resolved, named_trait.as_ref())?;
             let ty = self.infer_item(module, &mut resolved)
@@ -836,6 +837,8 @@ mod tests {
         let original = templates(&engine, &first);
         assert_eq!(original[0].target.ty, Type::int());
         assert_eq!(original[1].target.ty, Type::bool_());
+        assert_eq!(original[0].target.name_span, (5, 19));
+        assert_eq!(original[1].target.name_span, (31, 45));
         assert!(matches!(original[0].target.expr.body, ExprBody::Lit(Lit::Int(11))));
         assert!(matches!(original[1].target.expr.body, ExprBody::Lit(Lit::Bool(true))));
 
@@ -856,7 +859,7 @@ mod tests {
         let module = Path::absolute(vec!["collision"]);
         let mut items = parse_items("type Clash = Clash;").unwrap();
         items.push(Item::stmt(Stmt::Let(
-            Pat::Var(Symbol::unresolved("Clash")),
+            Pat::unresolved_var("Clash"),
             Box::new(Expr::lit(Lit::Int(1))),
         )));
         let mut declarations = DeclarationIndex::default();
@@ -865,14 +868,14 @@ mod tests {
         let mut types = TypeContext::new();
         let mut resolver = TypeResolver::new(&declarations, &imports, &module, &mut types);
 
-        let reference = Item::expr(Expr::expr(ExprBody::Var(Symbol::unresolved("Clash"))));
+        let reference = Item::expr(Expr::unresolved_var("Clash"));
         assert!(matches!(
             resolver.resolve_ordinary_item_with_providers(&reference),
             Err(ResolutionError::Ambiguous(_, ids)) if ids.len() == 2
         ));
 
         let pattern = Item::expr(Expr::expr(ExprBody::Abs(
-            Pat::Con(Symbol::unresolved("Clash"), vec![]),
+            Pat::unresolved_con("Clash", vec![]),
             Box::new(Expr::lit(Lit::Int(1))),
         )));
         let (_, providers) = resolver

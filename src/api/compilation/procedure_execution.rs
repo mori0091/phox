@@ -126,17 +126,17 @@ fn host_and_module_reject_forged_entries_and_reserved_locals() {
         Symbol::local("?proc_arg0"),
         Symbol::unresolved("?proc_arg0"),
     ] {
-        let reference = Expr::expr(ExprBody::Var(symbol.clone()));
-        let pattern = Pat::Var(symbol.clone());
+        let reference = Expr::expr(ExprBody::Var(NameOccurrence::new(symbol.clone())));
+        let pattern = Pat::pat(PatBody::Var(NameOccurrence::new(symbol.clone())));
         invalid.extend([
             reference.clone(),
             Expr::block(vec![
                 Item::stmt(Stmt::Let(pattern.clone(), Box::new(Expr::int(1)))),
                 Item::expr(reference),
             ]),
-            Expr::abs(Pat::Tuple(vec![pattern]), Expr::unit()),
+            Expr::abs(Pat::pat(PatBody::Tuple(vec![pattern])), Expr::unit()),
             Expr::abs(
-                Pat::Array(vec![], Some(PatRest::Named(symbol))),
+                Pat::pat(PatBody::Array(vec![], Some(PatRest::rest(PatRestBody::Named(NameOccurrence::new(symbol)))))),
                 Expr::unit(),
             ),
         ]);
@@ -159,7 +159,7 @@ fn host_and_module_reject_forged_entries_and_reserved_locals() {
         );
     }
 
-    let record = Expr::record(vec![("?proc_arg0".into(), Expr::int(42))]);
+    let record = Expr::record(vec![ExprField::new("?proc_arg0".into(), Expr::int(42))]);
     let access = Expr::field_access(record, "?proc_arg0");
     let (value, _) = engine.submit(&root, Submission::Host(access)).unwrap();
     assert_eq!(value.to_string(), "42");
@@ -388,7 +388,7 @@ fn procedure_effects_follow_call_order_and_ignore_cache_mode() {
             E::app(E::Builtin(vm::Builtin::Write), E::int(1)),
             E::ArrayU8(bytes),
         );
-        E::let_(Pat::Wildcard, output, E::int(value))
+        E::let_(Pat::pat(PatBody::Wildcard), output, E::int(value))
     };
     let mut core = CoreIR::new();
     core.expressions.push(crate::coreir::CoreExpr::Con(

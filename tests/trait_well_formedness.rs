@@ -2,7 +2,7 @@ use phox::api::{parse_items};
 use phox::error::Error;
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeResolver};
-use phox::syntax::ast::{Decl, ItemBody, RawTrait, RawTraitMember, RawType};
+use phox::syntax::ast::{Decl, ItemBody, NameOccurrence, RawTrait, RawTraitMember, RawType, RawTypeBody, RawTypeField, RawTypeParam};
 use phox::typesys::TypeContext;
 
 fn raw_trait(source: &str) -> RawTrait {
@@ -15,35 +15,34 @@ fn raw_trait(source: &str) -> RawTrait {
 
 #[test]
 fn parameters_may_be_distributed_across_members_and_nested_types() {
-    let a = || RawType::VarName("a".into());
-    let b = || RawType::VarName("b".into());
-    let c = || RawType::VarName("c".into());
+    let a = || RawType::new(RawTypeBody::VarName(NameOccurrence::new("a".into())));
+    let b = || RawType::new(RawTypeBody::VarName(NameOccurrence::new("b".into())));
+    let c = || RawType::new(RawTypeBody::VarName(NameOccurrence::new("c".into())));
     let raw = RawTrait {
         name: "Nested".into(),
-        params: vec!["a".into(), "b".into(), "c".into()],
+        name_span: (0, 0),
+        params: ["a", "b", "c"].map(|name| RawTypeParam::new(name.into())).into(),
         members: vec![
-            RawTraitMember {
-                name: "first".into(),
-                ty: Box::new(RawType::Fun(
-                    Box::new(RawType::App(
-                        Box::new(RawType::ConName(Symbol::Local("Box".into()))),
+            RawTraitMember::new(
+                "first".into(), Box::new(RawType::new(RawTypeBody::Fun(
+                    Box::new(RawType::new(RawTypeBody::App(
+                        Box::new(RawType::new(RawTypeBody::ConName(NameOccurrence::new(Symbol::Local("Box".into()))))),
                         Box::new(a()),
-                    )),
-                    Box::new(RawType::Array(Box::new(b()))),
-                )),
-            },
-            RawTraitMember {
-                name: "second".into(),
-                ty: Box::new(RawType::Record(vec![(
+                    ))),
+                    Box::new(RawType::new(RawTypeBody::Array(Box::new(b())))),
+                ))),
+            ),
+            RawTraitMember::new(
+                "second".into(), Box::new(RawType::new(RawTypeBody::Record(vec![RawTypeField::new(
                     "field".into(),
-                    RawType::Tuple(vec![c()]),
-                )])),
-            },
+                    RawType::new(RawTypeBody::Tuple(vec![c()])),
+                )]))),
+            ),
         ],
     };
     assert!(raw.missing_parameters().is_empty());
     let mut missing = raw;
-    missing.params.extend(["d".into(), "e".into()]);
+    missing.params.extend(["d", "e"].map(|name| RawTypeParam::new(name.into())));
     assert_eq!(missing.missing_parameters(), ["d", "e"]);
 }
 

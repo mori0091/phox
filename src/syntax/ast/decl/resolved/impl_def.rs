@@ -3,18 +3,115 @@ use std::fmt;
 
 use super::*;
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ResolvedTraitHead {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub head: TraitHead,
+    /// Source ranges in the same order as `head.params`.
+    pub arg_spans: Vec<(usize, usize)>,
+}
+
+impl ResolvedTraitHead {
+    pub fn new(head: TraitHead) -> Self {
+        let arg_spans = vec![(0, 0); head.params.len()];
+        Self { span: (0, 0), name_span: (0, 0), head, arg_spans }
+    }
+
+    fn with_head(&self, head: TraitHead) -> Self {
+        Self { span: self.span, name_span: self.name_span, head, arg_spans: self.arg_spans.clone() }
+    }
+}
+
+impl fmt::Debug for ResolvedTraitHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.head, f)
+    }
+}
+
+impl fmt::Display for ResolvedTraitHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.head, f)
+    }
+}
+
+impl FreeVars for ResolvedTraitHead {
+    fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
+        self.head.free_vars(ctx, acc);
+    }
+}
+
+impl Repr for ResolvedTraitHead {
+    fn repr(&self, ctx: &mut UnifiedContext) -> Self {
+        self.with_head(self.head.repr(ctx))
+    }
+}
+
+impl ApplySubst for ResolvedTraitHead {
+    fn apply_subst(&self, subst: &Subst) -> Self {
+        self.with_head(self.head.apply_subst(subst))
+    }
+}
+
+impl RenameForPretty for ResolvedTraitHead {
+    fn rename_var(&self, map: &mut VarNameMap) -> Self {
+        self.with_head(self.head.rename_var(map))
+    }
+}
+
+impl Pretty for ResolvedTraitHead {
+    fn pretty(&self) -> String {
+        self.head.pretty()
+    }
+}
+
 // ----------------------------------------------
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NamedImpl {
-    pub head: TraitHead,
-    pub members: Vec<(Symbol, Expr)>,
+    pub head: ResolvedTraitHead,
+    pub members: Vec<NamedImplMember>,
 }
 
 // ----------------------------------------------
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TypedImpl {
-    pub head: TraitHead,
-    pub members: Vec<(Symbol, Expr, Type)>,
+    pub head: ResolvedTraitHead,
+    pub members: Vec<TypedImplMember>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct NamedImplMember {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub name: Symbol,
+    pub expr: Expr,
+}
+
+impl fmt::Debug for NamedImplMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&(&self.name, &self.expr), f)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TypedImplMember {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub name: Symbol,
+    pub expr: Expr,
+    pub ty: Type,
+}
+
+impl fmt::Debug for TypedImplMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&(&self.name, &self.expr, &self.ty), f)
+    }
+}
+
+impl TypedImplMember {
+    pub fn new(name: Symbol, expr: Expr, ty: Type) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, expr, ty }
+    }
 }
 
 // ----------------------------------------------
@@ -27,9 +124,9 @@ pub type ImplTemplate = SchemeTemplate<TypedImpl>;
 impl FreeVars for TypedImpl {
     fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
         self.head.free_vars(ctx, acc);
-        for (_sym, e, ty) in self.members.iter() {
-            e.free_vars(ctx, acc);
-            ty.free_vars(ctx, acc);
+        for member in &self.members {
+            member.expr.free_vars(ctx, acc);
+            member.ty.free_vars(ctx, acc);
         }
     }
 }
@@ -39,8 +136,12 @@ impl FreeVars for TypedImpl {
 impl Repr for TypedImpl {
     fn repr(&self, ctx: &mut UnifiedContext) -> Self {
         let head = self.head.repr(ctx);
-        let members = self.members.iter().map(|(sym, e, ty)| {
-            (sym.clone(), e.repr(ctx), ty.repr(ctx))
+        let members = self.members.iter().map(|member| TypedImplMember {
+            span: member.span,
+            name_span: member.name_span,
+            name: member.name.clone(),
+            expr: member.expr.repr(ctx),
+            ty: member.ty.repr(ctx),
         }).collect();
         TypedImpl { head, members }
     }
@@ -51,8 +152,12 @@ impl Repr for TypedImpl {
 impl ApplySubst for TypedImpl {
     fn apply_subst(&self, subst: &Subst) -> Self {
         let head = self.head.apply_subst(subst);
-        let members = self.members.iter().map(|(sym, e, ty)| {
-            (sym.clone(), e.apply_subst(subst), ty.apply_subst(subst))
+        let members = self.members.iter().map(|member| TypedImplMember {
+            span: member.span,
+            name_span: member.name_span,
+            name: member.name.clone(),
+            expr: member.expr.apply_subst(subst),
+            ty: member.ty.apply_subst(subst),
         }).collect();
         TypedImpl { head, members }
     }
@@ -63,12 +168,13 @@ impl ApplySubst for TypedImpl {
 impl RenameForPretty for TypedImpl {
     fn rename_var(&self, map: &mut VarNameMap) -> Self {
         let head = self.head.rename_var(map);
-        let members = self.members.iter().map(
-            |(sym, expr, ty)| (
-                sym.clone(),
-                expr.rename_var(map),
-                ty.rename_var(map)
-            )).collect();
+        let members = self.members.iter().map(|member| TypedImplMember {
+            span: member.span,
+            name_span: member.name_span,
+            name: member.name.clone(),
+            expr: member.expr.rename_var(map),
+            ty: member.ty.rename_var(map),
+        }).collect();
         TypedImpl { head, members }
     }
 }
@@ -86,9 +192,9 @@ impl Pretty for TypedImpl {
 impl fmt::Display for TypedImpl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "impl {} {{", self.head)?;
-        for (sym, expr, ty) in &self.members {
-            writeln!(f, "  {} : {};", sym.pretty(), ty)?;
-            writeln!(f, "  {} = {};", sym.pretty(), expr)?;
+        for TypedImplMember { name, expr, ty, .. } in &self.members {
+            writeln!(f, "  {} : {};", name.pretty(), ty)?;
+            writeln!(f, "  {} = {};", name.pretty(), expr)?;
         }
         write!(f, "}}")
     }
@@ -128,9 +234,9 @@ impl Scheme<TypedImpl> {
 
         let mut xs = Vec::new();
         xs.push(format!("{{"));
-        for (sym, expr, ty) in &typed_impl.members {
-            xs.push(format!("  {} : {};", sym.pretty(), ty.pretty()));
-            xs.push(format!("  {} = {};", sym.pretty(), expr));
+        for TypedImplMember { name, expr, ty, .. } in &typed_impl.members {
+            xs.push(format!("  {} : {};", name.pretty(), ty.pretty()));
+            xs.push(format!("  {} = {};", name.pretty(), expr));
         }
         xs.push(format!("}}"));
         let body = xs.join("\n");
@@ -158,10 +264,10 @@ impl Scheme<TypedImpl> {
 
 impl Scheme<TypedImpl> {
     pub fn get_member_scheme(&self, symbol: &Symbol) -> Option<Scheme<Type>> {
-        match self.target.members.iter().find(|(sym, _e, _t)| sym == symbol) {
-            Some((_sym, _e, ty)) => {
-                let mut sch = Scheme::new(self.vars.clone(), self.constraints.clone(), ty.clone());
-                sch.constraints.primary = Some(Box::new(self.target.head.clone()));
+        match self.target.members.iter().find(|member| &member.name == symbol) {
+            Some(member) => {
+                let mut sch = Scheme::new(self.vars.clone(), self.constraints.clone(), member.ty.clone());
+                sch.constraints.primary = Some(Box::new(self.target.head.head.clone()));
                 Some(sch)
             }
             None => None,

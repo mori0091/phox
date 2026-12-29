@@ -97,6 +97,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
         let ExprBody::TraitRecord(head) = resolved.body else {
             panic!("expected trait record")
         };
+        let head = head.head;
         assert_eq!(head.name, owner("E3Record"));
         let field_type = Type::fun(head.params[0].clone(), Type::int());
         let record_type = Type::Record(vec![
@@ -107,7 +108,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
         else {
             panic!("expected record")
         };
-        let get = |name: &str| integer_body(&fields.iter().find(|(n, _)| n == name).unwrap().1);
+        let get = |name: &str| integer_body(&fields.iter().find(|field| field.name == name).unwrap().value);
         assert_eq!([get("e3_left"), get("e3_right")], expected);
 
     }
@@ -126,6 +127,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
     // registration, as the compiler will do when it types that declaration.
     for i in 0..2 {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
+            name_span: (0, 0),
             name: owner("e3_choice"),
             expr: parse_expr(bodies[i]).unwrap(),
             ty: types[i].clone(),

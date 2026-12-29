@@ -1,5 +1,295 @@
 use phox::api::*;
+use phox::syntax::ast::{Expr, ExprBody, ItemBody, Lit};
 use phox::typesys::Type;
+
+fn assert_span(source: &str, expr: &Expr, range: (usize, usize), text: &str) {
+    assert_eq!(expr.span, range);
+    assert_eq!(&source[expr.span.0..expr.span.1], text);
+}
+
+#[test]
+fn atom_spans_cover_literals_collections_calls_and_accesses() {
+    for (form, end) in [
+        ("42", 3),
+        ("@[]", 4),
+        ("@[x, y]", 8),
+        ("(x, y)", 7),
+        ("@{ field = x }", 15),
+        ("@{ Eq Int }", 12),
+        ("work!(x)", 9),
+        ("xs[0]", 6),
+        ("pair.0", 7),
+        ("obj.field", 10),
+    ] {
+        let source = format!(" {form} /* tail */");
+        let expr = parse_expr(&source).unwrap();
+        assert_span(&source, &expr, (1, end), form);
+    }
+}
+
+#[test]
+fn unicode_literals_have_spans_but_their_internal_nodes_do_not() {
+    let source = " ('é', \"é\") ";
+    let expr = parse_expr(source).unwrap();
+    let ExprBody::Tuple(parts) = &expr.body else {
+        panic!("expected tuple");
+    };
+    assert_span(source, &expr, (1, 13), "('é', \"é\")");
+    assert_span(source, &parts[0], (2, 6), "'é'");
+    assert_span(source, &parts[1], (8, 12), "\"é\"");
+    let ExprBody::Con(scalar_name, scalar) = &parts[0].body else {
+        panic!("expected scalar constructor");
+    };
+    let ExprBody::Con(string_name, string) = &parts[1].body else {
+        panic!("expected string constructor");
+    };
+    let ExprBody::Array(bytes) = &string[0].body else {
+        panic!("expected UTF-8 byte array");
+    };
+    assert_eq!(scalar_name.span, (0, 0));
+    assert_eq!(string_name.span, (0, 0));
+    assert_span(source, &scalar[0], (0, 0), "");
+    assert_span(source, &string[0], (0, 0), "");
+    assert_eq!(bytes.len(), 2);
+    for byte in bytes {
+        assert_span(source, byte, (0, 0), "");
+    }
+}
+
+#[test]
+fn spans_survive_resolution_inference_and_type_reconstruction() {
+    use phox::module::Path;
+    use phox::reference_resolution::resolve_expression;
+    use phox::typesys::{infer_expr, ApplySubst, InferCtx, Repr, Subst, Var};
+
+    let source = " λx. x ";
+    let parsed = parse_expr(source).unwrap();
+    let mut resolved = resolve_expression(
+        &DeclarationIndex::default(),
+        &ImportIndex::default(),
+        &Path::absolute(vec![DEFAULT_USER_ROOT_MODULE_NAME]),
+        &parsed,
+    ).unwrap();
+    let mut engine = test_support::engine();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let mut context = InferCtx::new();
+    let check_spans = |expr: &Expr| {
+        assert_span(source, expr, (1, 7), "λx. x");
+        let ExprBody::Abs(_, body) = &expr.body else {
+            panic!("expected abstraction");
+        };
+        assert_span(source, body, (6, 7), "x");
+        body.ty.clone()
+    };
+
+    assert_eq!(check_spans(&parsed), None);
+    assert_eq!(check_spans(&resolved), None);
+    infer_expr(&mut engine, &root, &mut context, &mut resolved).unwrap();
+    let Some(Type::Var(var)) = check_spans(&resolved) else {
+        panic!("expected inferred body type variable");
+    };
+    let substituted = resolved.apply_subst(&Subst::from([(Var::Ty(var), Type::int())]));
+    assert_eq!(check_spans(&substituted), Some(Type::int()));
+    engine.ctx.ty.unify(&Type::Var(var), &Type::int()).unwrap();
+    assert_eq!(check_spans(&resolved.repr(&mut engine.ctx)), Some(Type::int()));
+}
+
+fn binary_operands<'a>(source: &str, expr: &'a Expr) -> (&'a Expr, &'a Expr, &'a Expr) {
+    let ExprBody::App(partial, right) = &expr.body else {
+        panic!("expected binary application in {source}");
+    };
+    let ExprBody::App(operator, left) = &partial.body else {
+        panic!("expected partial application in {source}");
+    };
+    assert_span(source, partial, (0, 0), "");
+    (operator, left, right)
+}
+
+#[test]
+fn unary_operator_spans_cover_the_token_and_operand_separately() {
+    for (source, token, operand) in [("-  x", "-", "x"), ("!  true", "!", "true")] {
+        let expr = parse_expr(source).unwrap();
+        let ExprBody::App(operator, argument) = &expr.body else {
+            panic!("expected unary application in {source}");
+        };
+        assert!(matches!(&operator.body, ExprBody::Var(name) if name.span == (0, 1)));
+        assert_span(source, &expr, (0, source.len()), source);
+        assert_span(source, operator, (0, 1), token);
+        assert_span(source, argument, (3, source.len()), operand);
+    }
+}
+
+#[test]
+fn binary_operator_spans_cover_each_written_operator_form() {
+    for (source, operator_text, range) in [
+        ("x && y", "&&", (2, 4)),
+        ("x <= y", "<=", (2, 4)),
+        ("x + y", "+", (2, 3)),
+        ("x - y", "-", (2, 3)),
+        ("x * y", "*", (2, 3)),
+        ("x / y", "/", (2, 3)),
+        ("x `f` y", "f", (3, 4)),
+        ("x `m::f` y", "m::f", (3, 7)),
+        ("x %% y", "%%", (2, 4)),
+        ("x <| y", "<|", (2, 4)),
+        ("x |> y", "|>", (2, 4)),
+        ("x >> y", ">>", (2, 4)),
+        ("x << y", "<<", (2, 4)),
+    ] {
+        let expr = parse_expr(source).unwrap();
+        let (operator, left, right) = binary_operands(source, &expr);
+        assert_span(source, &expr, (0, source.len()), source);
+        assert_span(source, left, (0, 1), "x");
+        assert_span(source, operator, range, operator_text);
+        assert!(matches!(&operator.body, ExprBody::Var(name) if name.span == range));
+        assert_span(source, right, (source.len() - 1, source.len()), "y");
+    }
+}
+
+#[test]
+fn nested_operator_spans_follow_associativity_and_precedence() {
+    let source = "x + y - z * w";
+    let expr = parse_expr(source).unwrap();
+    let (minus, sum, product) = binary_operands(source, &expr);
+    assert_span(source, &expr, (0, 13), source);
+    assert_span(source, sum, (0, 5), "x + y");
+    assert_span(source, minus, (6, 7), "-");
+    assert_span(source, product, (8, 13), "z * w");
+
+    let (plus, x, y) = binary_operands(source, sum);
+    assert_span(source, x, (0, 1), "x");
+    assert_span(source, plus, (2, 3), "+");
+    assert_span(source, y, (4, 5), "y");
+
+    let (times, z, w) = binary_operands(source, product);
+    assert_span(source, z, (8, 9), "z");
+    assert_span(source, times, (10, 11), "*");
+    assert_span(source, w, (12, 13), "w");
+}
+
+#[test]
+fn operator_spans_in_annotated_group_keep_application_and_utf8_offsets() {
+    let source = "λz. ((f /* c */ z + y) : Int)";
+    let lambda = parse_expr(source).unwrap();
+    let ExprBody::Abs(_, binary) = &lambda.body else {
+        panic!("expected lambda");
+    };
+    let (operator, left, right) = binary_operands(source, binary);
+    let ExprBody::App(function, argument) = &left.body else {
+        panic!("expected ordinary application");
+    };
+    assert!(binary.ty_annotated.is_some());
+    assert_span(source, &lambda, (0, 30), source);
+    assert_span(source, binary, (5, 30), "((f /* c */ z + y) : Int)");
+    assert_span(source, left, (7, 18), "f /* c */ z");
+    assert_span(source, function, (7, 8), "f");
+    assert_span(source, argument, (17, 18), "z");
+    assert_span(source, operator, (19, 20), "+");
+    assert_span(source, right, (21, 22), "y");
+}
+
+#[test]
+fn section_spans_cover_only_the_written_parts_and_the_whole_section() {
+    for (source, operator_text, operator_span, operand_span, operand_on_left) in [
+        ("|(x + _)", "+", (4, 5), (2, 3), true),
+        ("|(_ + x)", "+", (4, 5), (6, 7), false),
+        ("|(x `f`)", "f", (5, 6), (2, 3), true),
+        ("|(`f` x)", "f", (3, 4), (6, 7), false),
+        ("#(x +)", "+", (4, 5), (2, 3), true),
+        ("#(+ x)", "+", (2, 3), (4, 5), false),
+        ("#(x `f` _)", "f", (5, 6), (2, 3), true),
+        ("#(_ `f` x)", "f", (5, 6), (8, 9), false),
+    ] {
+        let section = parse_expr(source).unwrap();
+        let ExprBody::Abs(parameter, body) = &section.body else {
+            panic!("expected section abstraction in {source}");
+        };
+        let (operator, left, right) = binary_operands(source, body);
+        let (written, synthetic) = if operand_on_left { (left, right) } else { (right, left) };
+        assert!(matches!(&synthetic.body, ExprBody::Var(name) if name.span == (0, 0)));
+        assert!(matches!(&parameter.body, phox::syntax::ast::PatBody::Var(name) if name.span == (0, 0)));
+        assert_span(source, &section, (0, source.len()), source);
+        assert_span(source, body, (0, 0), "");
+        assert_span(source, operator, operator_span, operator_text);
+        assert_span(source, written, operand_span, "x");
+        assert_span(source, synthetic, (0, 0), "");
+    }
+}
+
+#[test]
+fn application_spans_cover_each_left_associative_step() {
+    let source = "f x y";
+    let outer = parse_expr(source).unwrap();
+    let ExprBody::App(inner, y) = &outer.body else {
+        panic!("expected outer application");
+    };
+    let ExprBody::App(f, x) = &inner.body else {
+        panic!("expected inner application");
+    };
+    for (expr, range, text) in [
+        (f.as_ref(), (0, 1), "f"),
+        (x.as_ref(), (2, 3), "x"),
+        (y.as_ref(), (4, 5), "y"),
+        (inner.as_ref(), (0, 3), "f x"),
+        (&outer, (0, 5), "f x y"),
+    ] {
+        assert_span(source, expr, range, text);
+    }
+}
+
+#[test]
+fn nested_direct_expression_spans_use_utf8_byte_offsets() {
+    let source = " /* lead */ λx. if (x) { f x y } else match (x) { _ => (x : Int) } // tail";
+    let lambda = parse_expr(source).unwrap();
+    let ExprBody::Abs(_, branch) = &lambda.body else {
+        panic!("expected lambda");
+    };
+    let ExprBody::If(cond, block, matching) = &branch.body else {
+        panic!("expected conditional");
+    };
+    let ExprBody::Block(items) = &block.body else {
+        panic!("expected block");
+    };
+    let ItemBody::Expr(call) = &items[0].body else {
+        panic!("expected block tail expression");
+    };
+    let ExprBody::App(inner, _) = &call.body else {
+        panic!("expected application");
+    };
+    let ExprBody::Match(scrutinee, arms) = &matching.body else {
+        panic!("expected match");
+    };
+    let annotated = &arms[0].expr;
+    assert!(annotated.ty_annotated.is_some());
+    assert_span(source, &lambda, (12, 67), "λx. if (x) { f x y } else match (x) { _ => (x : Int) }");
+    assert_span(source, branch, (17, 67), "if (x) { f x y } else match (x) { _ => (x : Int) }");
+    assert_span(source, cond, (21, 22), "x");
+    assert_span(source, block, (24, 33), "{ f x y }");
+    assert_span(source, call, (26, 31), "f x y");
+    assert_span(source, inner, (26, 29), "f x");
+    assert_span(source, matching, (39, 67), "match (x) { _ => (x : Int) }");
+    assert_span(source, scrutinee, (46, 47), "x");
+    assert_span(source, annotated, (56, 65), "(x : Int)");
+}
+
+#[test]
+fn block_spans_exclude_trivia_and_implicit_units_have_no_span() {
+    for (source, end, text) in [
+        (" {} ", 3, "{}"),
+        (" { f x; } ", 9, "{ f x; }"),
+    ] {
+        let block = parse_expr(source).unwrap();
+        assert_span(source, &block, (1, end), text);
+        let ExprBody::Block(items) = &block.body else {
+            panic!("expected block");
+        };
+        let ItemBody::Expr(unit) = &items.last().unwrap().body else {
+            panic!("expected implicit unit expression");
+        };
+        assert!(matches!(unit.body, ExprBody::Lit(Lit::Unit)));
+        assert_span(source, unit, (0, 0), "");
+    }
+}
 
 #[test]
 fn test_lit_unit() {
@@ -198,18 +488,36 @@ fn test_seq() {
 
 #[test]
 fn expression_annotations_survive_grouping() {
+    use phox::syntax::ast::{TypeAnnotation, TypeAnnotationBody};
+
     let mut engine = test_support::engine();
     for depth in 0..=4 {
         let group = |source| format!("{}{source}{}", "(".repeat(depth), ")".repeat(depth));
         let valid = group("1 : Int");
         let expr = parse_expr(&valid).unwrap();
-        assert_eq!(expr.ty_annotated, parse_expr("1 : Int").unwrap().ty_annotated);
+        let Some(TypeAnnotation { body: TypeAnnotationBody::Raw(annotation), .. }) = expr.ty_annotated else {
+            panic!("expected raw annotation");
+        };
+        let phox::syntax::ast::RawTypeBody::ConName(mut expected_name) = parse_type("Int").unwrap().body else {
+            panic!("expected type constructor");
+        };
+        expected_name.span = (depth + 4, depth + 7);
+        assert_eq!(annotation.body, phox::syntax::ast::RawTypeBody::ConName(expected_name));
+        assert_eq!(annotation.span, (depth + 4, depth + 7));
         assert_eq!(expr.span, (0, valid.len()));
         assert_eq!(engine.run(&valid).unwrap().0.to_string(), "1");
 
         let invalid = group("1 : Bool");
         let expr = parse_expr(&invalid).unwrap();
-        assert_eq!(expr.ty_annotated, parse_expr("1 : Bool").unwrap().ty_annotated);
+        let Some(TypeAnnotation { body: TypeAnnotationBody::Raw(annotation), .. }) = expr.ty_annotated else {
+            panic!("expected raw annotation");
+        };
+        let phox::syntax::ast::RawTypeBody::ConName(mut expected_name) = parse_type("Bool").unwrap().body else {
+            panic!("expected type constructor");
+        };
+        expected_name.span = (depth + 4, depth + 8);
+        assert_eq!(annotation.body, phox::syntax::ast::RawTypeBody::ConName(expected_name));
+        assert_eq!(annotation.span, (depth + 4, depth + 8));
         let error = engine.run(&invalid).unwrap_err().to_string();
         assert!(error.contains("type mismatch"), "{invalid}: {error}");
     }
@@ -220,7 +528,7 @@ fn duplicate_expression_annotations_are_parse_errors() {
     for source in ["(1 : Int) : Int", "(1 : Bool) : Int", "(((1 : Int))) : Bool"] {
         let start = source.rfind(':').unwrap();
         let expected = format!(
-            "parse error: User {{ error: DuplicateTypeAnnotation {{ span: ({start}, {}) }} }}",
+            "parse error: DuplicateTypeAnnotation {{ span: ({start}, {}) }}",
             source.len()
         );
         assert_eq!(parse_expr(source).unwrap_err().to_string(), expected);

@@ -1,20 +1,69 @@
+use std::fmt;
 use crate::module::Symbol;
-use crate::syntax::ast::Expr;
+use crate::syntax::ast::{Expr, NameOccurrence};
 use std::collections::HashSet;
 
 // ----------------------------------------------
 /// パース直後の型定義（まだ型変数は名前のまま）
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTypeDef {
     /// 代数的データ型 (sum type)
     pub name: String,              // 型名 (例: "Option")
-    pub params: Vec<String>,       // 型パラメータ名 (例: ["a"])
+    pub name_span: (usize, usize),
+    pub params: Vec<RawTypeParam>,
     pub variants: Vec<RawVariant>, // バリアント群
 }
 
+impl fmt::Debug for RawTypeDef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawTypeDef")
+            .field("name", &self.name)
+            .field("params", &self.params)
+            .field("variants", &self.variants)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawTypeParam {
+    pub name: String,
+    pub span: (usize, usize),
+}
+
+impl RawTypeParam {
+    pub fn new(name: String) -> Self {
+        Self { name, span: (0, 0) }
+    }
+}
+
+impl fmt::Debug for RawTypeParam {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.name, f)
+    }
+}
+
 /// バリアント(データ構築子)定義
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawVariant {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub body: RawVariantBody,
+}
+
+impl RawVariant {
+    pub fn new(body: RawVariantBody) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), body }
+    }
+}
+
+impl fmt::Debug for RawVariant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.body, f)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum RawVariant {
+pub enum RawVariantBody {
     /// 単位バリアント (例: None)
     Unit(String),
 
@@ -23,13 +72,57 @@ pub enum RawVariant {
 }
 
 /// 型式（まだ名前ベース）
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawType {
+    pub span: (usize, usize),
+    pub body: RawTypeBody,
+}
+
+impl RawType {
+    pub fn new(body: RawTypeBody) -> Self {
+        Self { span: (0, 0), body }
+    }
+
+    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
+        self.span = (start, end);
+        self
+    }
+}
+
+// Preserve the representation used by declaration display.
+impl fmt::Debug for RawType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.body, f)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawTypeField {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub name: String,
+    pub ty: RawType,
+}
+
+impl RawTypeField {
+    pub fn new(name: String, ty: RawType) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, ty }
+    }
+}
+
+impl fmt::Debug for RawTypeField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&(&self.name, &self.ty), f)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum RawType {
+pub enum RawTypeBody {
     /// 型変数 (例: "a")
-    VarName(String),
+    VarName(NameOccurrence<String>),
 
     /// 型コンストラクタ (例: "Int", "Option")
-    ConName(Symbol),
+    ConName(NameOccurrence<Symbol>),
 
     /// 型適用 (例: "Option a", "Result a b")
     App(Box<RawType>, Box<RawType>),
@@ -47,40 +140,52 @@ pub enum RawType {
     Tuple(Vec<RawType>),
 
     /// レコード型 (例; "@{x:a, y:b}")
-    Record(Vec<(String, RawType)>),
+    Record(Vec<RawTypeField>),
 }
 
 // ----------------------------------------------
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTrait {
     pub name: String,
-    pub params: Vec<String>,
+    pub name_span: (usize, usize),
+    pub params: Vec<RawTypeParam>,
     pub members: Vec<RawTraitMember>,
 }
+
+impl fmt::Debug for RawTrait {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawTrait")
+            .field("name", &self.name)
+            .field("params", &self.params)
+            .field("members", &self.members)
+            .finish()
+    }
+}
+
 
 impl RawTrait {
     /// Head parameters must occur somewhere in the collection of member types.
     pub fn missing_parameters(&self) -> Vec<String> {
         fn collect(ty: &RawType, names: &mut HashSet<String>) {
-            match ty {
-                RawType::VarName(name) => { names.insert(name.clone()); }
-                RawType::ConName(_) => {}
-                RawType::App(a, b) | RawType::Fun(a, b) => {
+            match &ty.body {
+                RawTypeBody::VarName(name) => { names.insert(name.value.clone()); }
+                RawTypeBody::ConName(_) => {}
+                RawTypeBody::App(a, b) | RawTypeBody::Fun(a, b) => {
                     collect(a, names);
                     collect(b, names);
                 }
-                RawType::Proc(args, result) => {
+                RawTypeBody::Proc(args, result) => {
                     for arg in args {
                         collect(arg, names);
                     }
                     collect(result, names);
                 }
-                RawType::Array(ty) => collect(ty, names),
-                RawType::Tuple(types) => {
+                RawTypeBody::Array(ty) => collect(ty, names),
+                RawTypeBody::Tuple(types) => {
                     for ty in types { collect(ty, names); }
                 }
-                RawType::Record(fields) => {
-                    for (_, ty) in fields { collect(ty, names); }
+                RawTypeBody::Record(fields) => {
+                    for field in fields { collect(&field.ty, names); }
                 }
             }
         }
@@ -89,29 +194,65 @@ impl RawTrait {
         for member in &self.members {
             collect(&member.ty, &mut used);
         }
-        self.params.iter().filter(|name| !used.contains(*name)).cloned().collect()
+        self.params.iter().filter(|param| !used.contains(&param.name))
+            .map(|param| param.name.clone()).collect()
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RawTraitMember{
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawTraitMember {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
     pub name: String,
     pub ty: Box<RawType>,
 }
 
+impl RawTraitMember {
+    pub fn new(name: String, ty: Box<RawType>) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, ty }
+    }
+}
+
+impl fmt::Debug for RawTraitMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawTraitMember")
+            .field("name", &self.name)
+            .field("ty", &self.ty)
+            .finish()
+    }
+}
+
+
 // ----------------------------------------------
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawImpl {
-    pub name: Symbol,
-    pub params: Vec<RawType>,
+    pub head: RawTraitHead,
     pub members: Vec<RawImplMember>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawImplMember {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
     pub name: String,
     pub expr: Box<Expr>,
 }
+
+impl RawImplMember {
+    pub fn new(name: String, expr: Box<Expr>) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, expr }
+    }
+}
+
+impl fmt::Debug for RawImplMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawImplMember")
+            .field("name", &self.name)
+            .field("expr", &self.expr)
+            .finish()
+    }
+}
+
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ImplValidationError {
@@ -122,7 +263,7 @@ pub enum ImplValidationError {
 }
 
 impl std::fmt::Display for ImplValidationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Arity { expected, actual } => write!(f, "expected {expected} type arguments, got {actual}"),
             Self::UnknownMember(name) => write!(f, "unknown member `{name}`"),
@@ -138,8 +279,8 @@ impl RawImpl {
         arity: usize,
         members: &[String],
     ) -> Result<(), ImplValidationError> {
-        if self.params.len() != arity {
-            return Err(ImplValidationError::Arity { expected: arity, actual: self.params.len() });
+        if self.head.params.len() != arity {
+            return Err(ImplValidationError::Arity { expected: arity, actual: self.head.params.len() });
         }
         let mut seen = HashSet::new();
         for member in &self.members {
@@ -159,25 +300,55 @@ impl RawImpl {
         }
         Ok(())
     }
+}
 
-    pub fn head(&self) -> RawTraitHead {
-        RawTraitHead {
-            name: self.name.clone(),
-            params: self.params.clone(),
-        }
+impl fmt::Debug for RawImpl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawImpl")
+            .field("name", &self.head.name)
+            .field("params", &self.head.params)
+            .field("members", &self.members)
+            .finish()
     }
 }
 
 // ----------------------------------------------
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawStarlet {
     pub name: String,
+    pub name_span: (usize, usize),
     pub expr: Box<Expr>,
 }
 
+impl fmt::Debug for RawStarlet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawStarlet")
+            .field("name", &self.name)
+            .field("expr", &self.expr)
+            .finish()
+    }
+}
+
 // ----------------------------------------------
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTraitHead {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
     pub name: Symbol,           // trait name (ex. Eq)
     pub params: Vec<RawType>,   // instance type params (ex. [Int])
+}
+
+impl RawTraitHead {
+    pub fn new(name: Symbol, params: Vec<RawType>) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, params }
+    }
+}
+
+impl fmt::Debug for RawTraitHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawTraitHead")
+            .field("name", &self.name)
+            .field("params", &self.params)
+            .finish()
+    }
 }

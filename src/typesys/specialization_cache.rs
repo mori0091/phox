@@ -1,7 +1,7 @@
 //! Specialized expressions owned by one engine, cleared when declarations change.
 use std::collections::{HashMap, HashSet};
 use crate::module::Symbol;
-use crate::syntax::ast::{Expr, ExprBody, ItemBody, Pat, Stmt, TypeAnnotation, Purity};
+use crate::syntax::ast::{Expr, ExprBody, ItemBody, Pat, Stmt, TypeAnnotationBody, Purity};
 use crate::typesys::{FreeVars, Repr, TraitHead, Type, UnifiedContext};
 
 #[cfg(any(test, feature = "performance-tools"))]
@@ -197,9 +197,9 @@ pub(crate) fn cache_mode() -> CacheMode {
 fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -> bool {
     // FreeVars follows inferred types, while Expr::repr preserves annotations.
     // Never retain an annotation with unnormalized type variables.
-    if match &expr.ty_annotated {
-        Some(TypeAnnotation::Named(ty)) => ty.contains_type_var(),
-        Some(TypeAnnotation::Raw(_)) => true,
+    if match expr.ty_annotated.as_ref().map(|annotation| &annotation.body) {
+        Some(TypeAnnotationBody::Named(ty)) => ty.contains_type_var(),
+        Some(TypeAnnotationBody::Raw(_)) => true,
         None => false,
     } {
         *open_metadata = true;
@@ -209,9 +209,9 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
         pat.visit_bindings(&mut |s| { bound.insert(s.clone()); });
     }
     match &expr.body {
-        ExprBody::Var(s) => match s {
+        ExprBody::Var(s) => match &s.value {
             Symbol::Unique(_) => true,
-            Symbol::Local(_) => bound.contains(s),
+            Symbol::Local(_) => bound.contains(&s.value),
             _ => false,
         },
         ExprBody::Abs(p, body) => {
@@ -254,17 +254,17 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
             }
             true
         }
-        ExprBody::Match(e, arms) => closed_expr(e, bound, open_metadata) && arms.iter().all(|(p, body)| {
+        ExprBody::Match(e, arms) => closed_expr(e, bound, open_metadata) && arms.iter().all(|arm| {
             let mut inner = bound.clone();
-            bind(p, &mut inner);
-            closed_expr(body, &inner, open_metadata)
+            bind(&arm.pat, &mut inner);
+            closed_expr(&arm.expr, &inner, open_metadata)
         }),
         ExprBody::App(a, b) | ExprBody::IndexAccess(a, b) =>
             closed_expr(a, bound, open_metadata) && closed_expr(b, bound, open_metadata),
         ExprBody::If(a, b, c) => closed_expr(a, bound, open_metadata) && closed_expr(b, bound, open_metadata) && closed_expr(c, bound, open_metadata),
-        ExprBody::Con(s, es) => matches!(s, Symbol::Unique(_)) && es.iter().all(|e| closed_expr(e, bound, open_metadata)),
+        ExprBody::Con(s, es) => matches!(s.value, Symbol::Unique(_)) && es.iter().all(|e| closed_expr(e, bound, open_metadata)),
         ExprBody::Array(es) | ExprBody::Tuple(es) => es.iter().all(|e| closed_expr(e, bound, open_metadata)),
-        ExprBody::Record(fields) => fields.iter().all(|(_, e)| closed_expr(e, bound, open_metadata)),
+        ExprBody::Record(fields) => fields.iter().all(|field| closed_expr(&field.value, bound, open_metadata)),
         ExprBody::TupleAccess(e, _) | ExprBody::FieldAccess(e, _) => closed_expr(e, bound, open_metadata),
         ExprBody::Lit(_) | ExprBody::Builtin(_) => true,
         ExprBody::RawTraitRecord(_) | ExprBody::TraitRecord(_) => false,
@@ -274,20 +274,22 @@ fn closed_expr(expr: &Expr, bound: &HashSet<Symbol>, open_metadata: &mut bool) -
 #[cfg(all(test, feature = "test-fixtures"))]
 mod tests {
     use super::*;
+    use crate::syntax::ast::NameOccurrence;
     use crate::api::PhoxEngine;
+    use crate::syntax::ast::PatBody;
     #[test]
     fn procedure_cache_closure_checks_parameters_and_call_arguments() {
         let parameter = Symbol::local("parameter");
         let captured = Symbol::local("captured");
         let procedure = |symbol| Expr::proc(
-            vec![Pat::Var(parameter.clone())],
-            Expr::expr(ExprBody::Var(symbol)),
+            vec![Pat::pat(PatBody::Var(NameOccurrence::new(parameter.clone())))],
+            Expr::expr(ExprBody::Var(NameOccurrence::new(symbol))),
         );
         let closed = procedure(parameter.clone());
         let open = procedure(captured.clone());
         let call = Expr::proc_call(
             closed.clone(),
-            vec![Expr::expr(ExprBody::Var(captured))],
+            vec![Expr::expr(ExprBody::Var(NameOccurrence::new(captured)))],
         );
 
         assert!(closed_expr(&closed, &HashSet::new(), &mut false));
@@ -314,7 +316,7 @@ mod tests {
     #[test]
     fn record_replacement_preserves_purity_without_caching_the_use_site() {
         use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
-        use crate::syntax::ast::{Decl, Item, OverloadState, TypedImpl};
+        use crate::syntax::ast::{Decl, Item, OverloadState, TypedImpl, TypedImplMember};
         use crate::typesys::{apply_items_cached, register_decl, Scheme};
 
         let mut engine = PhoxEngine::with_boot_fixture();
@@ -333,8 +335,8 @@ mod tests {
         let mut field = Expr::int(5);
         field.ty = Some(Type::int());
         let implementation = TypedImpl {
-            head: head.clone(),
-            members: vec![(Symbol::local("purity_member"), field, Type::int())],
+            head: crate::syntax::ast::ResolvedTraitHead::new(head.clone()),
+            members: vec![TypedImplMember::new(Symbol::local("purity_member"), field, Type::int())],
         };
         register_decl(&mut engine, &root, &mut Decl::SchImpl(Scheme::mono(implementation))).unwrap();
 
@@ -342,7 +344,7 @@ mod tests {
             for first in [Purity::Impure, Purity::Pure] {
                 engine.clear_specialization_cache();
                 for use_site in [first, Purity::Pure] {
-                    let mut expression = Expr::expr(ExprBody::TraitRecord(head.clone()));
+                    let mut expression = Expr::expr(ExprBody::TraitRecord(crate::syntax::ast::ResolvedTraitHead::new(head.clone())));
                     expression.ty = Some(Type::Record(vec![("purity_member".into(), Type::int())]));
                     expression.overload = Some(OverloadState::TraitRecord);
                     expression.purity = Some(use_site);
@@ -351,7 +353,7 @@ mod tests {
                     let ItemBody::Expr(expr) = &items[0].body else { panic!("expected expression") };
                     let ExprBody::Record(fields) = &expr.body else { panic!("expected record") };
                     assert_eq!(expr.purity, Some(use_site));
-                    assert_eq!(fields[0].1.purity, None);
+                    assert_eq!(fields[0].value.purity, None);
                 }
             }
             for _ in 0..2 {
@@ -360,7 +362,7 @@ mod tests {
                 let ItemBody::Expr(expr) = &items[0].body else { panic!("expected expression") };
                 let ExprBody::Record(fields) = &expr.body else { panic!("expected record") };
                 assert_eq!(expr.purity, Some(Purity::Pure));
-                assert_eq!(fields[0].1.purity, Some(Purity::Pure));
+                assert_eq!(fields[0].value.purity, Some(Purity::Pure));
             }
         });
         assert_eq!(stats.record.misses, 3);
@@ -397,6 +399,185 @@ mod tests {
         assert!(stats.method.hits > 0, "{stats:?}");
         assert!(stats.record.hits > 0, "{stats:?}");
         assert_eq!(off_stats.starlet.hits + off_stats.method.hits + off_stats.record.hits, 0);
+    }
+
+    #[test]
+    fn specialization_cache_preserves_spans_at_distinct_use_sites() {
+        use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
+        use crate::syntax::ast::{Decl, MatchArm, PatRestBody};
+
+        fn record_field(expr: &Expr) -> (&crate::syntax::ast::ExprField, &crate::syntax::ast::FieldSelector) {
+            let ExprBody::Abs(_, body) = &expr.body else { panic!("expected lambda") };
+            let ExprBody::Match(scrutinee, _) = &body.body else { panic!("expected match") };
+            let ExprBody::FieldAccess(record, selector) = &scrutinee.body else { panic!("expected access") };
+            let ExprBody::Record(fields) = &record.body else { panic!("expected record") };
+            let [field] = fields.as_slice() else { panic!("expected a single field") };
+            (field, selector)
+        }
+
+        fn match_parts(expr: &Expr) -> (&Pat, &MatchArm, &Pat, &crate::syntax::ast::PatRest) {
+            let ExprBody::Abs(param, body) = &expr.body else { panic!("expected lambda") };
+            let ExprBody::Match(_, arms) = &body.body else { panic!("expected match") };
+            let [arm] = arms.as_slice() else { panic!("expected one arm") };
+            let PatBody::Array(elements, Some(rest)) = &arm.pat.body else {
+                panic!("expected array pattern with rest");
+            };
+            let [element] = elements.as_slice() else { panic!("expected one element") };
+            (param, arm, element, rest)
+        }
+
+        let mut engine = PhoxEngine::with_boot_fixture();
+        let definitions = r"
+            trait SpanTrait a { span_member : a -> Int; };
+            impl SpanTrait Int { span_member = \x. match (@{ values = @[x, 42] }.values) { @[head, tail..] => (head : Int) }; };
+            *let span_star = \x. match (@{ values = @[x, 42] }.values) { @[head, tail..] => (head : Int) };
+        ";
+        let parsed = parse(definitions).unwrap();
+        let ItemBody::Decl(Decl::RawImpl(implementation)) = &parsed[1].body else {
+            panic!("expected impl declaration");
+        };
+        let ItemBody::Decl(Decl::RawStarlet(starlet)) = &parsed[2].body else {
+            panic!("expected starlet declaration");
+        };
+        let starlet_definition = starlet.expr.as_ref();
+        engine.run(definitions).unwrap();
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let (_, stats) = measure_specializations(true, true, || {
+            for prefix in ["", " /* second use */ "] {
+                let source = format!("{prefix}(span_star 1, span_member 2, @{{SpanTrait Int}})");
+                let mut items = parse(&source).unwrap();
+                for specialized in [false, true] {
+                    if specialized {
+                        engine.run_items(&root, &mut items).unwrap();
+                    }
+                    let ItemBody::Expr(expr) = &items[0].body else {
+                        panic!("expected expression item");
+                    };
+                    let ExprBody::Tuple(parts) = &expr.body else {
+                        panic!("expected tuple");
+                    };
+                    let ExprBody::App(starlet, _) = &parts[0].body else {
+                        panic!("expected starlet application");
+                    };
+                    let ExprBody::App(method, _) = &parts[1].body else {
+                        panic!("expected method application");
+                    };
+                    let record = &parts[2];
+                    for (expr, start, end, text) in [
+                        (starlet.as_ref(), 1, 10, "span_star"),
+                        (method.as_ref(), 14, 25, "span_member"),
+                        (record, 29, 45, "@{SpanTrait Int}"),
+                    ] {
+                        assert_eq!(expr.span, (prefix.len() + start, prefix.len() + end));
+                        assert_eq!(&source[expr.span.0..expr.span.1], text);
+                    }
+                    if specialized {
+                        let ExprBody::Record(fields) = &record.body else {
+                            panic!("expected specialized trait record");
+                        };
+                        let [field] = fields.as_slice() else {
+                            panic!("expected one trait record member");
+                        };
+                        assert_eq!((field.span, field.name_span), ((0, 0), (0, 0)));
+                        let record_member = &field.value;
+                        for (actual, original) in [
+                            (starlet.as_ref(), starlet_definition),
+                            (method.as_ref(), implementation.members[0].expr.as_ref()),
+                            (record_member, implementation.members[0].expr.as_ref()),
+                        ] {
+                            let (field, selector) = record_field(actual);
+                            let (original_field, original_selector) = record_field(original);
+                            assert_eq!(field.span, original_field.span);
+                            assert_eq!(field.name_span, original_field.name_span);
+                            assert_eq!(field.value.span, original_field.value.span);
+                            assert_eq!(selector, original_selector);
+                            assert_eq!(&definitions[field.span.0..field.span.1], "values = @[x, 42]");
+                            assert_eq!(&definitions[selector.span.0..selector.span.1], "values");
+                            let (param, arm, child, rest) = match_parts(actual);
+                            let (original_param, original_arm, original_child, original_rest) =
+                                match_parts(original);
+                            for (span, expected, text) in [
+                                (param.span, original_param.span, "x"),
+                                (arm.span, original_arm.span, "@[head, tail..] => (head : Int)"),
+                                (arm.pat.span, original_arm.pat.span, "@[head, tail..]"),
+                                (arm.expr.span, original_arm.expr.span, "(head : Int)"),
+                                (child.span, original_child.span, "head"),
+                                (rest.span, original_rest.span, "tail.."),
+                            ] {
+                                assert_eq!(span, expected);
+                                assert_eq!(&definitions[span.0..span.1], text);
+                            }
+                            let (PatBody::Var(head), PatBody::Var(original_head)) = (&child.body, &original_child.body)
+                            else { panic!("expected head binder") };
+                            let (PatRestBody::Named(tail), PatRestBody::Named(original_tail)) = (&rest.body, &original_rest.body)
+                            else { panic!("expected named rest") };
+                            let (ExprBody::Var(reference), ExprBody::Var(original_reference)) = (&arm.expr.body, &original_arm.expr.body)
+                            else { panic!("expected reference to head") };
+                            for (name, original, spelling) in [
+                                (head, original_head, "head"),
+                                (tail, original_tail, "tail"),
+                                (reference, original_reference, "head"),
+                            ] {
+                                assert_eq!(name.value, Symbol::local(spelling));
+                                assert_eq!(name.span, original.span);
+                                assert_eq!(&definitions[name.span.0..name.span.1], spelling);
+                            }
+                            assert_eq!(arm.expr.ty, Some(Type::int()));
+                            let annotation = arm.expr.ty_annotated.as_ref().unwrap();
+                            let original_annotation = original_arm.expr.ty_annotated.as_ref().unwrap();
+                            assert!(matches!(original_annotation.body, TypeAnnotationBody::Raw(_)));
+                            assert_eq!(annotation.body, TypeAnnotationBody::Named(Type::int()));
+                            assert_eq!(annotation.span, original_annotation.span);
+                            assert_eq!(&definitions[annotation.span.0..annotation.span.1], ": Int");
+                        }
+                    } else {
+                        for (expr, spelling) in [(starlet, "span_star"), (method, "span_member")] {
+                            let ExprBody::Var(name) = &expr.body else { panic!("expected original reference") };
+                            assert_eq!(name.span, expr.span);
+                            assert_eq!(&source[name.span.0..name.span.1], spelling);
+                        }
+                        assert!(matches!(record.body, ExprBody::RawTraitRecord(_)));
+                    }
+                }
+            }
+        });
+        for counters in [stats.starlet, stats.method, stats.record] {
+            assert_eq!(counters.misses, 1, "{counters:?}");
+            assert_eq!(counters.hits, 1, "{counters:?}");
+        }
+    }
+
+    #[test]
+    fn cached_starlet_reference_keeps_definition_name_span() {
+        use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
+
+        let mut engine = PhoxEngine::with_boot_fixture();
+        let definitions = "let cache_global = 7; *let cache_read = cache_global; 0";
+        let name_start = definitions.rfind("cache_global").unwrap();
+        engine.run(definitions).unwrap();
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let (_, stats) = measure_specializations(true, true, || {
+            for prefix in ["", "/* 日本語 */ "] {
+                let source = format!("{prefix}(cache_read)");
+                let mut items = parse(&source).unwrap();
+                let (value, ty) = engine.run_items(&root, &mut items).unwrap();
+                assert_eq!(value.to_string(), "7");
+                assert_eq!(ty.target, Type::int());
+                let ItemBody::Expr(expr) = &items[0].body else {
+                    panic!("expected expression item");
+                };
+                let ExprBody::Var(name) = &expr.body else {
+                    panic!("expected specialized reference to a global");
+                };
+                assert!(matches!(name.value, Symbol::Unique(_)));
+                assert_eq!(name.span, (name_start, name_start + "cache_global".len()));
+                assert_eq!(&definitions[name.span.0..name.span.1], "cache_global");
+                assert_eq!(expr.span, (prefix.len(), source.len()));
+                assert_eq!(&source[expr.span.0..expr.span.1], "(cache_read)");
+            }
+        });
+        assert_eq!(stats.starlet.misses, 1, "{stats:?}");
+        assert_eq!(stats.starlet.hits, 1, "{stats:?}");
     }
 
     #[test]

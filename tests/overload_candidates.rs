@@ -81,6 +81,7 @@ fn candidates_preserve_owner_occurrence_and_typed_starlet_body() {
         ),
     ] {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
+            name_span: (0, 0),
             name: Symbol::Unique(root.concat_str(&["e3_choice"])),
             expr: parse_expr(body).unwrap(),
             ty,

@@ -20,7 +20,7 @@ pub(crate) fn matching_impls(
 
 pub(crate) fn impl_record_type(implementation: &TypedImpl) -> Type {
     Type::Record(implementation.members.iter()
-        .map(|(name, _, ty)| (name.to_string(), ty.clone())).collect())
+        .map(|member| (member.name.to_string(), member.ty.clone())).collect())
 }
 
 /// Instantiate the chosen impl once and solve its requirements together
@@ -136,8 +136,8 @@ fn apply_expr_cached(
         }
         ExprBody::Match(scrutinee, arms) => {
             apply_expr_cached(phox, module, cache, scrutinee)?;
-            for (_, arm_expr) in arms.iter_mut() {
-                apply_expr_cached(phox, module, cache, arm_expr)?;
+            for arm in arms {
+                apply_expr_cached(phox, module, cache, &mut arm.expr)?;
             }
         }
         ExprBody::Builtin(_) => {
@@ -158,8 +158,8 @@ fn apply_expr_cached(
             }
         }
         ExprBody::Record(fields) => {
-            for (_, e) in fields.iter_mut() {
-                apply_expr_cached(phox, module, cache, e)?;
+            for field in fields {
+                apply_expr_cached(phox, module, cache, &mut field.value)?;
             }
         }
         ExprBody::IndexAccess(e, i) => {
@@ -174,7 +174,7 @@ fn apply_expr_cached(
                 apply_item_cached(phox, module, cache, item)?;
             }
         }
-        ExprBody::Var(Symbol::WithCandidates { .. }) => {
+        ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { .. }, .. }) => {
             return apply_overloaded_expr(phox, module, cache, expr);
         }
         ExprBody::Var(_) => {}
@@ -202,8 +202,8 @@ fn apply_overloaded_expr(
     let (key, prepared, record) = match &expr.overload {
         Some(OverloadState::Pending(_)) => panic!("pending overload after type checking"),
         Some(OverloadState::MethodHead(_)) | None
-            if matches!(expr.body, ExprBody::Var(Symbol::WithCandidates { .. })) => {
-            let ExprBody::Var(Symbol::WithCandidates { declarations, .. }) = &expr.body else { unreachable!() };
+            if matches!(expr.body, ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { .. }, .. })) => {
+            let ExprBody::Var(NameOccurrence { value: Symbol::WithCandidates { declarations, .. }, .. }) = &expr.body else { unreachable!() };
             let head = match &expr.overload {
                 Some(OverloadState::MethodHead(head)) => Some(head.repr(&mut phox.ctx)),
                 _ => None,
@@ -221,7 +221,7 @@ fn apply_overloaded_expr(
             let ExprBody::TraitRecord(head) = &expr.body else {
                 panic!("trait record selection on a non-record expression");
             };
-            let head = head.repr(&mut phox.ctx);
+            let head = head.head.repr(&mut phox.ctx);
             let prepared = phox.prepare_record(&head, &ty).map_err(application_error)?;
             (CacheKey::Record(head.repr(&mut phox.ctx), ty.repr(&mut phox.ctx)), prepared, true)
         }
@@ -241,8 +241,8 @@ fn apply_overloaded_expr(
     apply_expr_cached(phox, module, cache, &mut body)?;
     if record {
         let ExprBody::Record(fields) = &body.body else { unreachable!() };
-        body.purity = fields.iter().fold(Some(Purity::Pure), |purity, (_, field)| {
-            Purity::combine(purity, field.purity)
+        body.purity = fields.iter().fold(Some(Purity::Pure), |purity, field| {
+            Purity::combine(purity, field.value.purity)
         });
     }
     expr.body = body.body;

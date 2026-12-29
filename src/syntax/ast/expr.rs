@@ -6,8 +6,31 @@ use crate::typesys::*;
 use crate::module::*;
 use crate::runtime::*;
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TypeAnnotation {
+    pub span: (usize, usize),
+    pub body: TypeAnnotationBody,
+}
+
+impl TypeAnnotation {
+    pub fn new(body: TypeAnnotationBody) -> Self {
+        Self { span: (0, 0), body }
+    }
+
+    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
+        self.span = (start, end);
+        self
+    }
+}
+
+impl fmt::Debug for TypeAnnotation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.body, f)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum TypeAnnotation {
+pub enum TypeAnnotationBody {
     Raw(RawType),
     Named(Type),
 }
@@ -96,28 +119,97 @@ pub struct Expr {
     pub purity: Option<Purity>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct MatchArm {
+    pub span: (usize, usize),
+    pub pat: Pat,
+    pub expr: Expr,
+}
+
+impl MatchArm {
+    pub fn new(pat: Pat, expr: Expr) -> Self {
+        Self { span: (0, 0), pat, expr }
+    }
+
+    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
+        self.span = (start, end);
+        self
+    }
+}
+
+// Declaration display can expose arms through derived Debug on its bodies.
+impl fmt::Debug for MatchArm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&(&self.pat, &self.expr), f)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ExprField {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub name: String,
+    pub value: Expr,
+}
+
+impl ExprField {
+    pub fn new(name: String, value: Expr) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, value }
+    }
+}
+
+impl fmt::Debug for ExprField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&(&self.name, &self.value), f)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct FieldSelector {
+    pub name: String,
+    pub span: (usize, usize),
+}
+
+impl fmt::Debug for FieldSelector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.name, f)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TupleSelector {
+    pub index: usize,
+    pub span: (usize, usize),
+}
+
+impl fmt::Debug for TupleSelector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.index, f)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ExprBody {
     Lit(Lit),
     Abs(Pat, Box<Expr>),
     Builtin(Builtin),
-    Con(Symbol, Vec<Expr>),
+    Con(NameOccurrence<Symbol>, Vec<Expr>),
     Array(Vec<Expr>),             // ex. `@[1,2,3]`
     Tuple(Vec<Expr>),             // ex. `(1,)`, `(1, true, ())`
     RawTraitRecord(RawTraitHead), // ex. `@{ Eq Int }`
-    TraitRecord(TraitHead),       //
-    Record(Vec<(String, Expr)>),  // ex. `@{ x:a, y:b }`
+    TraitRecord(ResolvedTraitHead),       //
+    Record(Vec<ExprField>),  // ex. `@{ x:a, y:b }`
 
-    Var(Symbol),
+    Var(NameOccurrence<Symbol>),
     App(Box<Expr>, Box<Expr>),
     Proc(Vec<Pat>, Box<Expr>),
     ProcCall(Box<Expr>, Vec<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
-    Match(Box<Expr>, Vec<(Pat, Expr)>),
+    Match(Box<Expr>, Vec<MatchArm>),
     Block(Vec<Item>),               // ex. `{stmt; stmt; expr; expr}`
     IndexAccess(Box<Expr>, Box<Expr>), // ex. `p.0`
-    TupleAccess(Box<Expr>, usize),  // ex. `p.0`
-    FieldAccess(Box<Expr>, String), // ex. `p.x`
+    TupleAccess(Box<Expr>, TupleSelector),  // ex. `p.0`
+    FieldAccess(Box<Expr>, FieldSelector), // ex. `p.x`
 }
 
 impl Expr {
@@ -182,13 +274,17 @@ impl Expr {
         Expr { span:(0,0), body: e, ty: None, ty_annotated: None, overload: None, purity: None }
     }
     pub fn local_var<S: Into<String>>(s: S) -> Self {
-        Expr::expr(ExprBody::Var(Symbol::local(s)))
+        Expr::expr(ExprBody::Var(NameOccurrence::new(Symbol::local(s))))
     }
     pub fn unresolved_var<S: Into<String>>(s: S) -> Self {
-        Expr::expr(ExprBody::Var(Symbol::unresolved(s)))
+        Expr::expr(ExprBody::Var(NameOccurrence::new(Symbol::unresolved(s))))
     }
+    pub(crate) fn var_at(symbol: Symbol, start: usize, end: usize) -> Self {
+        Expr::expr(ExprBody::Var(NameOccurrence::at(symbol, start, end))).with_span(start, end)
+    }
+
     pub fn unresolved_qvar(path: Path) -> Self {
-        Expr::expr(ExprBody::Var(Symbol::Unresolved(path)))
+        Expr::expr(ExprBody::Var(NameOccurrence::new(Symbol::Unresolved(path))))
     }
     pub fn app(f: Expr, x: Expr) -> Self {
         Expr::expr(ExprBody::App(Box::new(f), Box::new(x)))
@@ -210,16 +306,16 @@ impl Expr {
         Expr::expr(ExprBody::Builtin(f))
     }
     pub fn con(name: Symbol, es: Vec<Expr>) -> Self {
-        Expr::expr(ExprBody::Con(name, es))
+        Expr::expr(ExprBody::Con(NameOccurrence::new(name), es))
     }
     pub fn if_(e1: Expr, e2: Expr, e3: Expr) -> Self {
         Expr::expr(ExprBody::If(Box::new(e1), Box::new(e2), Box::new(e3)))
     }
-    pub fn match_(e: Expr, arms: Vec<(Pat, Expr)>) -> Self {
+    pub fn match_(e: Expr, arms: Vec<MatchArm>) -> Self {
         Expr::expr(ExprBody::Match(Box::new(e), arms))
     }
 
-    pub fn record(fields: Vec<(String, Expr)>) -> Self {
+    pub fn record(fields: Vec<ExprField>) -> Self {
         Expr::expr(ExprBody::Record(fields))
     }
 
@@ -236,11 +332,11 @@ impl Expr {
     }
 
     pub fn field_access<S: Into<String>>(e: Expr, s: S) -> Self {
-        Expr::expr(ExprBody::FieldAccess(Box::new(e), s.into()))
+        Expr::expr(ExprBody::FieldAccess(Box::new(e), FieldSelector { name: s.into(), span: (0, 0) }))
     }
 
     pub fn tuple_access(e: Expr, index: usize) -> Self {
-        Expr::expr(ExprBody::TupleAccess(Box::new(e), index))
+        Expr::expr(ExprBody::TupleAccess(Box::new(e), TupleSelector { index, span: (0, 0) }))
     }
 
     pub fn index_access(e: Expr, i: Expr) -> Self {
@@ -288,8 +384,8 @@ impl FreeVars for Expr {
             }
             ExprBody::Match(expr, arms) => {
                 expr.free_vars(ctx, acc);
-                for (_pat, e) in arms {
-                    e.free_vars(ctx, acc);
+                for arm in arms {
+                    arm.expr.free_vars(ctx, acc);
                 }
             }
             ExprBody::Block(items) => {
@@ -330,8 +426,8 @@ impl FreeVars for Expr {
                 head.free_vars(ctx, acc);
             }
             ExprBody::Record(fields) => {
-                for (_name, e) in fields {
-                    e.free_vars(ctx, acc);
+                for field in fields {
+                    field.value.free_vars(ctx, acc);
                 }
             }
             ExprBody::FieldAccess(base, _field_label) => {
@@ -381,7 +477,11 @@ impl Repr for Expr {
             }
             ExprBody::Match(expr, arms) => {
                 let expr = expr.repr(ctx);
-                let arms = arms.iter().map(|(p, e)| (p.clone(), e.repr(ctx))).collect();
+                let arms = arms.iter().map(|arm| MatchArm {
+                    span: arm.span,
+                    pat: arm.pat.clone(),
+                    expr: arm.expr.repr(ctx),
+                }).collect();
                 Expr::match_(expr, arms)
             }
             ExprBody::Block(items) => {
@@ -392,7 +492,7 @@ impl Repr for Expr {
             ExprBody::Builtin(_) => { self.clone() }
             ExprBody::Con(name, es) => {
                 let es = es.iter().map(|e| e.repr(ctx)).collect();
-                Expr::con(name.clone(), es)
+                Expr::expr(ExprBody::Con(name.clone(), es))
             }
             ExprBody::Array(es) => {
                 let es = es.iter().map(|e| e.repr(ctx)).collect();
@@ -409,7 +509,7 @@ impl Repr for Expr {
             }
             ExprBody::TupleAccess(base, index) => {
                 let base = base.repr(ctx);
-                Expr::tuple_access(base, *index)
+                Expr::expr(ExprBody::TupleAccess(Box::new(base), index.clone()))
             }
 
             ExprBody::RawTraitRecord(_) => { self.clone() }
@@ -418,13 +518,18 @@ impl Repr for Expr {
                 Expr::expr(ExprBody::TraitRecord(head))
             }
             ExprBody::Record(fields) => {
-                let fields = fields.iter().map(|(name, e)| (name.clone(), e.repr(ctx))).collect();
+                let fields = fields.iter().map(|field| ExprField {
+                    span: field.span,
+                    name_span: field.name_span,
+                    name: field.name.clone(),
+                    value: field.value.repr(ctx),
+                }).collect();
                 Expr::record(fields)
             }
             ExprBody::FieldAccess(base, field_label) => {
                 let base = base.repr(ctx);
                 let field_label = field_label.clone();
-                Expr::field_access(base, field_label)
+                Expr::expr(ExprBody::FieldAccess(Box::new(base), field_label))
             }
         };
         Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.repr(ctx)), purity: self.purity }
@@ -471,7 +576,11 @@ impl ApplySubst for Expr {
             }
             ExprBody::Match(expr, arms) => {
                 let expr = expr.apply_subst(subst);
-                let arms = arms.iter().map(|(p, e)| (p.clone(), e.apply_subst(subst))).collect();
+                let arms = arms.iter().map(|arm| MatchArm {
+                    span: arm.span,
+                    pat: arm.pat.clone(),
+                    expr: arm.expr.apply_subst(subst),
+                }).collect();
                 Expr::match_(expr, arms)
             }
             ExprBody::Block(items) => {
@@ -482,7 +591,7 @@ impl ApplySubst for Expr {
             ExprBody::Builtin(_) => { self.clone() }
             ExprBody::Con(name, es) => {
                 let es = es.iter().map(|e| e.apply_subst(subst)).collect();
-                Expr::con(name.clone(), es)
+                Expr::expr(ExprBody::Con(name.clone(), es))
             }
             ExprBody::Array(es) => {
                 let es = es.iter().map(|e| e.apply_subst(subst)).collect();
@@ -499,7 +608,7 @@ impl ApplySubst for Expr {
             }
             ExprBody::TupleAccess(base, index) => {
                 let base = base.apply_subst(subst);
-                Expr::tuple_access(base, *index)
+                Expr::expr(ExprBody::TupleAccess(Box::new(base), index.clone()))
             }
 
             ExprBody::RawTraitRecord(_) => { self.clone() }
@@ -508,13 +617,18 @@ impl ApplySubst for Expr {
                 Expr::expr(ExprBody::TraitRecord(head))
             }
             ExprBody::Record(fields) => {
-                let fields = fields.iter().map(|(name, e)| (name.clone(), e.apply_subst(subst))).collect();
+                let fields = fields.iter().map(|field| ExprField {
+                    span: field.span,
+                    name_span: field.name_span,
+                    name: field.name.clone(),
+                    value: field.value.apply_subst(subst),
+                }).collect();
                 Expr::record(fields)
             }
             ExprBody::FieldAccess(base, field_label) => {
                 let base = base.apply_subst(subst);
                 let field_label = field_label.clone();
-                Expr::field_access(base, field_label)
+                Expr::expr(ExprBody::FieldAccess(Box::new(base), field_label))
             }
         };
         Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.apply_subst(subst)), purity: self.purity }
@@ -534,7 +648,7 @@ impl fmt::Display for Expr {
         match &self.body {
             ExprBody::Lit(a)            => write!(f, "{}", a),
             // ExprBody::Var(x)            => write!(f, "{}", x),
-            ExprBody::Var(x)            => write!(f, "{}", x.pretty()),
+            ExprBody::Var(x)            => write!(f, "{}", x.value.pretty()),
             ExprBody::Abs(x, e)         => write!(f, "λ{}.{}", x, e),
             ExprBody::App(e1, e2) => {
                 match e2.body {
@@ -552,7 +666,7 @@ impl fmt::Display for Expr {
             }
             ExprBody::ProcCall(callee, args) => {
                 let args: Vec<_> = args.iter().map(ToString::to_string).collect();
-                if let ExprBody::Var(Symbol::Unresolved(path)) = &callee.body {
+                if let ExprBody::Var(NameOccurrence { value: Symbol::Unresolved(path), .. }) = &callee.body {
                     write!(f, "{}({})", path.pretty(), args.join(", "))
                 } else {
                     write!(f, "{}({})", callee, args.join(", "))
@@ -562,14 +676,14 @@ impl fmt::Display for Expr {
             ExprBody::Match(expr, arms) => {
                 let s: Vec<String>
                     = arms.iter()
-                          .map(|(p, e)| format!("  {} => {},", p, e))
+                          .map(|arm| format!("  {} => {},", arm.pat, arm.expr))
                           .collect();
                 write!(f, "match ({}) {{\n{}\n}}", *expr, s.join("\n"))
             }
             ExprBody::Builtin(b) => write!(f, "{:?}", b),
             ExprBody::Con(name, args) => {
                 if args.is_empty() {
-                    write!(f, "{name}")
+                    write!(f, "{}", name.value)
                 }
                 else {
                     // 引数が複雑なら括弧を付ける
@@ -580,7 +694,7 @@ impl fmt::Display for Expr {
                             _ => format!("({})", v),
                         }
                     }).collect();
-                    write!(f, "{} {}", name, inner.join(" "))
+                    write!(f, "{} {}", name.value, inner.join(" "))
                 }
             }
             ExprBody::Tuple(es) => {
@@ -604,7 +718,7 @@ impl fmt::Display for Expr {
                 else {
                     let s: Vec<String>
                         = fields.iter()
-                                .map(|(k, v)| format!("{} = {}", k, v))
+                                .map(|field| format!("{} = {}", field.name, field.value))
                                 .collect();
                     write!(f, "@{{ {} }}", s.join(", "))
                 }
@@ -618,17 +732,17 @@ impl fmt::Display for Expr {
             ExprBody::FieldAccess(base, field) => {
                 match base.body {
                     ExprBody::Abs(_,_) | ExprBody::App(_,_) | ExprBody::If(_,_,_) => {
-                        write!(f, "({}).{}", base, Symbol::local(field).pretty())
+                        write!(f, "({}).{}", base, Symbol::local(&field.name).pretty())
                     }
-                    _ => write!(f, "{}.{}", base, Symbol::local(field).pretty())
+                    _ => write!(f, "{}.{}", base, Symbol::local(&field.name).pretty())
                 }
             }
             ExprBody::TupleAccess(base, index) => {
                 match base.body {
                     ExprBody::Abs(_,_) | ExprBody::App(_,_) | ExprBody::If(_,_,_) => {
-                        write!(f, "({}).{}", base, index)
+                        write!(f, "({}).{}", base, index.index)
                     }
-                    _ => write!(f, "{}.{}", base, index)
+                    _ => write!(f, "{}.{}", base, index.index)
                 }
             }
             ExprBody::IndexAccess(base, index) => {
@@ -687,7 +801,11 @@ impl RenameForPretty for Expr {
             }
             ExprBody::Match(expr, arms) => {
                 let expr = expr.rename_var(map);
-                let arms = arms.iter().map(|(p, e)| (p.clone(), e.rename_var(map))).collect();
+                let arms = arms.iter().map(|arm| MatchArm {
+                    span: arm.span,
+                    pat: arm.pat.clone(),
+                    expr: arm.expr.rename_var(map),
+                }).collect();
                 Expr::match_(expr, arms)
             }
             ExprBody::Block(items) => {
@@ -698,7 +816,7 @@ impl RenameForPretty for Expr {
             ExprBody::Builtin(_) => { self.clone() }
             ExprBody::Con(name, es) => {
                 let es = es.iter().map(|e| e.rename_var(map)).collect();
-                Expr::con(name.clone(), es)
+                Expr::expr(ExprBody::Con(name.clone(), es))
             }
             ExprBody::Array(es) => {
                 let es = es.iter().map(|e| e.rename_var(map)).collect();
@@ -715,7 +833,7 @@ impl RenameForPretty for Expr {
             }
             ExprBody::TupleAccess(base, index) => {
                 let base = base.rename_var(map);
-                Expr::tuple_access(base, *index)
+                Expr::expr(ExprBody::TupleAccess(Box::new(base), index.clone()))
             }
 
             ExprBody::RawTraitRecord(_) => { self.clone() }
@@ -724,13 +842,18 @@ impl RenameForPretty for Expr {
                 Expr::expr(ExprBody::TraitRecord(head))
             }
             ExprBody::Record(fields) => {
-                let fields = fields.iter().map(|(name, e)| (name.clone(), e.rename_var(map))).collect();
+                let fields = fields.iter().map(|field| ExprField {
+                    span: field.span,
+                    name_span: field.name_span,
+                    name: field.name.clone(),
+                    value: field.value.rename_var(map),
+                }).collect();
                 Expr::record(fields)
             }
             ExprBody::FieldAccess(base, field_label) => {
                 let base = base.rename_var(map);
                 let field_label = field_label.clone();
-                Expr::field_access(base, field_label)
+                Expr::expr(ExprBody::FieldAccess(Box::new(base), field_label))
             }
         };
         Expr { span, body, ty, ty_annotated, overload: self.overload.as_ref().map(|s| s.rename_var(map)), purity: self.purity }

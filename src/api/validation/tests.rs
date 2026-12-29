@@ -81,6 +81,7 @@ fn structural_constructor_children_and_purity_survive_ast_transforms() {
     let call = Expr::proc_call(Expr::unresolved_var("nested!"), vec![Expr::int(2)]);
     let con = Expr::con(Symbol::unresolved("Some"), vec![call]);
     let mut items = vec![Item::decl(Decl::RawStarlet(RawStarlet {
+        name_span: (0, 0),
         name: "work!".into(),
         expr: Box::new(Expr::proc(vec![], Expr::block(vec![Item::expr(con)]))),
     }))];
@@ -215,7 +216,7 @@ fn file_backed_validation_is_atomic_and_compiles_the_analyzed_copy() {
 
     fs::write(&file, "*let p! = proc() { 42 }; 1").unwrap();
     engine.run_items(&module, &mut items).unwrap();
-    let ItemBody::Decl(Decl::Mod(_, Some(child))) = &items[1].body else {
+    let ItemBody::Decl(Decl::Mod(ModuleDecl { items: Some(child), .. })) = &items[1].body else {
         panic!("expected the adopted file AST");
     };
     assert!(matches!(child[0].body, ItemBody::Decl(Decl::SchStarlet(_))));

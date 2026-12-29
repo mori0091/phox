@@ -15,7 +15,7 @@ mod path;
 pub use path::{PathComponent, Path};
 
 mod path_glob;
-pub use path_glob::{PathGlob, PathGlobNode, PathGlobLeaf};
+pub use path_glob::{ImportAlias, PathGlob, PathGlobLeaf, PathGlobNode, PathGlobNodeBody};
 
 mod symbol;
 pub use symbol::{DeclarationId, Symbol};

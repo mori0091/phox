@@ -1,7 +1,7 @@
 use phox::api::{parse_expr, parse_type, DeclarationNamespace as Ns};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{resolve_expression, TypeParameters, TypeResolver};
-use phox::syntax::ast::{ExprBody, RawTraitHead, RawType};
+use phox::syntax::ast::{ExprBody, RawTraitHead, NameOccurrence, RawType, RawTypeBody};
 use phox::typesys::{Kind, Type, TypeContext};
 
 #[test]
@@ -36,7 +36,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
     let ExprBody::Var(symbol) = expr.body else {
         panic!("expected a variable reference");
     };
-    assert!(context.get_type_scheme(&symbol).is_some());
+    assert!(context.get_type_scheme(&symbol.value).is_some());
 
     let mut types = TypeContext::new();
     let mut resolver = TypeResolver::new(declarations, imports, &path, &mut types);
@@ -52,7 +52,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
     )
     .unwrap();
     let constructor_symbol = match constructor.body {
-        ExprBody::Var(symbol) | ExprBody::Con(symbol, _) => symbol,
+        ExprBody::Var(symbol) | ExprBody::Con(symbol, _) => symbol.value,
         _ => panic!("expected a constructor reference"),
     };
     assert_eq!(
@@ -79,15 +79,12 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
 
     let trait_head = resolver
         .resolve_head(
-            &RawTraitHead {
-                name: Symbol::unresolved("EchoBox"),
-                params: vec![RawType::ConName(Symbol::unresolved("Int"))],
-            },
+            &RawTraitHead::new(Symbol::unresolved("EchoBox"), vec![RawType::new(RawTypeBody::ConName(NameOccurrence::new(Symbol::unresolved("Int"))))]),
             &mut params,
         )
         .unwrap();
     assert_eq!(
-        trait_head.name,
+        trait_head.head.name,
         Symbol::Unique(path.concat_str(&["EchoBox"]))
     );
     // Traits are registered by name in the module; member schemes carry
@@ -105,7 +102,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
             .constraints
             .primary
             .as_ref()
-            .is_some_and(|head| head.name == trait_head.name)
+            .is_some_and(|head| head.name == trait_head.head.name)
     }));
 
     // A type and its constructor may share a name. Their canonical symbol
@@ -124,7 +121,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
         Some(Kind::Fun(Box::new(Kind::Type), Box::new(Kind::Type)))
     );
     assert!(context.get_type_scheme(&value_decl[0].symbol).is_some());
-    assert!(context.get_type_scheme(&symbol).is_some());
+    assert!(context.get_type_scheme(&symbol.value).is_some());
     let constructor = resolve_expression(
         declarations,
         engine.import_index(),
@@ -144,9 +141,9 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
     let Type::Con(type_symbol) = ty else {
         panic!("expected a type constructor")
     };
-    assert_eq!(type_symbol, constructor_symbol);
+    assert_eq!(type_symbol, constructor_symbol.value);
     assert!(context.get_kind(&type_symbol).is_some());
-    assert!(context.get_type_scheme(&constructor_symbol).is_some());
+    assert!(context.get_type_scheme(&constructor_symbol.value).is_some());
 }
 
 mod test_support {

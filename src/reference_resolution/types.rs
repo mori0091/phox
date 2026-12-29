@@ -8,9 +8,9 @@ use crate::api::DeclarationId;
 use crate::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
 use crate::module::{Path, Symbol};
 use crate::syntax::ast::{
-    Expr, ExprBody, ImplValidationError, Item, ItemBody, NamedImpl, NamedStarlet, RawImpl,
-    RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeDef, RawVariant, Stmt, TypeAnnotation,
-    TypeDef, Variant,
+    Expr, ExprBody, ImplValidationError, Item, ItemBody, NamedImpl, NamedImplMember, NamedStarlet, RawImpl,
+    RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeBody, RawTypeDef, RawVariantBody, Stmt,
+    ResolvedTraitHead, TypeAnnotationBody, TypeDef, TypeParam, Variant, VariantArg, VariantBody,
 };
 use crate::typesys::{TraitHead, Type, TypeContext, TypeExpr, TypeVarId};
 
@@ -21,11 +21,37 @@ pub type TypeParameters = IndexMap<String, TypeVarId>;
 
 /// A trait definition with resolved member types. Member ownership is the
 /// enclosing trait's name.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NamedTrait {
     pub name: Symbol,
-    pub params: Vec<TypeVarId>,
-    pub members: Vec<(Symbol, Type)>,
+    pub name_span: (usize, usize),
+    pub params: Vec<TypeParam>,
+    pub members: Vec<NamedTraitMember>,
+}
+
+impl std::fmt::Debug for NamedTrait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NamedTrait")
+            .field("name", &self.name)
+            .field("params", &self.params)
+            .field("members", &self.members)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct NamedTraitMember {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub name: Symbol,
+    pub ty: Type,
+    pub ty_span: (usize, usize),
+}
+
+impl std::fmt::Debug for NamedTraitMember {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&(&self.name, &self.ty), f)
+    }
 }
 
 /// The type context is used only to allocate fresh variable IDs. A later type
@@ -98,32 +124,32 @@ impl<'a> TypeResolver<'a> {
         raw: &RawType,
         params: &mut TypeParameters,
     ) -> Result<Type, ResolutionError> {
-        Ok(match raw {
-            RawType::VarName(name) => {
+        Ok(match &raw.body {
+            RawTypeBody::VarName(name) => {
                 let id = *params
-                    .entry(name.clone())
+                    .entry(name.value.clone())
                     .or_insert_with(|| self.types.fresh_var_id());
                 Type::Var(id)
             }
-            RawType::ConName(symbol) => Type::Con(self.name_in(symbol, Ns::TypeConstructor)?),
-            RawType::App(a, b) => Type::app(
+            RawTypeBody::ConName(symbol) => Type::Con(self.name_in(&symbol.value, Ns::TypeConstructor)?),
+            RawTypeBody::App(a, b) => Type::app(
                 TypeExpr::Ty(self.resolve_type(a, params)?),
                 TypeExpr::Ty(self.resolve_type(b, params)?),
             ),
-            RawType::Fun(a, b) => {
+            RawTypeBody::Fun(a, b) => {
                 Type::fun(self.resolve_type(a, params)?, self.resolve_type(b, params)?)
             }
-            RawType::Proc(..) => return Err(ResolutionError::InternalProcedureType),
-            RawType::Array(t) => Type::array(self.resolve_type(t, params)?),
-            RawType::Tuple(ts) => Type::Tuple(
+            RawTypeBody::Proc(..) => return Err(ResolutionError::InternalProcedureType),
+            RawTypeBody::Array(t) => Type::array(self.resolve_type(t, params)?),
+            RawTypeBody::Tuple(ts) => Type::Tuple(
                 ts.iter()
                     .map(|t| self.resolve_type(t, params))
                     .collect::<Result<_, _>>()?,
             ),
-            RawType::Record(fields) => Type::Record(
+            RawTypeBody::Record(fields) => Type::Record(
                 fields
                     .iter()
-                    .map(|(name, t)| Ok((name.clone(), self.resolve_type(t, params)?)))
+                    .map(|field| Ok((field.name.clone(), self.resolve_type(&field.ty, params)?)))
                     .collect::<Result<_, ResolutionError>>()?,
             ),
         })
@@ -133,14 +159,18 @@ impl<'a> TypeResolver<'a> {
         &mut self,
         raw: &RawTraitHead,
         params: &mut TypeParameters,
-    ) -> Result<TraitHead, ResolutionError> {
-        Ok(TraitHead {
-            name: self.name_in(&raw.name, Ns::Trait)?,
-            params: raw
-                .params
-                .iter()
-                .map(|t| self.resolve_type(t, params))
-                .collect::<Result<_, _>>()?,
+    ) -> Result<ResolvedTraitHead, ResolutionError> {
+        let name = self.name_in(&raw.name, Ns::Trait)?;
+        let (params, arg_spans) = raw.params.iter()
+            .map(|ty| Ok((self.resolve_type(ty, params)?, ty.span)))
+            .collect::<Result<Vec<_>, ResolutionError>>()?
+            .into_iter()
+            .unzip();
+        Ok(ResolvedTraitHead {
+            span: raw.span,
+            name_span: raw.name_span,
+            head: TraitHead { name, params },
+            arg_spans,
         })
     }
 
@@ -159,24 +189,35 @@ impl<'a> TypeResolver<'a> {
         &mut self,
         raw: &RawTypeDef,
     ) -> Result<TypeDef, ResolutionError> {
-        let (ids, params) = self.declared_params(&raw.params);
+        let names: Vec<_> = raw.params.iter().map(|param| param.name.clone()).collect();
+        let (ids, params) = self.declared_params(&names);
         let mut variants = Vec::new();
         for variant in &raw.variants {
-            variants.push(match variant {
-                RawVariant::Unit(name) => Variant::Unit(self.declared_symbol(name)),
-                RawVariant::Tuple(name, types) => {
+            let body = match &variant.body {
+                RawVariantBody::Unit(name) => VariantBody::Unit(self.declared_symbol(name)),
+                RawVariantBody::Tuple(name, types) => {
                     let mut args = Vec::new();
                     for ty in types {
                         // Use the declared parameter scope for each variant.
-                        args.push(self.resolve_type(ty, &mut params.clone())?);
+                        args.push(VariantArg {
+                            ty: self.resolve_type(ty, &mut params.clone())?,
+                            span: ty.span,
+                        });
                     }
-                    Variant::Tuple(self.declared_symbol(name), args)
+                    VariantBody::Tuple(self.declared_symbol(name), args)
                 }
+            };
+            variants.push(Variant {
+                span: variant.span,
+                name_span: variant.name_span,
+                body,
             });
         }
         Ok(TypeDef {
             name: self.declared_symbol(&raw.name),
-            params: ids,
+            name_span: raw.name_span,
+            params: ids.into_iter().zip(&raw.params)
+                .map(|(id, param)| TypeParam { id, span: param.span }).collect(),
             variants,
         })
     }
@@ -192,17 +233,23 @@ impl<'a> TypeResolver<'a> {
                 parameters,
             });
         }
-        let (ids, params) = self.declared_params(&raw.params);
+        let names: Vec<_> = raw.params.iter().map(|param| param.name.clone()).collect();
+        let (ids, params) = self.declared_params(&names);
         let mut members = Vec::new();
         for member in &raw.members {
-            members.push((
-                Symbol::Method(member.name.clone()),
-                self.resolve_type(&member.ty, &mut params.clone())?,
-            ));
+            members.push(NamedTraitMember {
+                span: member.span,
+                name_span: member.name_span,
+                name: Symbol::Method(member.name.clone()),
+                ty: self.resolve_type(&member.ty, &mut params.clone())?,
+                ty_span: member.ty.span,
+            });
         }
         Ok(NamedTrait {
             name: self.declared_symbol(&raw.name),
-            params: ids,
+            name_span: raw.name_span,
+            params: ids.into_iter().zip(&raw.params)
+                .map(|(id, param)| TypeParam { id, span: param.span }).collect(),
             members,
         })
     }
@@ -217,30 +264,36 @@ impl<'a> TypeResolver<'a> {
 
     fn resolve_impl_inner(&mut self, raw: &RawImpl, collect: bool) -> Result<NamedImpl, ResolutionError> {
         let mut params = TypeParameters::new();
-        let head = self.resolve_head(&raw.head(), &mut params)?;
-        let (arity, expected) = self.declarations.trait_signature(&head.name)
-            .ok_or_else(|| ResolutionError::InvalidBinding(head.name.clone()))?;
+        let head = self.resolve_head(&raw.head, &mut params)?;
+        let trait_name = &head.head.name;
+        let (arity, expected) = self.declarations.trait_signature(trait_name)
+            .ok_or_else(|| ResolutionError::InvalidBinding(trait_name.clone()))?;
         raw.validate_signature(arity, expected).map_err(|reason| match reason {
             ImplValidationError::UnknownMember(name) => ResolutionError::UnknownTraitMember {
-                trait_name: head.name.clone(), name,
+                trait_name: trait_name.clone(), name,
             },
-            reason => ResolutionError::InvalidImpl { trait_name: head.name.clone(), reason },
+            reason => ResolutionError::InvalidImpl { trait_name: trait_name.clone(), reason },
         })?;
         let mut members = Vec::new();
         for member in &raw.members {
             let expr = if collect {
                 let (mut expr, providers) = resolve_impl_expression_with_providers(
-                    self.declarations, self.imports, self.module, &head.name, &member.expr)?;
+                    self.declarations, self.imports, self.module, trait_name, &member.expr)?;
                 self.expression_types(&mut expr, &mut params)?;
                 self.additional_providers.borrow_mut().extend(providers);
                 expr
             } else {
                 let (mut expr, _) = resolve_impl_expression_with_providers(
-                    self.declarations, self.imports, self.module, &head.name, &member.expr)?;
+                    self.declarations, self.imports, self.module, trait_name, &member.expr)?;
                 self.expression_types(&mut expr, &mut params)?;
                 expr
             };
-            members.push((Symbol::Method(member.name.clone()), expr));
+            members.push(NamedImplMember {
+                span: member.span,
+                name_span: member.name_span,
+                name: Symbol::Method(member.name.clone()),
+                expr,
+            });
         }
         Ok(NamedImpl { head, members })
     }
@@ -248,6 +301,7 @@ impl<'a> TypeResolver<'a> {
     pub fn resolve_starlet(&mut self, raw: &RawStarlet) -> Result<NamedStarlet, ResolutionError> {
         Ok(NamedStarlet {
             name: self.declared_symbol(&raw.name),
+            name_span: raw.name_span,
             expr: self.resolve_expression(&raw.expr, &mut TypeParameters::new())?,
         })
     }
@@ -257,7 +311,7 @@ impl<'a> TypeResolver<'a> {
     ) -> Result<NamedStarlet, ResolutionError> {
         let (expr, providers) = self.resolve_expression_with_providers(&raw.expr)?;
         self.additional_providers.borrow_mut().extend(providers);
-        Ok(NamedStarlet { name: self.declared_symbol(&raw.name), expr })
+        Ok(NamedStarlet { name: self.declared_symbol(&raw.name), name_span: raw.name_span, expr })
     }
 
     pub(crate) fn resolve_expression_with_providers(
@@ -302,6 +356,7 @@ impl<'a> TypeResolver<'a> {
         providers.extend(self.take_additional_providers());
         Ok((
             Item {
+                span: item.span,
                 body,
                 constraints: item.constraints.clone(),
             },
@@ -327,8 +382,10 @@ impl<'a> TypeResolver<'a> {
         expr: &mut Expr,
         params: &mut TypeParameters,
     ) -> Result<(), ResolutionError> {
-        if let Some(TypeAnnotation::Raw(raw)) = &expr.ty_annotated {
-            expr.ty_annotated = Some(TypeAnnotation::Named(self.resolve_type(raw, params)?));
+        if let Some(annotation) = &mut expr.ty_annotated {
+            if let TypeAnnotationBody::Raw(raw) = &annotation.body {
+                annotation.body = TypeAnnotationBody::Named(self.resolve_type(raw, params)?);
+            }
         }
         match &mut expr.body {
             ExprBody::ProcCall(callee, args) => {
@@ -357,8 +414,8 @@ impl<'a> TypeResolver<'a> {
             }
             ExprBody::Match(value, arms) => {
                 self.expression_types(value, params)?;
-                for (_, body) in arms {
-                    self.expression_types(body, params)?;
+                for arm in arms {
+                    self.expression_types(&mut arm.expr, params)?;
                 }
             }
             ExprBody::Block(items) => {
@@ -380,8 +437,8 @@ impl<'a> TypeResolver<'a> {
                 }
             }
             ExprBody::Record(fields) => {
-                for (_, value) in fields {
-                    self.expression_types(value, params)?;
+                for field in fields {
+                    self.expression_types(&mut field.value, params)?;
                 }
             }
             ExprBody::Lit(_)

@@ -7,7 +7,7 @@ use crate::api::{
     DeclarationId, DeclarationIndex, DeclarationNamespace as Ns, ImportConflict, ImportIndex,
 };
 use crate::module::{Path, PathComponent, Symbol};
-use crate::syntax::ast::{Expr, ExprBody, ImplValidationError, ItemBody, Pat, PatRest, Stmt};
+use crate::syntax::ast::{Expr, ExprBody, ImplValidationError, ItemBody, Pat, PatBody, PatRest, PatRestBody, Stmt};
 
 /// Structural lookup failures. No compiler diagnostics are emitted by this pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,34 +180,34 @@ impl Resolver<'_> {
     }
 
     fn pattern_parts(&mut self, pat: &mut Pat) -> Result<(), ResolutionError> {
-        match pat {
-            Pat::Wildcard | Pat::Lit(_) => Ok(()),
-            Pat::Var(symbol) => self.bind(symbol),
-            Pat::Con(symbol, args) => {
-                self.reference(symbol, &[Ns::ValueConstructor], false)?;
+        match &mut pat.body {
+            PatBody::Wildcard | PatBody::Lit(_) => Ok(()),
+            PatBody::Var(symbol) => self.bind(&mut symbol.value),
+            PatBody::Con(symbol, args) => {
+                self.reference(&mut symbol.value, &[Ns::ValueConstructor], false)?;
                 for arg in args {
                     self.pattern_parts(arg)?;
                 }
                 Ok(())
             }
-            Pat::Tuple(args) => {
+            PatBody::Tuple(args) => {
                 for arg in args {
                     self.pattern_parts(arg)?;
                 }
                 Ok(())
             }
-            Pat::Record(fields) => {
-                for (_, pat) in fields {
-                    self.pattern_parts(pat)?;
+            PatBody::Record(fields) => {
+                for field in fields {
+                    self.pattern_parts(&mut field.pat)?;
                 }
                 Ok(())
             }
-            Pat::Array(args, rest) => {
+            PatBody::Array(args, rest) => {
                 for arg in args {
                     self.pattern_parts(arg)?;
                 }
-                if let Some(PatRest::Named(symbol)) = rest {
-                    self.bind(symbol)?;
+                if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest {
+                    self.bind(&mut symbol.value)?;
                 }
                 Ok(())
             }
@@ -371,7 +371,7 @@ impl Resolver<'_> {
                 let ExprBody::Var(symbol) = &mut callee.body else {
                     return Err(ResolutionError::InvalidProcedureCallee);
                 };
-                self.reference(symbol, &[Ns::Starlet], false)?;
+                self.reference(&mut symbol.value, &[Ns::Starlet], false)?;
                 for arg in args {
                     self.expr(arg)?;
                 }
@@ -382,7 +382,7 @@ impl Resolver<'_> {
             | ExprBody::RawTraitRecord(_)
             | ExprBody::TraitRecord(_) => Ok(()),
             ExprBody::Var(symbol) => self.reference(
-                symbol,
+                &mut symbol.value,
                 &[
                     Ns::Value,
                     Ns::ValueConstructor,
@@ -392,7 +392,7 @@ impl Resolver<'_> {
                 true,
             ),
             ExprBody::Con(symbol, args) => {
-                self.reference(symbol, &[Ns::ValueConstructor], false)?;
+                self.reference(&mut symbol.value, &[Ns::ValueConstructor], false)?;
                 for arg in args {
                     self.expr(arg)?;
                 }
@@ -407,10 +407,10 @@ impl Resolver<'_> {
             }
             ExprBody::Match(scrutinee, arms) => {
                 self.expr(scrutinee)?;
-                for (pat, body) in arms {
+                for arm in arms {
                     self.scopes.push(HashSet::new());
-                    self.pattern(pat)?;
-                    self.expr(body)?;
+                    self.pattern(&mut arm.pat)?;
+                    self.expr(&mut arm.expr)?;
                     self.scopes.pop();
                 }
                 Ok(())
@@ -452,8 +452,8 @@ impl Resolver<'_> {
                 Ok(())
             }
             ExprBody::Record(fields) => {
-                for (_, value) in fields {
-                    self.expr(value)?;
+                for field in fields {
+                    self.expr(&mut field.value)?;
                 }
                 Ok(())
             }
