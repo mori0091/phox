@@ -22,6 +22,16 @@ fn trait_syntax_requires_at_least_one_member() {
 }
 
 #[test]
+fn trait_heads_require_at_least_one_type_argument() {
+    assert!(parse_items("@{Foo}").is_err());
+    assert!(parse_items("impl Foo { value = 1; };").is_err());
+    for args in ["Int", "Int Bool"] {
+        assert!(parse_items(&format!("@{{Foo {args}}}")).is_ok());
+        assert!(parse_items(&format!("impl Foo {args} {{ value = 1; }};")).is_ok());
+    }
+}
+
+#[test]
 fn signatures_and_head_overlap_follow_the_same_rules() {
     let mut engine = test_support::engine();
     engine.run(r#"

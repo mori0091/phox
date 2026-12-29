@@ -79,15 +79,12 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
 
     let trait_head = resolver
         .resolve_head(
-            &RawTraitHead {
-                name: Symbol::unresolved("EchoBox"),
-                params: vec![RawType::new(RawTypeBody::ConName(Symbol::unresolved("Int")))],
-            },
+            &RawTraitHead::new(Symbol::unresolved("EchoBox"), vec![RawType::new(RawTypeBody::ConName(Symbol::unresolved("Int")))]),
             &mut params,
         )
         .unwrap();
     assert_eq!(
-        trait_head.name,
+        trait_head.head.name,
         Symbol::Unique(path.concat_str(&["EchoBox"]))
     );
     // Traits are registered by name in the module; member schemes carry
@@ -105,7 +102,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
             .constraints
             .primary
             .as_ref()
-            .is_some_and(|head| head.name == trait_head.name)
+            .is_some_and(|head| head.name == trait_head.head.name)
     }));
 
     // A type and its constructor may share a name. Their canonical symbol

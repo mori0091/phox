@@ -331,8 +331,8 @@ DeclTraitMember: RawTraitMember = {
 // ----------------------------------------------
 // === impl declarations ===
 DeclImpl: RawImpl = {
-    "impl" <name:PathCon> <params:TypeAtom+> "{" <members:DeclImplMember+> "}"
-        => RawImpl { name: Symbol::Unresolved(name), params: params, members: members, },
+    "impl" <head:TraitHead> "{" <members:DeclImplMember+> "}"
+        => RawImpl { head, members },
 };
 
 DeclImplMember: RawImplMember = {
@@ -734,8 +734,13 @@ ExprTraitRecord: Expr = {
 };
 
 TraitHead: RawTraitHead = {
-    <name:PathCon> <params:TypeAtom+> => {
-        RawTraitHead { name: Symbol::Unresolved(name), params }
+    <l:@L> <name:PathCon> <name_end:@R> <params:TypeAtom+> <r:@R> => {
+        RawTraitHead {
+            span: (l, r),
+            name_span: (l, name_end),
+            name: Symbol::Unresolved(name),
+            params,
+        }
     },
 };
 

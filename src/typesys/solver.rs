@@ -173,7 +173,7 @@ impl Solver for TypeConstraint {
                             Scheme {
                                 vars: vec![],
                                 constraints: sch.constraints.clone(),
-                                target: sch.target.head.clone()
+                                target: sch.target.head.head.clone()
                             }
                         }
                     ).collect();
@@ -218,7 +218,7 @@ fn solve_trait_bound(
                 tmpl.scheme_ref().instantiate(&mut phox.ctx);
             let mut cs = head.params
                              .iter()
-                             .zip(typed_impl.head.params.iter())
+                             .zip(typed_impl.head.head.params.iter())
                              .map(|(t1, t2)| Constraint::type_eq(t1, t2))
                              .collect::<Vec<_>>();
             cs.extend(constraints.into_vec());
@@ -233,7 +233,7 @@ fn solve_trait_bound(
                     Scheme {
                         vars: vec![],
                         constraints: sch.constraints.clone(),
-                        target: sch.target.head.clone()
+                        target: sch.target.head.head.clone()
                     }
                 }
             ).collect();
@@ -252,15 +252,15 @@ fn lookup_impls_by_trait_head(
     let mut candidates = Vec::new();
     for tmpl in phox.impl_env.get_by_name(&head.name) {
         let sch = tmpl.scheme_ref();
-        if head.name == sch.target.head.name
-            && head.params.len() == sch.target.head.params.len()
+        if head.name == sch.target.head.head.name
+            && head.params.len() == sch.target.head.head.params.len()
         {
             let mut try_ctx = phox.ctx.clone();
             let sch = tmpl.fresh_copy(&mut try_ctx);
             let (_, typed_impl) = sch.instantiate(&mut try_ctx);
             let ok = head.params
                 .iter()
-                .zip(typed_impl.head.params.iter())
+                .zip(typed_impl.head.head.params.iter())
                 .all(|(t1, t2)| try_ctx.ty.unify(t1, t2).is_ok());
             if ok {
                 candidates.push(tmpl)

@@ -98,8 +98,8 @@ impl Validator {
                 }
             }
             Decl::RawImpl(raw) => {
-                ordinary_symbol(&raw.name)?;
-                raw.params.iter().try_for_each(raw_type)?;
+                ordinary_symbol(&raw.head.name)?;
+                raw.head.params.iter().try_for_each(raw_type)?;
                 for member in &mut raw.members {
                     ordinary_name(&member.name)?;
                     self.expression(&mut member.expr, Context::Ordinary)?;

@@ -176,7 +176,7 @@ fn handle_command(phox: &mut api::PhoxEngine, input: &str) -> CommandResult {
 
         ["impls"] => {
             let mut tmpls = phox.impl_env.iter().collect::<Vec<_>>();
-            tmpls.sort_by(|a,b| a.scheme_ref().target.head.partial_cmp(&b.scheme_ref().target.head).unwrap());
+            tmpls.sort_by(|a,b| a.scheme_ref().target.head.head.partial_cmp(&b.scheme_ref().target.head.head).unwrap());
             for tmpl in tmpls {
                 let sch = tmpl.scheme_ref();
                 println!("{}", sch.pretty());
@@ -193,7 +193,7 @@ fn handle_command(phox: &mut api::PhoxEngine, input: &str) -> CommandResult {
         }
         ["impls", "--verbose"] | ["impls", "-v"] => {
             let mut tmpls = phox.impl_env.iter().collect::<Vec<_>>();
-            tmpls.sort_by(|a,b| a.scheme_ref().target.head.partial_cmp(&b.scheme_ref().target.head).unwrap());
+            tmpls.sort_by(|a,b| a.scheme_ref().target.head.head.partial_cmp(&b.scheme_ref().target.head.head).unwrap());
             for tmpl in tmpls {
                 let sch = tmpl.scheme_ref();
                 println!("{};", sch.prettry_all());

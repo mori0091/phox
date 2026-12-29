@@ -3,17 +3,79 @@ use std::fmt;
 
 use super::*;
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ResolvedTraitHead {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
+    pub head: TraitHead,
+    /// Source ranges in the same order as `head.params`.
+    pub arg_spans: Vec<(usize, usize)>,
+}
+
+impl ResolvedTraitHead {
+    pub fn new(head: TraitHead) -> Self {
+        let arg_spans = vec![(0, 0); head.params.len()];
+        Self { span: (0, 0), name_span: (0, 0), head, arg_spans }
+    }
+
+    fn with_head(&self, head: TraitHead) -> Self {
+        Self { span: self.span, name_span: self.name_span, head, arg_spans: self.arg_spans.clone() }
+    }
+}
+
+impl fmt::Debug for ResolvedTraitHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.head, f)
+    }
+}
+
+impl fmt::Display for ResolvedTraitHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.head, f)
+    }
+}
+
+impl FreeVars for ResolvedTraitHead {
+    fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
+        self.head.free_vars(ctx, acc);
+    }
+}
+
+impl Repr for ResolvedTraitHead {
+    fn repr(&self, ctx: &mut UnifiedContext) -> Self {
+        self.with_head(self.head.repr(ctx))
+    }
+}
+
+impl ApplySubst for ResolvedTraitHead {
+    fn apply_subst(&self, subst: &Subst) -> Self {
+        self.with_head(self.head.apply_subst(subst))
+    }
+}
+
+impl RenameForPretty for ResolvedTraitHead {
+    fn rename_var(&self, map: &mut VarNameMap) -> Self {
+        self.with_head(self.head.rename_var(map))
+    }
+}
+
+impl Pretty for ResolvedTraitHead {
+    fn pretty(&self) -> String {
+        self.head.pretty()
+    }
+}
+
 // ----------------------------------------------
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NamedImpl {
-    pub head: TraitHead,
+    pub head: ResolvedTraitHead,
     pub members: Vec<(Symbol, Expr)>,
 }
 
 // ----------------------------------------------
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TypedImpl {
-    pub head: TraitHead,
+    pub head: ResolvedTraitHead,
     pub members: Vec<(Symbol, Expr, Type)>,
 }
 
@@ -161,7 +223,7 @@ impl Scheme<TypedImpl> {
         match self.target.members.iter().find(|(sym, _e, _t)| sym == symbol) {
             Some((_sym, _e, ty)) => {
                 let mut sch = Scheme::new(self.vars.clone(), self.constraints.clone(), ty.clone());
-                sch.constraints.primary = Some(Box::new(self.target.head.clone()));
+                sch.constraints.primary = Some(Box::new(self.target.head.head.clone()));
                 Some(sch)
             }
             None => None,

@@ -584,10 +584,7 @@ fn public_expression_api_resolves_raw_names_types_and_patterns() {
     let cases = [
         (Expr::unresolved_var("missing_e6d"), "missing_e6d"),
         (annotation, "MissingTypeE6d"),
-        (Expr::raw_trait_record(RawTraitHead {
-            name: Symbol::unresolved("MissingTraitE6d"),
-            params: vec![],
-        }), "MissingTraitE6d"),
+        (Expr::raw_trait_record(RawTraitHead::new(Symbol::unresolved("MissingTraitE6d"), vec![])), "MissingTraitE6d"),
         (Expr::con(Symbol::unresolved("MissingConE6d"), vec![]), "MissingConE6d"),
         (Expr::match_(Expr::int(1), vec![MatchArm::new(
             Pat::unresolved_con("MissingConE6d", vec![]), Expr::int(2),

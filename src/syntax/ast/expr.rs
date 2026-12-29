@@ -153,7 +153,7 @@ pub enum ExprBody {
     Array(Vec<Expr>),             // ex. `@[1,2,3]`
     Tuple(Vec<Expr>),             // ex. `(1,)`, `(1, true, ())`
     RawTraitRecord(RawTraitHead), // ex. `@{ Eq Int }`
-    TraitRecord(TraitHead),       //
+    TraitRecord(ResolvedTraitHead),       //
     Record(Vec<(String, Expr)>),  // ex. `@{ x:a, y:b }`
 
     Var(Symbol),

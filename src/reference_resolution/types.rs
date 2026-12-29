@@ -10,7 +10,7 @@ use crate::module::{Path, Symbol};
 use crate::syntax::ast::{
     Expr, ExprBody, ImplValidationError, Item, ItemBody, NamedImpl, NamedStarlet, RawImpl,
     RawStarlet, RawTrait, RawTraitHead, RawType, RawTypeBody, RawTypeDef, RawVariantBody, Stmt,
-    TypeAnnotationBody, TypeDef, TypeParam, Variant, VariantArg, VariantBody,
+    ResolvedTraitHead, TypeAnnotationBody, TypeDef, TypeParam, Variant, VariantArg, VariantBody,
 };
 use crate::typesys::{TraitHead, Type, TypeContext, TypeExpr, TypeVarId};
 
@@ -133,14 +133,18 @@ impl<'a> TypeResolver<'a> {
         &mut self,
         raw: &RawTraitHead,
         params: &mut TypeParameters,
-    ) -> Result<TraitHead, ResolutionError> {
-        Ok(TraitHead {
-            name: self.name_in(&raw.name, Ns::Trait)?,
-            params: raw
-                .params
-                .iter()
-                .map(|t| self.resolve_type(t, params))
-                .collect::<Result<_, _>>()?,
+    ) -> Result<ResolvedTraitHead, ResolutionError> {
+        let name = self.name_in(&raw.name, Ns::Trait)?;
+        let (params, arg_spans) = raw.params.iter()
+            .map(|ty| Ok((self.resolve_type(ty, params)?, ty.span)))
+            .collect::<Result<Vec<_>, ResolutionError>>()?
+            .into_iter()
+            .unzip();
+        Ok(ResolvedTraitHead {
+            span: raw.span,
+            name_span: raw.name_span,
+            head: TraitHead { name, params },
+            arg_spans,
         })
     }
 
@@ -228,26 +232,27 @@ impl<'a> TypeResolver<'a> {
 
     fn resolve_impl_inner(&mut self, raw: &RawImpl, collect: bool) -> Result<NamedImpl, ResolutionError> {
         let mut params = TypeParameters::new();
-        let head = self.resolve_head(&raw.head(), &mut params)?;
-        let (arity, expected) = self.declarations.trait_signature(&head.name)
-            .ok_or_else(|| ResolutionError::InvalidBinding(head.name.clone()))?;
+        let head = self.resolve_head(&raw.head, &mut params)?;
+        let trait_name = &head.head.name;
+        let (arity, expected) = self.declarations.trait_signature(trait_name)
+            .ok_or_else(|| ResolutionError::InvalidBinding(trait_name.clone()))?;
         raw.validate_signature(arity, expected).map_err(|reason| match reason {
             ImplValidationError::UnknownMember(name) => ResolutionError::UnknownTraitMember {
-                trait_name: head.name.clone(), name,
+                trait_name: trait_name.clone(), name,
             },
-            reason => ResolutionError::InvalidImpl { trait_name: head.name.clone(), reason },
+            reason => ResolutionError::InvalidImpl { trait_name: trait_name.clone(), reason },
         })?;
         let mut members = Vec::new();
         for member in &raw.members {
             let expr = if collect {
                 let (mut expr, providers) = resolve_impl_expression_with_providers(
-                    self.declarations, self.imports, self.module, &head.name, &member.expr)?;
+                    self.declarations, self.imports, self.module, trait_name, &member.expr)?;
                 self.expression_types(&mut expr, &mut params)?;
                 self.additional_providers.borrow_mut().extend(providers);
                 expr
             } else {
                 let (mut expr, _) = resolve_impl_expression_with_providers(
-                    self.declarations, self.imports, self.module, &head.name, &member.expr)?;
+                    self.declarations, self.imports, self.module, trait_name, &member.expr)?;
                 self.expression_types(&mut expr, &mut params)?;
                 expr
             };

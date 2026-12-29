@@ -142,8 +142,8 @@ fn infer_decl_named_impl(
     icx: &mut InferCtx,
     named: &NamedImpl,
 ) -> Result<Scheme<TypedImpl>, Error> {
-    let trait_sch_tmpls = trait_members(phox, module, &named.head)
-        .ok_or(Error::UnknownTrait(named.head.name.clone()))?;
+    let trait_sch_tmpls = trait_members(phox, module, &named.head.head)
+        .ok_or(Error::UnknownTrait(named.head.head.name.clone()))?;
 
     // infer type (try)
     for (sym, expr) in named.members.iter() {
@@ -176,7 +176,7 @@ fn infer_decl_named_impl(
         cs.push(Constraint::type_eq(&ty, &ty_inst));
         if let Some(p) = &constraints.primary {
             let hd = *p.clone();
-            for (t1, t2) in hd.params.iter().zip(named.head.params.iter()) {
+            for (t1, t2) in hd.params.iter().zip(named.head.head.params.iter()) {
                 cs.push(Constraint::type_eq(t1, t2));
             }
         }
@@ -648,6 +648,7 @@ pub fn infer_expr(
             unreachable!()
         }
         ExprBody::TraitRecord(head) => {
+            let head = &head.head;
             expr.overload = Some(OverloadState::TraitRecord);
             // eprintln!("TraitRecord({:?})", head);
             // eprintln!("  {}", head.pretty());

@@ -97,6 +97,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
         let ExprBody::TraitRecord(head) = resolved.body else {
             panic!("expected trait record")
         };
+        let head = head.head;
         assert_eq!(head.name, owner("E3Record"));
         let field_type = Type::fun(head.params[0].clone(), Type::int());
         let record_type = Type::Record(vec![

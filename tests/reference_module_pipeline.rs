@@ -186,7 +186,7 @@ fn expr(e: &Expr, declarations: &DeclarationIndex, counts: &mut Counts) {
         ExprBody::FieldAccess(e, _) | ExprBody::TupleAccess(e, _) => expr(e, declarations, counts),
         ExprBody::TraitRecord(h) => {
             counts.records += 1;
-            head(h, declarations, counts);
+            head(&h.head, declarations, counts);
         }
         ExprBody::RawTraitRecord(_) => panic!("raw trait record"),
         ExprBody::Lit(_) | ExprBody::Builtin(_) => {}
@@ -219,7 +219,7 @@ fn items(items: &[ResolvedItem], declarations: &DeclarationIndex, counts: &mut C
                 }
             }
             Body::Impl(implementation) => {
-                head(&implementation.head, declarations, counts);
+                head(&implementation.head.head, declarations, counts);
                 for (s, e) in &implementation.members {
                     symbol(s, declarations, counts);
                     expr(e, declarations, counts);

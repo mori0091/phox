@@ -167,10 +167,9 @@ pub struct RawTraitMember{
 }
 
 // ----------------------------------------------
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawImpl {
-    pub name: Symbol,
-    pub params: Vec<RawType>,
+    pub head: RawTraitHead,
     pub members: Vec<RawImplMember>,
 }
 
@@ -205,8 +204,8 @@ impl RawImpl {
         arity: usize,
         members: &[String],
     ) -> Result<(), ImplValidationError> {
-        if self.params.len() != arity {
-            return Err(ImplValidationError::Arity { expected: arity, actual: self.params.len() });
+        if self.head.params.len() != arity {
+            return Err(ImplValidationError::Arity { expected: arity, actual: self.head.params.len() });
         }
         let mut seen = HashSet::new();
         for member in &self.members {
@@ -226,12 +225,15 @@ impl RawImpl {
         }
         Ok(())
     }
+}
 
-    pub fn head(&self) -> RawTraitHead {
-        RawTraitHead {
-            name: self.name.clone(),
-            params: self.params.clone(),
-        }
+impl fmt::Debug for RawImpl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawImpl")
+            .field("name", &self.head.name)
+            .field("params", &self.head.params)
+            .field("members", &self.members)
+            .finish()
     }
 }
 
@@ -243,8 +245,25 @@ pub struct RawStarlet {
 }
 
 // ----------------------------------------------
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTraitHead {
+    pub span: (usize, usize),
+    pub name_span: (usize, usize),
     pub name: Symbol,           // trait name (ex. Eq)
     pub params: Vec<RawType>,   // instance type params (ex. [Int])
+}
+
+impl RawTraitHead {
+    pub fn new(name: Symbol, params: Vec<RawType>) -> Self {
+        Self { span: (0, 0), name_span: (0, 0), name, params }
+    }
+}
+
+impl fmt::Debug for RawTraitHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawTraitHead")
+            .field("name", &self.name)
+            .field("params", &self.params)
+            .finish()
+    }
 }

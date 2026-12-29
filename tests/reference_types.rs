@@ -274,7 +274,7 @@ fn embedded_raw_types_use_offsets_in_the_full_input() {
     let ItemBody::Decl(Decl::Trait(trait_def)) = &items[1].body else { panic!("expected trait") };
     assert_type_span(source, &trait_def.members[0].ty, 54, "a -> a");
     let ItemBody::Decl(Decl::RawImpl(implementation)) = &items[2].body else { panic!("expected impl") };
-    assert_type_span(source, &implementation.params[0], 75, "@[Int]");
+    assert_type_span(source, &implementation.head.params[0], 75, "@[Int]");
     let ItemBody::Expr(tuple) = &items[3].body else { panic!("expected expression") };
     let ExprBody::Tuple(elements) = &tuple.body else { panic!("expected tuple") };
     let Some(TypeAnnotation { body: TypeAnnotationBody::Raw(annotation), .. }) = &elements[0].ty_annotated else {
@@ -337,7 +337,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
         panic!("impl")
     };
     let implementation = resolver.resolve_impl(raw).unwrap();
-    assert_eq!(implementation.head.name, tr.name);
+    assert_eq!(implementation.head.head.name, tr.name);
     assert_eq!(implementation.members[0].0, Symbol::Method("echo".into()));
     let ExprBody::Abs(_, body) = &implementation.members[0].1.body else {
         panic!("lambda")
@@ -365,12 +365,9 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
             Type::array(a.clone()),
         )
     );
-    let head = RawTraitHead {
-        name: Symbol::unresolved("Echo"),
-        params: vec![RawType::new(RawTypeBody::VarName("a".into()))],
-    };
+    let head = RawTraitHead::new(Symbol::unresolved("Echo"), vec![RawType::new(RawTypeBody::VarName("a".into()))]);
     assert_eq!(
-        resolver.resolve_head(&head, &mut params).unwrap().params,
+        resolver.resolve_head(&head, &mut params).unwrap().head.params,
         vec![a]
     );
 
@@ -390,12 +387,12 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     ));
 
     let mut imported = raw_impl(&items);
-    imported.name = Symbol::Unresolved(Path::relative(vec!["lib", "Remote"]));
+    imported.head.name = Symbol::Unresolved(Path::relative(vec!["lib", "Remote"]));
     imported.members.truncate(1);
     imported.members[0].name = "remote".into();
     let imported = resolver.resolve_impl(&imported).unwrap();
     assert_eq!(
-        imported.head.name,
+        imported.head.head.name,
         Symbol::Unique(module.concat_str(&["library", "Remote"]))
     );
     let wrapped = RawType::new(RawTypeBody::ConName(Symbol::Unresolved(Path::relative(vec!["lib", "Wrapped"]))));
@@ -406,13 +403,13 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
 
     // An impl shares variables between its head and all member expressions.
     let mut raw = raw_impl(&items);
-    raw.params = vec![RawType::new(RawTypeBody::VarName("a".into()))];
+    raw.head.params = vec![RawType::new(RawTypeBody::VarName("a".into()))];
     let mut annotated = Expr::unit();
     annotated.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::VarName("a".into())))));
     raw.members[0].expr = Box::new(annotated.clone());
     raw.members[1].expr = Box::new(parse_expr("@{ Echo a }").unwrap());
     let first = resolver.resolve_impl(&raw).unwrap();
-    let a = first.head.params[0].clone();
+    let a = first.head.head.params[0].clone();
     assert_eq!(
         first.members[0].1.ty_annotated,
         Some(TypeAnnotation::new(TypeAnnotationBody::Named(a.clone())))
@@ -420,9 +417,9 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     let ExprBody::TraitRecord(head) = &first.members[1].1.body else {
         panic!("record")
     };
-    assert_eq!(head.params, vec![a.clone()]);
+    assert_eq!(head.head.params, vec![a.clone()]);
     let second = resolver.resolve_impl(&raw).unwrap();
-    assert_ne!(second.head.params[0], a);
+    assert_ne!(second.head.head.params[0], a);
 
     // Expression annotations and trait records share the supplied scope.
     let mut scope = TypeParameters::new();
@@ -438,9 +435,9 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     };
     assert_eq!(
         parts[0].ty_annotated,
-        Some(TypeAnnotation::new(TypeAnnotationBody::Named(head.params[0].clone())))
+        Some(TypeAnnotation::new(TypeAnnotationBody::Named(head.head.params[0].clone())))
     );
-    assert_ne!(head.params[0], a);
+    assert_ne!(head.head.params[0], a);
 }
 
 fn raw_impl(items: &[phox::syntax::ast::Item]) -> phox::syntax::ast::RawImpl {
@@ -567,4 +564,87 @@ fn independent_starlets_and_expression_scopes_allocate_in_the_supplied_context()
 mod test_support {
     #![allow(dead_code)]
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
+}
+
+#[test]
+fn trait_head_spans_survive_resolution_and_generalization() {
+    use phox::api::DEFAULT_USER_ROOT_MODULE_NAME;
+    use phox::syntax::ast::ResolvedTraitHead;
+    use phox::typesys::{ApplySubst, Pretty, RenameForPretty, Repr, Subst, Var, VarNameMap};
+
+    let mut engine = test_support::engine();
+    engine.run("mod heads { trait Locate a b { locate : a -> b -> a; }; }; 0").unwrap();
+    let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+    let path = root.borrow().path();
+    let text = "heads::Locate /* λ */ (a) b";
+    let record_source = format!("@{{ /* é */ {text} /* end */ }}");
+    let impl_source = format!(r"impl /* é */ {text} /* end */ {{ locate = \x. \y. x; }};");
+    let record = parse_expr(&record_source).unwrap();
+    let ExprBody::RawTraitRecord(raw_record) = &record.body else {
+        panic!("expected raw trait record");
+    };
+    let mut items = parse_items(&impl_source).unwrap();
+    let ItemBody::Decl(Decl::RawImpl(raw_impl)) = &items[0].body else {
+        panic!("expected raw impl");
+    };
+    let raw_impl = raw_impl.clone();
+    let check = |source: &str, raw: &RawTraitHead, start: usize| {
+        let name = "heads::Locate";
+        assert_eq!(raw.span, (start, start + text.len()));
+        assert_eq!(&source[raw.span.0..raw.span.1], text);
+        assert_eq!(raw.name_span, (start, start + name.len()));
+        assert_eq!(&source[raw.name_span.0..raw.name_span.1], name);
+        assert_eq!(raw.params.len(), 2);
+        assert_type_span(source, &raw.params[0], start + text.find("(a)").unwrap(), "(a)");
+        assert_type_span(source, &raw.params[1], start + text.len() - 1, "b");
+    };
+    check(&record_source, raw_record, 12);
+    check(&impl_source, &raw_impl.head, 14);
+
+    let assert_location = |head: &ResolvedTraitHead, raw: &RawTraitHead| {
+        assert_eq!(head.span, raw.span);
+        assert_eq!(head.name_span, raw.name_span);
+        assert_eq!(head.arg_spans.len(), head.head.params.len());
+        assert_eq!(head.arg_spans, raw.params.iter().map(|ty| ty.span).collect::<Vec<_>>());
+    };
+    let mut types = TypeContext::new();
+    let mut resolver = TypeResolver::new(
+        engine.declaration_index(), engine.import_index(), &path, &mut types,
+    );
+    let resolved = resolver.resolve_expression(&record, &mut TypeParameters::new()).unwrap();
+    let ExprBody::TraitRecord(head) = &resolved.body else { panic!("expected resolved head") };
+    assert_location(head, raw_record);
+    assert_eq!(resolved.span, record.span);
+    let named = resolver.resolve_impl(&raw_impl).unwrap();
+    assert_location(&named.head, &raw_impl.head);
+
+    engine.run_items(&root, &mut items).unwrap();
+    let ItemBody::Decl(Decl::SchImpl(scheme)) = &items[0].body else {
+        panic!("expected generalized impl");
+    };
+    let head = &scheme.target.head;
+    assert_location(head, &raw_impl.head);
+    let [Type::Var(first), Type::Var(second)] = head.head.params.as_slice() else {
+        panic!("expected two generalized type variables");
+    };
+    assert_ne!(first, second);
+    let unlocated = ResolvedTraitHead::new(head.head.clone());
+    assert_eq!((unlocated.span, unlocated.name_span), ((0, 0), (0, 0)));
+    assert_eq!(unlocated.arg_spans, vec![(0, 0); 2]);
+    assert_ne!(&unlocated, head);
+    assert_eq!(unlocated.head, head.head);
+    assert_eq!(format!("{unlocated:?}"), format!("{head:?}"));
+    assert_eq!(unlocated.pretty(), head.pretty());
+    let mut relocated = scheme.clone();
+    relocated.target.head = unlocated;
+    assert_eq!(relocated.pretty(), scheme.pretty());
+
+    let substituted = scheme.target.apply_subst(&Subst::from([(Var::Ty(*first), Type::int())]));
+    let renamed = scheme.target.rename_var(&mut VarNameMap::new());
+    let normalized = scheme.target.repr(&mut engine.ctx);
+    assert_eq!(substituted.head.head.params, vec![Type::int(), Type::Var(*second)]);
+    assert_ne!(renamed.head.head.params, head.head.params);
+    for transformed in [&substituted, &renamed, &normalized] {
+        assert_location(&transformed.head, &raw_impl.head);
+    }
 }

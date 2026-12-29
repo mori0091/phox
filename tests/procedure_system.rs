@@ -501,7 +501,7 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
                 fields[0] = nested;
             }
             ItemBody::Decl(Decl::Trait(raw)) => raw.members[0].ty = Box::new(nested),
-            ItemBody::Decl(Decl::RawImpl(raw)) => raw.params[0] = nested,
+            ItemBody::Decl(Decl::RawImpl(raw)) => raw.head.params[0] = nested,
             ItemBody::Expr(Expr {
                 body: ExprBody::RawTraitRecord(head),
                 ..

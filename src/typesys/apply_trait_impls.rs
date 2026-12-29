@@ -221,7 +221,7 @@ fn apply_overloaded_expr(
             let ExprBody::TraitRecord(head) = &expr.body else {
                 panic!("trait record selection on a non-record expression");
             };
-            let head = head.repr(&mut phox.ctx);
+            let head = head.head.repr(&mut phox.ctx);
             let prepared = phox.prepare_record(&head, &ty).map_err(application_error)?;
             (CacheKey::Record(head.repr(&mut phox.ctx), ty.repr(&mut phox.ctx)), prepared, true)
         }

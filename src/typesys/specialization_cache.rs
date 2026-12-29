@@ -334,7 +334,7 @@ mod tests {
         let mut field = Expr::int(5);
         field.ty = Some(Type::int());
         let implementation = TypedImpl {
-            head: head.clone(),
+            head: crate::syntax::ast::ResolvedTraitHead::new(head.clone()),
             members: vec![(Symbol::local("purity_member"), field, Type::int())],
         };
         register_decl(&mut engine, &root, &mut Decl::SchImpl(Scheme::mono(implementation))).unwrap();
@@ -343,7 +343,7 @@ mod tests {
             for first in [Purity::Impure, Purity::Pure] {
                 engine.clear_specialization_cache();
                 for use_site in [first, Purity::Pure] {
-                    let mut expression = Expr::expr(ExprBody::TraitRecord(head.clone()));
+                    let mut expression = Expr::expr(ExprBody::TraitRecord(crate::syntax::ast::ResolvedTraitHead::new(head.clone())));
                     expression.ty = Some(Type::Record(vec![("purity_member".into(), Type::int())]));
                     expression.overload = Some(OverloadState::TraitRecord);
                     expression.purity = Some(use_site);

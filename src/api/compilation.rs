@@ -396,8 +396,8 @@ impl PhoxEngine {
         named_trait: Option<&crate::reference_resolution::NamedTrait>,
     ) -> Result<(), Error> {
         if let ItemBody::Decl(Decl::NamedImpl(named)) = &resolved.body {
-            if let Some(existing) = self.impl_env.conflicting_head(&named.head, &self.ctx) {
-                return Err(Error::OverlappingImpl { it: named.head.clone(), existing });
+            if let Some(existing) = self.impl_env.conflicting_head(&named.head.head, &self.ctx) {
+                return Err(Error::OverlappingImpl { it: named.head.head.clone(), existing });
             }
         }
         if let Some(named) = named_trait {

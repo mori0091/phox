@@ -31,7 +31,7 @@ fn instantiate_impl(
     member_type: Option<(&Symbol, &Type)>,
 ) -> Result<TypedImpl, CandidateApplicationError> {
     let implementation = specialize_impl(engine, template, |implementation| {
-        let mut constraints = implementation.head.params.iter().zip(&head.params)
+        let mut constraints = implementation.head.head.params.iter().zip(&head.params)
             .map(|(actual, expected)| crate::typesys::Constraint::type_eq(actual, expected))
             .collect::<Vec<_>>();
         if let Some(ty) = record_type {
@@ -55,7 +55,7 @@ fn matching_impl(
 ) -> Result<ImplTemplate, CandidateApplicationError> {
     let candidates = engine.impl_env.get_by_name(&head.name);
     let matches = matching_impls(engine, candidates, |ctx, implementation| {
-        let actual = &implementation.head;
+        let actual = &implementation.head.head;
         actual.params.len() == head.params.len()
             && actual.params.iter().zip(&head.params).all(|(a, b)| ctx.ty.unify(a, b).is_ok())
             && record_type.is_none_or(|ty| ctx.ty.unify(&impl_record_type(implementation), ty).is_ok())
@@ -88,7 +88,7 @@ fn validate_impl(
     engine: &mut PhoxEngine, scheme: &crate::typesys::Scheme<TypedImpl>,
     head: &TraitHead, extra: Option<(Type, Type)>,
 ) -> Result<(), CandidateApplicationError> {
-    let mut types = scheme.target.head.params.clone();
+    let mut types = scheme.target.head.head.params.clone();
     if let Some((actual, _)) = &extra { types.push(actual.clone()); }
     let projected = crate::typesys::Scheme::new(scheme.vars.clone(), scheme.constraints.clone(), Type::Tuple(types));
     let (constraints, types) = projected.instantiate(&mut engine.ctx);
