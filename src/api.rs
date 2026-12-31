@@ -49,6 +49,7 @@ use loader::*;
 pub const DEFAULT_USER_ROOT_MODULE_NAME: &str = "__main__";
 
 pub struct PhoxEngine {
+    sources: crate::source::SourceMap,
     pub ctx: UnifiedContext,
     pub roots: RootModules,
     pub extern_symbol_envs: IndexMap<Path, SymbolEnv>, // extern symbol table for each modules
@@ -68,6 +69,11 @@ pub struct PhoxEngine {
 }
 
 impl PhoxEngine {
+    /// Access the source snapshots retained by this engine.
+    pub fn source_map(&self) -> &crate::source::SourceMap {
+        &self.sources
+    }
+
     /// Construct an engine by booting the standard library.
     pub fn new() -> Self {
         Self::boot_real()
@@ -102,6 +108,7 @@ impl PhoxEngine {
 
     fn unbooted() -> Self {
         PhoxEngine {
+            sources: crate::source::SourceMap::default(),
             ctx: UnifiedContext::new(),
             roots: RootModules::new(),
             extern_symbol_envs: IndexMap::new(),

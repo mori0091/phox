@@ -1,5 +1,6 @@
 pub mod api;
 pub mod syntax;
+pub mod source;
 pub mod typesys;
 pub mod repl;
 pub mod reference_resolution;
