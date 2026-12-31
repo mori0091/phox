@@ -1,3 +1,4 @@
+use phox::api::{SubmissionError, SubmissionErrorKind};
 use phox::api::{parse_items};
 use phox::error::Error;
 use phox::module::Path;
@@ -62,8 +63,8 @@ fn signatures_and_head_overlap_follow_the_same_rules() {
         ("impl CheckE3 Int { check_e3 = \\x. x; check_e3 = \\x. x; };",
          ImplValidationError::DuplicateMember("check_e3".into())),
     ] {
-        assert!(matches!(engine.run(source),
-            Err(Error::InvalidImpl { reason: actual, .. }) if actual == reason));
+        assert!(matches!(engine.run(source).as_ref().map_err(SubmissionError::kind),
+            Err(SubmissionErrorKind::Compile(Error::InvalidImpl { reason: actual, .. })) if *actual == reason));
         let module = Path::absolute(vec!["__main__"]);
         let mut types = TypeContext::new();
         let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &module, &mut types);
@@ -71,9 +72,9 @@ fn signatures_and_head_overlap_follow_the_same_rules() {
             Err(ResolutionError::InvalidImpl { reason: actual, .. }) if actual == reason));
     }
     let unknown = "impl CheckE3 Int { nonexistent_e3 = \\x. x; };";
-    assert!(matches!(engine.run(unknown), Err(Error::UnknownTraitMember(_))));
+    assert!(matches!(engine.run(unknown).as_ref().map_err(SubmissionError::kind), Err(SubmissionErrorKind::Compile(Error::UnknownTraitMember(_)))));
     let arity = "impl CheckE3 Int Bool { check_e3 = \\x. x; other_e3 = \\x. x; };";
-    assert!(matches!(engine.run(arity), Err(Error::TraitArityMismatch { expected: 1, actual: 2, .. })));
+    assert!(matches!(engine.run(arity).as_ref().map_err(SubmissionError::kind), Err(SubmissionErrorKind::Compile(Error::TraitArityMismatch { expected: 1, actual: 2, .. }))));
     let module = Path::absolute(vec!["__main__"]);
     let mut types = TypeContext::new();
     let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &module, &mut types);
@@ -83,8 +84,8 @@ fn signatures_and_head_overlap_follow_the_same_rules() {
     let short = "impl ImportedE3 Int { shared_e3 = \\x. x; };";
     let long = "impl ImportedE3 Int Bool Int { shared_e3 = \\x. x; };";
     for (source, actual) in [(short, 1), (long, 3)] {
-        assert!(matches!(engine.run(source),
-            Err(Error::TraitArityMismatch { expected: 2, actual: n, .. }) if n == actual));
+        assert!(matches!(engine.run(source).as_ref().map_err(SubmissionError::kind),
+            Err(SubmissionErrorKind::Compile(Error::TraitArityMismatch { expected: 2, actual: n, .. })) if *n == actual));
         let mut types = TypeContext::new();
         let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &module, &mut types);
         assert!(matches!(resolver.resolve_impl(&raw_impl(source)),
@@ -92,25 +93,25 @@ fn signatures_and_head_overlap_follow_the_same_rules() {
     }
 
     engine.run(r#"impl ForwardE3 (Option a) { forward_e3 = \x. x; }; 0"#).unwrap();
-    assert!(matches!(engine.run(r#"impl ForwardE3 (Option Int) { forward_e3 = \x. x; }; 0"#),
-        Err(Error::OverlappingImpl { .. })));
+    assert!(matches!(engine.run(r#"impl ForwardE3 (Option Int) { forward_e3 = \x. x; }; 0"#).as_ref().map_err(SubmissionError::kind),
+        Err(SubmissionErrorKind::Compile(Error::OverlappingImpl { .. }))));
     engine.run(r#"impl ReverseE3 (Option Int) { reverse_e3 = \x. x; }; 0"#).unwrap();
-    assert!(matches!(engine.run(r#"impl ReverseE3 (Option a) { reverse_e3 = \x. x; }; 0"#),
-        Err(Error::OverlappingImpl { .. })));
+    assert!(matches!(engine.run(r#"impl ReverseE3 (Option a) { reverse_e3 = \x. x; }; 0"#).as_ref().map_err(SubmissionError::kind),
+        Err(SubmissionErrorKind::Compile(Error::OverlappingImpl { .. }))));
     engine.run(r#"impl ConstrainedE3 (Option a) {
         compare_e3 = \x. \y. @{Eq (Option a)}.(==) x y;
     }; 0"#).unwrap();
     assert!(matches!(engine.run(r#"impl ConstrainedE3 (Option Int) {
         compare_e3 = \x. \y. true;
-    }; 0"#), Err(Error::OverlappingImpl { .. })));
+    }; 0"#).as_ref().map_err(SubmissionError::kind), Err(SubmissionErrorKind::Compile(Error::OverlappingImpl { .. }))));
     // Repeated variables must remain shared during unification.
     engine.run(r#"
         impl PairCheckE3 (PairE3 a a) { pair_e3 = \x. x; };
         impl PairCheckE3 (PairE3 Int Bool) { pair_e3 = \x. x; };
         0
     "#).unwrap();
-    assert!(matches!(engine.run(r#"impl PairCheckE3 (PairE3 b b) { pair_e3 = \x. x; }; 0"#),
-        Err(Error::OverlappingImpl { .. })));
+    assert!(matches!(engine.run(r#"impl PairCheckE3 (PairE3 b b) { pair_e3 = \x. x; }; 0"#).as_ref().map_err(SubmissionError::kind),
+        Err(SubmissionErrorKind::Compile(Error::OverlappingImpl { .. }))));
 
 }
 

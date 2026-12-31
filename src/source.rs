@@ -96,7 +96,7 @@ impl SourceSpan {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct SourceMap {
     snapshots: HashMap<SourceId, SourceSnapshot>,
 }
@@ -129,6 +129,19 @@ impl SourceMap {
 
     pub fn remove(&mut self, id: SourceId) -> Option<SourceSnapshot> {
         self.snapshots.remove(&id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (SourceId, &SourceSnapshot)> {
+        self.snapshots.iter().map(|(&id, snapshot)| (id, snapshot))
+    }
+
+    pub(crate) fn take_selected(&mut self, ids: impl IntoIterator<Item = SourceId>) -> Self {
+        let snapshots = ids
+            .into_iter()
+            .filter_map(|id| self.remove(id).map(|snapshot| (id, snapshot)))
+            .collect();
+        Self { snapshots }
     }
 
     #[cfg(feature = "test-fixtures")]
@@ -240,6 +253,24 @@ mod tests {
         let empty = map.register(SourceOrigin::Api, Rc::from("")).unwrap();
         let at = map.span(empty, Span::new(0, 0).unwrap()).unwrap();
         assert_eq!(map.slice(at), Some(""));
+    }
+
+    #[test]
+    fn transfer_moves_only_selected_snapshots_without_copying_text() {
+        let mut map = SourceMap::default();
+        let origin = SourceOrigin::File("selected.phx".into());
+        let body: Rc<str> = Rc::from("selected");
+        let id = map.register(origin.clone(), body.clone()).unwrap();
+        let keep = map.register(SourceOrigin::Api, Rc::from("keep")).unwrap();
+        let at = map.span(id, Span::new(0, 8).unwrap()).unwrap();
+        let selected = map.take_selected([id, id]);
+        assert!(map.get(id).is_none());
+        assert_eq!(map.get(keep).unwrap().text(), "keep");
+        let moved = selected.get(id).unwrap();
+        assert_eq!(moved.origin(), &origin);
+        assert!(Rc::ptr_eq(&moved.text, &body));
+        assert_eq!(selected.slice(at), Some("selected"));
+        assert!(selected.get(keep).is_none());
     }
 
     #[test]

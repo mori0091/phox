@@ -1,5 +1,5 @@
 use super::*;
-use crate::api::{discovery, parse};
+use crate::api::{discovery, parse, SourceMap, SubmissionSources};
 use crate::typesys::{ApplySubst, RenameForPretty, Repr, Subst, UnifiedContext, VarNameMap};
 
 fn analyze(source: &str) -> Vec<Item> {
@@ -149,7 +149,7 @@ fn analysis_ignores_purity_claims_for_expressions_and_callees() {
 fn discovered_copies_are_analyzed_with_fresh_module_context() {
     let root = Path::absolute(vec!["__main__"]);
     let mut items = parse("mod nested { *let p! = proc() { q!() }; 1 }; 0").unwrap();
-    let mut discovered = discovery::discover_module_items(&root, &items).unwrap();
+    let mut discovered = discovery::discover_module_items(&root, &items, &mut SourceMap::default(), &mut SubmissionSources::default()).unwrap();
     analyze_submission(&mut items, &mut discovered).unwrap();
     let child = &discovered[&root.concat_str(&["nested"])];
     let ItemBody::Decl(Decl::RawStarlet(definition)) = &child[0].body else {
@@ -162,7 +162,7 @@ fn discovered_copies_are_analyzed_with_fresh_module_context() {
     assert_eq!(expr(&child[1]).purity, Some(Purity::Pure));
 
     let mut items = parse("*let p! = proc() { q!() }; mod nested { q!() }; 0").unwrap();
-    let mut discovered = discovery::discover_module_items(&root, &items).unwrap();
+    let mut discovered = discovery::discover_module_items(&root, &items, &mut SourceMap::default(), &mut SubmissionSources::default()).unwrap();
     assert!(matches!(
         analyze_submission(&mut items, &mut discovered),
         Err(Error::InvalidAst(_))

@@ -1,3 +1,4 @@
+use phox::api::{SubmissionError, SubmissionErrorKind};
 use phox::api::{parse_items};
 use phox::error::Error;
 use phox::module::{Path, Symbol};
@@ -71,9 +72,9 @@ fn rejects_unused_trait_parameters_but_accepts_phantom_adt() {
         .unwrap();
     let result = engine.run("trait BadE3 a b { bad_e3 : Int; }; 0");
     assert!(matches!(
-        result,
-        Err(Error::UnusedTraitParameters { trait_name, parameters })
-            if trait_name == "BadE3" && parameters == ["a", "b"]
+        result.as_ref().map_err(SubmissionError::kind),
+        Err(SubmissionErrorKind::Compile(Error::UnusedTraitParameters { trait_name, parameters }))
+            if trait_name == "BadE3" && parameters.as_slice() == ["a", "b"]
     ));
 }
 

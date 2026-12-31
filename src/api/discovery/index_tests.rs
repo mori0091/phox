@@ -9,7 +9,7 @@ use DeclarationNamespace as Ns;
 fn index_source(source: &str) -> (DeclarationIndex, ImportIndex) {
     let root = Path::absolute(vec!["__main__"]);
     let items = parse(source).unwrap();
-    let discovered = discover_module_items(&root, &items).unwrap();
+    let discovered = discover_module_items(&root, &items, &mut SourceMap::default(), &mut SubmissionSources::default()).unwrap();
     let mut declarations = DeclarationIndex::default();
     declarations.index_source_items(&root, &items);
     for (module, items) in &discovered {

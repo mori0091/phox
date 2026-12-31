@@ -558,7 +558,7 @@ mod tests {
         assert_eq!(value.to_string(), "(true, true)");
         for source in [r"probe_outer (Some (\x. x))", r"probe_wrap (Some (\x. x))"] {
             let (bad, _) = inspect_indexed(&mut engine, source);
-            assert!(matches!(bad, Err(Error::MissingImpl(_))), "{bad:?}");
+            assert!(matches!(bad.as_ref().map_err(SubmissionError::kind), Err(SubmissionErrorKind::Compile(Error::MissingImpl(_)))), "{bad:?}");
         }
     }
 
@@ -580,7 +580,7 @@ mod tests {
 
     // Run name resolution, inference and solving. Skip application
     // and VM execution while inspecting the solver's inputs and selections.
-    fn inspect_indexed(engine: &mut PhoxEngine, src: &str) -> (Result<(), Error>, InferenceOverloads) {
+    fn inspect_indexed(engine: &mut PhoxEngine, src: &str) -> (Result<(), SubmissionError>, InferenceOverloads) {
         let old = engine.inference_overloads.replace(InferenceOverloads {
             inspection: Some(Vec::new()),
             stop: CompilationStop::AfterSelection,
@@ -778,6 +778,9 @@ mod tests {
         let result = engine.run("type RollbackSpecialization = RollbackSpecialization; let rollback_prefix = 10; rollback_caller 7");
         let error = result.unwrap_err();
         assert!(error.contains("resolved application"), "{error}");
+        let (failed_source, snapshot) = error.source_map().entries().next().unwrap();
+        assert!(snapshot.text().contains("rollback_prefix"));
+        assert!(engine.source_map().get(failed_source).is_none());
         assert_eq!(engine.specialization_cache_entries(), cached);
         assert_eq!(engine.globals, globals);
         assert!(engine.declaration_index.ids_named(&root, "rollback_prefix").is_empty());

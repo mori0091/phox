@@ -1,3 +1,4 @@
+use phox::api::SubmissionErrorKind;
 use phox::error::Error;
 
 #[test]
@@ -55,7 +56,7 @@ fn split_trait_members_and_hidden_head_parameters() {
     assert_eq!(value.to_string(), "(101, 202, 201, 102, 7, false)");
     // Both impls have the same type for this member. Do not silently pick one.
     let error = engine.run("hidden_foo_e3 1").unwrap_err();
-    assert!(matches!(error, Error::AmbiguousVariable { .. } | Error::AmbiguousImpl { .. } | Error::NoMatchingOverload(_)), "{error:?}");
+    assert!(matches!(error.kind(), SubmissionErrorKind::Compile(Error::AmbiguousVariable { .. } | Error::AmbiguousImpl { .. } | Error::NoMatchingOverload(_))), "{error:?}");
     let (value, _) = engine.run(
         "let a = @{HiddenApplyE3 Int Bool}; let b = @{HiddenApplyE3 Int Int}; (a.hidden_foo_e3 1, b.hidden_foo_e3 1)"
     ).unwrap();

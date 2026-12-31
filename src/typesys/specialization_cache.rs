@@ -603,12 +603,12 @@ mod tests {
             ));
             assert_eq!(result.unwrap().0.to_string(), "(1, 2, 31, 42, 31, 42)");
             let (bad, _) = measure_specializations(enabled, true, || engine.run("@{cache_left::A Bool}"));
-            assert!(matches!(bad, Err(crate::error::Error::MissingImpl(_))), "{bad:?}");
+            assert!(matches!(bad.as_ref().map_err(crate::api::SubmissionError::kind), Err(crate::api::SubmissionErrorKind::Compile(crate::error::Error::MissingImpl(_)))), "{bad:?}");
             errors.push(bad.unwrap_err());
             let (good, _) = measure_specializations(enabled, true, || engine.run("cache_left::shared_cache 1"));
             assert_eq!(good.unwrap().0.to_string(), "1");
         }
-        assert_eq!(errors[0], errors[1]);
+        assert_eq!(errors[0].kind(), errors[1].kind());
     }
 
     #[test]

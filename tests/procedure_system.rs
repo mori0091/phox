@@ -1,3 +1,4 @@
+use phox::api::{SubmissionError, SubmissionErrorKind};
 use indexmap::IndexSet;
 use phox::api::{parse, parse_expr, parse_type, DEFAULT_USER_ROOT_MODULE_NAME};
 use phox::coreir::CoreIR;
@@ -308,8 +309,8 @@ fn public_submission_loads_procedures_and_rejects_ordinary_calls_atomically() {
     let call = Expr::proc_call(Expr::unresolved_var("work!"), vec![]);
     let mut items = vec![Item::expr(call.clone())];
     assert!(matches!(
-        engine.run_items(&root, &mut items),
-        Err(Error::InvalidAst(_))
+        engine.run_items(&root, &mut items).as_ref().map_err(SubmissionError::kind),
+        Err(SubmissionErrorKind::Compile(Error::InvalidAst(_)))
     ));
     assert_eq!(items, vec![Item::expr(call)]);
     assert_eq!(engine.run("1!=2").unwrap().0.to_string(), "true");
@@ -334,8 +335,8 @@ fn direct_procedure_references_are_rejected_before_resolution() {
         let expr = Expr::expr(ExprBody::Var(NameOccurrence::new(symbol)));
         let mut items = vec![Item::expr(expr)];
         assert!(matches!(
-            engine.run_items(&root, &mut items),
-            Err(Error::InvalidAst(_))
+            engine.run_items(&root, &mut items).as_ref().map_err(SubmissionError::kind),
+            Err(SubmissionErrorKind::Compile(Error::InvalidAst(_)))
         ));
     }
 }
@@ -361,8 +362,8 @@ fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
             Err(Error::InvalidAst(_))
         ));
         assert!(matches!(
-            engine.run_items(&root, &mut vec![Item::expr(expr)]),
-            Err(Error::InvalidAst(_))
+            engine.run_items(&root, &mut vec![Item::expr(expr)]).as_ref().map_err(SubmissionError::kind),
+            Err(SubmissionErrorKind::Compile(Error::InvalidAst(_)))
         ));
     }
 
@@ -373,8 +374,8 @@ fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
         Err(Error::InvalidAst(_))
     ));
     assert!(matches!(
-        engine.run_items(&root, &mut vec![Item::expr(array)]),
-        Err(Error::InvalidAst(_))
+        engine.run_items(&root, &mut vec![Item::expr(array)]).as_ref().map_err(SubmissionError::kind),
+        Err(SubmissionErrorKind::Compile(Error::InvalidAst(_)))
     ));
 
     let mut items = parse("*let work! = proc() {};").unwrap();
@@ -392,8 +393,8 @@ fn raw_procedure_type_is_not_accepted_as_an_ast_annotation() {
         RawType::new(RawTypeBody::Proc(vec![], Box::new(RawType::new(RawTypeBody::VarName(NameOccurrence::new("a".into())))))),
     ))))));
     assert!(matches!(
-        engine.infer_expr_scheme(&expr),
-        Err(Error::InvalidAst(_))
+        engine.infer_expr_scheme(&expr).as_ref().map_err(SubmissionError::kind),
+        Err(SubmissionErrorKind::Compile(Error::InvalidAst(_)))
     ));
 }
 
@@ -432,8 +433,8 @@ fn direct_ast_cannot_use_procedures_as_values_or_in_ordinary_positions() {
         )),
     ] {
         assert!(matches!(
-            engine.run_items(&root, &mut vec![item]),
-            Err(Error::InvalidAst(_))
+            engine.run_items(&root, &mut vec![item]).as_ref().map_err(SubmissionError::kind),
+            Err(SubmissionErrorKind::Compile(Error::InvalidAst(_)))
         ));
     }
 
@@ -526,8 +527,8 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
     overloaded.overload = Some(OverloadState::Pending(OverloadSiteId(1)));
     for expr in [annotated, typed, overloaded] {
         assert!(matches!(
-            engine.infer_expr_scheme(&expr),
-            Err(Error::InvalidAst(_))
+            engine.infer_expr_scheme(&expr).as_ref().map_err(SubmissionError::kind),
+            Err(SubmissionErrorKind::Compile(Error::InvalidAst(_)))
         ));
     }
 }

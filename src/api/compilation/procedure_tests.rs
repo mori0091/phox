@@ -1,7 +1,7 @@
 use super::*;
 use crate::typesys::measure_specializations;
 
-fn compile(engine: &mut PhoxEngine, root: &RefModule, source: &str) -> Result<Vec<Item>, Error> {
+fn compile(engine: &mut PhoxEngine, root: &RefModule, source: &str) -> Result<Vec<Item>, SubmissionError> {
     let mut items = parse(source).unwrap();
     engine.with_compilation_state(|engine| {
         engine.inference_overloads.as_mut().unwrap().stop = CompilationStop::AfterSpecialization;

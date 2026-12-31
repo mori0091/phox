@@ -108,7 +108,7 @@ fn test_unimplemented_trait_error() {
         eq true false
     "#;
     let err = test_support::eval(src).unwrap_err();
-    assert!(matches!(err, phox::error::Error::NoMatchingOverload(_)), "{err:?}");
+    assert!(matches!(err.kind(), phox::api::SubmissionErrorKind::Compile(phox::error::Error::NoMatchingOverload(_))), "{err:?}");
 }
 
 #[test]

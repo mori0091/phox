@@ -293,33 +293,33 @@ fn block_spans_exclude_trivia_and_implicit_units_have_no_span() {
 
 #[test]
 fn test_lit_unit() {
-    assert_eq!(test_support::check_expr_type("()"), Ok(Type::unit()));
+    assert_eq!(test_support::check_expr_type("()").unwrap(), Type::unit());
 }
 
 #[test]
 fn test_lit_true() {
-    assert_eq!(test_support::check_expr_type("true"), Ok(Type::bool_()));
+    assert_eq!(test_support::check_expr_type("true").unwrap(), Type::bool_());
 }
 
 #[test]
 fn test_lit_false() {
-    assert_eq!(test_support::check_expr_type("false"), Ok(Type::bool_()));
+    assert_eq!(test_support::check_expr_type("false").unwrap(), Type::bool_());
 }
 
 #[test]
 fn test_lit_int() {
-    assert_eq!(test_support::check_expr_type("123"), Ok(Type::int()));
+    assert_eq!(test_support::check_expr_type("123").unwrap(), Type::int());
 }
 
 #[test]
 fn test_simple_let() {
-    assert_eq!(test_support::check_expr_type("{ let x = 5 ; x + 1 }"), Ok(Type::int()));
+    assert_eq!(test_support::check_expr_type("{ let x = 5 ; x + 1 }").unwrap(), Type::int());
 }
 
 #[test]
 fn test_var() {
     let err = test_support::check_expr_type("foo").unwrap_err();
-    assert!(matches!(err, phox::error::Error::UnboundVariable(_)), "{err}");
+    assert!(matches!(err.kind(), phox::api::SubmissionErrorKind::Compile(phox::error::Error::UnboundVariable(_))), "{err}");
 }
 
 #[test]

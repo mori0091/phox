@@ -1,3 +1,4 @@
+use phox::api::{SubmissionError, SubmissionErrorKind};
 use phox::error::Error;
 
 #[test]
@@ -31,8 +32,8 @@ fn checks_declarations_before_discovery_and_compilation() {
     ] {
         assert!(
             matches!(
-                engine.run(source),
-                Err(Error::DuplicatePatternBinding(name)) if name == "x"
+                engine.run(source).as_ref().map_err(SubmissionError::kind),
+                Err(SubmissionErrorKind::Compile(Error::DuplicatePatternBinding(name))) if name == "x"
             ),
             "{source}"
         );
