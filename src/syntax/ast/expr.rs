@@ -360,7 +360,13 @@ impl FreeVars for Expr {
             }
             None => {}
         }
-        match &self.body {
+        self.body.free_vars(ctx, acc);
+    }
+}
+
+impl FreeVars for ExprBody {
+    fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
+        match self {
             ExprBody::Lit(_) => {}
             ExprBody::Var(_) => {}
             ExprBody::App(f, x) => {

@@ -127,3 +127,23 @@ purity 判定用の一時式はコードで確認した。合成 wrapper と仮�
 最終 CI 相当テストは単体85件、回帰395件の計480件成功、失敗0件。検証した経路で位置の欠落・誤伝播は確認されず、実装コードの修正は不要だった。最初のテスト実行で、合成ホスト呼び出しの検証が正常な純粋性更新まで AST 全体の比較で失敗扱いにしたため、位置・構文と期待した純粋性を個別に検査するよう追加テストを修正した。
 
 Stage 3B-1 はレビュー PASS、必須修正なし。森さんが確定を承認した。キャッシュ payload と直接の使用元 ID の検証は 3B-2、CorePat と Lit の移行は 3B-3 / 4、低レベル API の所属保証は 3B-5 に引き継ぐ。
+
+## Stage 3B-2 の実装
+
+`SpecializationCache` の値を `CachedSpecialization { body: ExprBody, purity: Option<Purity> }` に変更した。ミスでは定義を特殊化し、入れ子を適用してから `repr` で本体を正規化する。格納可否にかかわらずその本体を使用側へ適用する。ヒットでは `prepared.validate` の後に保存済み本体を適用する。両経路で使用側の外側の位置・型・型注釈を維持し、適用済み overload を外す。純粋性は保存した定義側の値と使用側を `Purity::after_replacement` で合成する。
+
+| 格納条件 | 以前 | 3B-2 と安全性 |
+| --- | --- | --- |
+| キー | 正規化型、ground 条件 | 同じキー、生成と検査を維持。使用側ルートの型は格納しない。キーと候補・制約の検査が適用に必要な型条件を扱う |
+| テンプレート | `prepared.closed` | 同じ検査で候補のスキーム、量化、制約、テンプレートの自由変数を確認する |
+| 結果の自由変数 | 使用側 Expr と置換された本体 | 格納する正規化済みの ExprBody から辿る。子の推論型、overload と項目内制約を走査する |
+| 注釈・lexical closure | 使用側ルートの注釈と再帰検査 | 子の raw・未解決注釈、解決済み overload 制約のメタデータ、ローカル変数束縛と正規名の検査を維持。ルートだけの注釈は格納・読出し・lowering の対象外 |
+| 純粋性 | 本体と定義由来の純粋性を Expr に格納 | 定義側の値を明示的に保存。trait record の field 集約、呼び出し側との合成を維持 |
+
+Starlet、trait member、trait record は同じ保存境界を通る。手続き呼び出しは callee と引数を従来の順で処理する。キャッシュの無効化、宣言変更時の局所キャッシュ、rollback、fixture 復元時の空キャッシュを維持した。既存の位置走査を ExprBody にも適用し、rollback 後に保存本体の位置が engine から解決できることを検証する。
+
+新規の `cache_rejects_open_keys_templates_and_payload_metadata` は開いたキー・テンプレート条件・内包型と注釈の拒否および閉じた payload の格納を検証する。既存の record 純粋性テストは、未解決の使用側ルート注釈を残したまま格納と再利用が成立することを検証する。この入力は内部適用 API で構成した。既存の名前束縛テストと候補・制約再検証テストは維持した。
+
+新規の `nested_payload_positions_match_on_miss_hit_and_with_cache_disabled` は別 ID の同一本文、無位置の使用側、異なる定義元にまたがる入れ子、保存本体内の全位置、実際のヒット、型・純粋性・評価の一致を確認する。既存の `specialization_cache_preserves_spans_at_distinct_use_sites` は Starlet、method、record の使用元 ID と slice を直接照合する。手続きのキャッシュと評価順は既存の `procedure_effects_follow_call_order_and_ignore_cache_mode` で検証する。
+
+最終 CI 相当テストは単体87件、回帰395件、計482件成功、失敗0件。Stage 3B-2 はレビュー PASS、必須修正なし。森さんが確定を承認した。キャッシュ格納経路は正規化済み payload を渡す。CorePat・Lit と低レベル登録の所属保証は確定済みの後続工程に引き継ぐ。

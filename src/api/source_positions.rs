@@ -351,6 +351,10 @@ impl<F: FnMut(SourceSpan) -> Result<(), SourceSpan>> Positions<F> {
                 TypeAnnotationBody::Named(_) => {}
             }
         }
+        self.expr_body(body)
+    }
+
+    pub(crate) fn expr_body(&mut self, body: &ExprBody) -> Result<(), SourceSpan> {
         match body {
             ExprBody::Lit(_) | ExprBody::Builtin(_) => Ok(()),
             ExprBody::Var(name) => self.name(name),
