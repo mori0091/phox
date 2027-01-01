@@ -458,6 +458,125 @@ mod tests {
     use crate::source::SourceOrigin;
 
     #[test]
+    fn deep_positions_survive_resolution_inference_and_type_transforms() {
+        use crate::reference_resolution::resolve_expression;
+        use crate::source::Span;
+        use crate::typesys::{
+            generalize, ApplySubst, InferCtx, RenameForPretty, Repr, Subst, Type, Var, VarNameMap,
+        };
+
+        let mut engine = test_engine();
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        engine.run("type PositionBox a = PositionBox a;").unwrap();
+        let source = r"/* é */ \value. match (value) {
+            PositionBox @{ data = @[head, tail..] } => (@{ result = (head) }.result, tail)
+        }";
+        let id = engine.register_source(SourceOrigin::Api, source.into()).unwrap();
+        let other_id = engine.register_source(SourceOrigin::Api, source.into()).unwrap();
+        assert_ne!(id, other_id);
+        let mut parsed = parse_expr(engine.source_map(), id).unwrap();
+        let empty_span = engine.source_map().span(other_id, Span::new(0, 0).unwrap());
+        parsed.span = empty_span;
+        assert!(parsed.span.is_some());
+        let positions = |expr: &Expr| {
+            let mut spans = Vec::new();
+            Positions(|span| {
+                spans.push(span);
+                Ok(())
+            }).expr(expr).unwrap();
+            spans
+        };
+        let expected = positions(&parsed);
+        let check = |expr: &Expr, engine: &PhoxEngine| {
+            assert_eq!(positions(expr), expected);
+            assert_eq!(engine.source_map().slice(expr.span.unwrap()), Some(""));
+        };
+        for snippet in ["PositionBox", "data", "head", "tail..", "result", "(head)"] {
+            assert!(expected.iter().any(|span| span.source() == id
+                && engine.source_map().slice(*span) == Some(snippet)), "{snippet}");
+        }
+        let standalone = resolve_expression(
+            engine.declaration_index(),
+            engine.import_index(),
+            &root.borrow().path(),
+            &parsed,
+        ).unwrap();
+        assert_ne!(standalone.body, parsed.body);
+        check(&standalone, &engine);
+
+        let mut items = vec![Item::expr(parsed)];
+        engine.run_items(&root, &mut items).unwrap();
+        let ItemBody::Expr(compiled) = &items[0].body else { panic!("expected expression") };
+        check(compiled, &engine);
+        let scheme = generalize(&mut engine.ctx, &InferCtx::new(), compiled);
+        check(&scheme.target, &engine);
+        let (_, instantiated) = scheme.instantiate(&mut engine.ctx);
+        assert_ne!(instantiated.ty, scheme.target.ty);
+        check(&instantiated, &engine);
+
+        let [Var::Ty(var)] = scheme.vars.as_slice() else { panic!("expected one type parameter") };
+        let substituted = scheme.target.apply_subst(&Subst::from([(Var::Ty(*var), Type::int())]));
+        assert_ne!(substituted.ty, scheme.target.ty);
+        check(&substituted, &engine);
+        let renamed = scheme.target.rename_var(&mut VarNameMap::new());
+        assert_ne!(renamed.ty, scheme.target.ty);
+        check(&renamed, &engine);
+
+        engine.ctx.ty.unify(&Type::Var(*var), &Type::int()).unwrap();
+        let normalized = scheme.target.repr(&mut engine.ctx);
+        assert_eq!(normalized.ty, substituted.ty);
+        check(&normalized, &engine);
+    }
+
+    #[test]
+    fn procedure_resolution_and_host_wrappers_preserve_written_positions() {
+        use crate::reference_resolution::resolve_expression;
+
+        let mut engine = test_engine();
+        engine.run("*let position_call! = proc(x) { x };").unwrap();
+        let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        let text = "/* é */ position_call!(42)";
+        let id = engine.register_source(SourceOrigin::Api, text.into()).unwrap();
+        let parsed = parse_expr(engine.source_map(), id).unwrap();
+        let resolved = resolve_expression(
+            engine.declaration_index(),
+            engine.import_index(),
+            &root.borrow().path(),
+            &parsed,
+        ).unwrap();
+        let (ExprBody::ProcCall(raw_callee, raw_args), ExprBody::ProcCall(callee, args)) =
+            (&parsed.body, &resolved.body) else { panic!("expected procedure calls") };
+        let (ExprBody::Var(raw_name), ExprBody::Var(name)) =
+            (&raw_callee.body, &callee.body) else { panic!("expected callee names") };
+        assert_ne!(name.value, raw_name.value);
+        assert_eq!(name.span, raw_name.span);
+        assert_eq!(callee.span, raw_callee.span);
+        assert_eq!(resolved.span, parsed.span);
+        assert_eq!(args, raw_args);
+        assert_eq!(engine.source_map().slice(name.span.unwrap()), Some("position_call!"));
+
+        let entry = validation::prepare_host_entry(parsed.clone()).unwrap();
+        let ItemBody::Expr(call) = entry.body else { panic!("expected host call") };
+        let ExprBody::ProcCall(callee, args) = &call.body else { panic!("expected wrapper call") };
+        let ExprBody::Proc(params, block) = &callee.body else { panic!("expected wrapper procedure") };
+        let ExprBody::Block(items) = &block.body else { panic!("expected wrapper block") };
+        assert!(args.is_empty() && params.is_empty());
+        assert_eq!((entry.span, call.span, callee.span, block.span), (None, None, None, None));
+        let ItemBody::Expr(written) = &items[0].body else { panic!("expected original call") };
+        let ExprBody::ProcCall(written_callee, written_args) = &written.body else {
+            panic!("expected original call");
+        };
+        assert_eq!(written.span, parsed.span);
+        assert_eq!(written_callee, raw_callee);
+        assert_eq!(written_args[0].span, raw_args[0].span);
+        assert_eq!(written_args[0].body, raw_args[0].body);
+        assert_eq!(written.purity, Some(Purity::Impure));
+        assert_eq!(written_args[0].purity, Some(Purity::Pure));
+        let value = engine.finish_submission(&root, Submission::Host(parsed), SubmissionSources::default()).unwrap().0;
+        assert_eq!(value.to_string(), "42");
+    }
+
+    #[test]
     fn deep_foreign_and_deleted_positions_are_rejected_before_publication() {
         let mut engine = test_engine();
         let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();

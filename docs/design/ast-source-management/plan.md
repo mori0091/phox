@@ -40,3 +40,16 @@ Stage 2 の登録と Stage 3 の位置変換は、登録経路の整備と位置
 ```sh
 cargo test -r --features test-fixtures --lib --test regression-suite --no-fail-fast -- --test-threads=8
 ```
+
+## Stage 3B の確定した区切り
+
+| 工程 | 内容 |
+| --- | --- |
+| 3B-0 | 調査・詳細設計・検証計画。レビュー PASS、承認済み |
+| 3B-1 | 位置伝播の検証完了。レビュー PASS、必須修正なし、確定承認済み |
+| 3B-2 | 特殊化キャッシュの格納内容と格納判定 |
+| 3B-3 / 4 | CorePat・CoreIR・VMIR・Lit の一体移行 |
+| 3B-5 | ソース所属保証と公開 API 境界 |
+| 3B-6 | 統合検証・文書確定・最終レビュー |
+
+各工程を個別にレビューし、実装と確定・コミットはそれぞれの正式承認に従う。[Stage 3B 詳細設計](stage-3b.md)
