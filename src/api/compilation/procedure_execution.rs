@@ -7,7 +7,7 @@ fn host(
     source: &str,
 ) -> Result<RunOutput, SubmissionError> {
     let mut sources = SubmissionSources::default();
-    match sources.parse(&mut engine.sources, SourceOrigin::Api, source.into(), parse_expression) {
+    match sources.parse(&mut engine.sources, SourceOrigin::Api, source.into(), parse_expr) {
         Ok(expr) => engine.finish_submission(module, Submission::Host(expr), sources),
         Err(kind) => sources.finish(&mut engine.sources, Err(kind)),
     }
@@ -123,7 +123,10 @@ fn host_and_module_reject_forged_entries_and_reserved_locals() {
         selected,
         Expr::block(vec![Item::expr(forged())]),
         Expr::proc_call(Expr::unresolved_var("anything!"), vec![forged()]),
-        parse_expr(r"\x. anything!(x)").unwrap(),
+        {
+            let id = engine.register_source(SourceOrigin::Api, r"\x. anything!(x)".into()).unwrap();
+            parse_expr(engine.source_map(), id).unwrap()
+        },
     ];
 
     for symbol in [

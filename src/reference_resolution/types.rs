@@ -1,4 +1,5 @@
 //! Type expressions and declaration bodies for the standalone resolution pass.
+use crate::source::SourceSpan;
 use indexmap::IndexMap;
 use std::cell::RefCell;
 
@@ -24,7 +25,7 @@ pub type TypeParameters = IndexMap<String, TypeVarId>;
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NamedTrait {
     pub name: Symbol,
-    pub name_span: (usize, usize),
+    pub name_span: Option<SourceSpan>,
     pub params: Vec<TypeParam>,
     pub members: Vec<NamedTraitMember>,
 }
@@ -41,11 +42,11 @@ impl std::fmt::Debug for NamedTrait {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NamedTraitMember {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub name: Symbol,
     pub ty: Type,
-    pub ty_span: (usize, usize),
+    pub ty_span: Option<SourceSpan>,
 }
 
 impl std::fmt::Debug for NamedTraitMember {

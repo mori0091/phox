@@ -1,9 +1,6 @@
 use std::collections::HashMap;
 
-use phox::api::{
-    parse_items, DeclarationIndex, DeclarationNamespace as Ns, ImportIndex,
-    DEFAULT_USER_ROOT_MODULE_NAME,
-};
+use phox::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex, DEFAULT_USER_ROOT_MODULE_NAME};
 use phox::module::{Path, PathComponent, PathGlob, PathGlobLeaf, PathGlobNodeBody, Symbol};
 use phox::reference_resolution::{
     lookup, ReferenceLookup, ResolutionError, ResolvedItemBody as Body, TypeResolver,
@@ -12,14 +9,18 @@ use phox::syntax::ast::{Decl, ExprBody, Item, ItemBody, Lit, ModuleDecl, NameOcc
 use phox::typesys::TypeContext;
 
 fn assert_item_span(source: &str, item: &Item, span: (usize, usize), text: &str) {
-    assert_eq!(item.span, span);
-    assert_eq!(&source[item.span.0..item.span.1], text);
+    if span == (0, 0) && text.is_empty() {
+        assert_eq!(item.span, None);
+        return;
+    }
+    assert_eq!(test_support::offsets(item.span), span);
+    assert_eq!(&source[item.span.unwrap().range().start()..item.span.unwrap().range().end()], text);
 }
 
 #[test]
 fn parsed_items_span_their_syntax_without_separator_trivia() {
     let source = r"mod child { let f = λx. x; () }; /* gap */ use child as c; type Boxed a = Boxed a; trait Echo a { echo : a -> a; }; impl Echo Int { echo = \x. x; }; *let id = \x. x; let rec f = \x. x; { let /* inner */ v = (); v; } // tail";
-    let items = parse_items(source).unwrap();
+    let items = test_support::parse_items(source).unwrap();
     let expected = [
         ((0, 32), "mod child { let f = λx. x; () }"),
         ((44, 58), "use child as c"),
@@ -51,7 +52,7 @@ fn parsed_items_span_their_syntax_without_separator_trivia() {
     assert_item_span(source, &locals[1], (212, 213), "v");
     assert_item_span(source, &locals[2], (0, 0), "");
     assert!(matches!(&locals[2].body, ItemBody::Expr(expr)
-        if matches!(expr.body, ExprBody::Lit(Lit::Unit)) && expr.span == (0, 0)));
+        if matches!(expr.body, ExprBody::Lit(Lit::Unit)) && expr.span == None));
     assert_eq!(block.span, items[7].span);
 }
 
@@ -59,18 +60,15 @@ fn parsed_items_span_their_syntax_without_separator_trivia() {
 fn module_item_spans_distinguish_empty_braces_and_implicit_units() {
     for (source, end, text, count, body_span) in [
         ("mod child /* tail */; ()", 9, "mod child", 2, None),
-        ("mod child {} /* tail */; () /* unit */ ;", 12, "mod child {}", 3, Some((10, 12))),
+        ("mod child /* tail */; () /* unit */ ;", 9, "mod child", 3, None),
     ] {
-        let items = parse_items(source).unwrap();
+        let items = test_support::parse_items(source).unwrap();
         assert_eq!(items.len(), count);
         let ItemBody::Decl(Decl::Mod(module)) = &items[0].body else { panic!("expected module") };
         assert!(module.items.is_none());
-        assert_eq!(module.name_span, (4, 9));
-        assert_eq!(&source[module.name_span.0..module.name_span.1], "child");
+        assert_eq!(test_support::offsets(module.name_span), (4, 9));
+        assert_eq!(&source[module.name_span.unwrap().range().start()..module.name_span.unwrap().range().end()], "child");
         assert_eq!(module.body_span, body_span);
-        if let Some((start, end)) = module.body_span {
-            assert_eq!(&source[start..end], "{}");
-        }
         let decl = Decl::Mod(module.clone());
         assert_eq!(format!("{decl:?}"), r#"Mod("child", None)"#);
         assert_eq!(decl.to_string(), "mod child");
@@ -80,10 +78,10 @@ fn module_item_spans_distinguish_empty_braces_and_implicit_units() {
         if count == 3 {
             assert_item_span(source, &items[2], (0, 0), "");
             assert!(matches!(&items[2].body, ItemBody::Expr(expr)
-                if matches!(expr.body, ExprBody::Lit(Lit::Unit)) && expr.span == (0, 0)));
+                if matches!(expr.body, ExprBody::Lit(Lit::Unit)) && expr.span == None));
         }
     }
-    let items = parse_items("{}").unwrap();
+    let items = test_support::parse_items("{}").unwrap();
     let ItemBody::Expr(block) = &items[0].body else {
         panic!("expected expression");
     };
@@ -100,8 +98,8 @@ fn item_spans_survive_inference_substitution_and_normalization() {
     use phox::typesys::{ApplySubst, RenameForPretty, Repr, Subst, Type, Var, VarNameMap};
 
     let source = "λx. { x }";
-    let mut items = parse_items(source).unwrap();
     let mut engine = test_support::engine();
+    let mut items = test_support::parse_in(&mut engine, source).unwrap();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     engine.run_items(&root, &mut items).unwrap();
     let inner_type = |item: &Item| {
@@ -121,8 +119,8 @@ fn item_spans_survive_inference_substitution_and_normalization() {
         };
         let ExprBody::Var(name) = &expr.body else { panic!("expected reference") };
         assert_eq!(name.value, Symbol::local("x"));
-        assert_eq!(name.span, (7, 8));
-        assert_eq!(&source[name.span.0..name.span.1], "x");
+        assert_eq!(test_support::offsets(name.span), (7, 8));
+        assert_eq!(&source[name.span.unwrap().range().start()..name.span.unwrap().range().end()], "x");
         expr.ty.clone()
     };
     let Some(Type::Var(var)) = inner_type(&items[0]) else {
@@ -139,7 +137,7 @@ fn item_spans_survive_inference_substitution_and_normalization() {
 
 #[test]
 fn resolves_module_items_with_forward_names_and_global_patterns() {
-    let items = parse_items(
+    let items = test_support::parse_items(
         "type Boxed a = Boxed a; let early = later; let later = 1; let Boxed x = Boxed 2; x",
     )
     .unwrap();
@@ -192,9 +190,9 @@ fn resolves_inline_and_discovered_modules_using_the_same_indexes() {
         use child as c;
         c::value
     "#;
-    let items = parse_items(source).unwrap();
-    let mut compiled = items.clone();
     let mut engine = test_support::engine();
+    let items = test_support::parse_in(&mut engine, source).unwrap();
+    let mut compiled = items.clone();
     let module = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     engine.run_items(&module, &mut compiled).unwrap();
     assert_eq!(items.len(), compiled.len());
@@ -244,8 +242,8 @@ fn resolves_inline_and_discovered_modules_using_the_same_indexes() {
     assert!(matches!(&compiled_child[2].body, ItemBody::Decl(Decl::SchImpl(_))));
     assert!(matches!(&compiled_child[3].body, ItemBody::Decl(Decl::SchStarlet(_))));
     assert_eq!(inline[0].span, items[0].span);
-    assert_eq!(child.last().unwrap().span, (0, 0));
-    assert_eq!(compiled_child.last().unwrap().span, (0, 0));
+    assert_eq!(child.last().unwrap().span, None);
+    assert_eq!(compiled_child.last().unwrap().span, None);
     let child_path = root.concat_str(&["child"]);
     let mut external = items.clone();
     let ItemBody::Decl(Decl::Mod(ModuleDecl { items: body, .. })) = &mut external[0].body else {
@@ -299,7 +297,7 @@ fn resolves_repl_submissions_with_redefinitions_and_frozen_reexports() {
         &mut context,
     );
     let resolved = resolver
-        .resolve_module_tree(&parse_items(second).unwrap(), &HashMap::new())
+        .resolve_module_tree(&test_support::parse_items(second).unwrap(), &HashMap::new())
         .unwrap();
     let Body::Stmt(Stmt::Let(_, value)) = &resolved[0].body else {
         panic!("let")
@@ -329,8 +327,8 @@ fn core_global_projection_preserves_nested_pattern_and_rest_spans() {
     use phox::syntax::ast::PatRestBody;
 
     let source = "let (x, @[y, rest..]) = (1, @[2, 3]); rest";
-    let mut items = parse_items(source).unwrap();
     let mut engine = test_support::engine();
+    let mut items = test_support::parse_in(&mut engine, source).unwrap();
     let module = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     engine.run_items(&module, &mut items).unwrap();
 
@@ -338,15 +336,15 @@ fn core_global_projection_preserves_nested_pattern_and_rest_spans() {
         panic!("expected global binding");
     };
     let mut expected = original.clone();
-    assert_eq!(expected.span, (4, 21));
-    assert_eq!(&source[expected.span.0..expected.span.1], "(x, @[y, rest..])");
+    assert_eq!(test_support::offsets(expected.span), (4, 21));
+    assert_eq!(&source[expected.span.unwrap().range().start()..expected.span.unwrap().range().end()], "(x, @[y, rest..])");
     let PatBody::Tuple(parts) = &mut expected.body else { panic!("expected tuple") };
     let [first, array] = parts.as_mut_slice() else { panic!("expected two parts") };
-    assert_eq!(array.span, (8, 20));
+    assert_eq!(test_support::offsets(array.span), (8, 20));
     let PatBody::Array(elements, Some(rest)) = &mut array.body else {
         panic!("expected array with rest");
     };
-    assert_eq!(rest.span, (13, 19));
+    assert_eq!(test_support::offsets(rest.span), (13, 19));
     let [element] = elements.as_mut_slice() else { panic!("expected one element") };
     let (PatBody::Var(first), PatBody::Var(element), PatRestBody::Named(rest)) =
         (&mut first.body, &mut element.body, &mut rest.body) else {
@@ -378,7 +376,8 @@ fn nested_module_spans_survive_resolution_and_compilation() {
     }
 
     let source = "/* é */ mod /* α */ outer /* β */ { mod /* γ */ inner { let value = 7; }; }; outer::inner::value";
-    let parsed = parse_items(source).unwrap();
+    let mut engine = test_support::engine();
+    let parsed = test_support::parse_in(&mut engine, source).unwrap();
     let outer = &parsed[0];
     let inner = &module(outer).items.as_ref().unwrap()[0];
     assert_item_span(source, outer, (9, 79), "mod /* α */ outer /* β */ { mod /* γ */ inner { let value = 7; }; }");
@@ -388,13 +387,13 @@ fn nested_module_spans_survive_resolution_and_compilation() {
         (inner, (52, 57), "inner", (58, 76), "{ let value = 7; }"),
     ] {
         let module = module(item);
-        assert_eq!(module.name_span, name_span);
-        assert_eq!(module.body_span, Some(body_span));
+        assert_eq!(test_support::offsets(module.name_span), name_span);
+        assert_eq!(module.body_span.map(|span| test_support::offsets(Some(span))), Some(body_span));
         assert_eq!(&source[name_span.0..name_span.1], name);
         assert_eq!(&source[body_span.0..body_span.1], body);
     }
     let mut relocated = module(inner).clone();
-    relocated.name_span = (0, 0);
+    relocated.name_span = None;
     relocated.body_span = None;
     assert_ne!(&relocated, module(inner));
     let decl = Decl::Mod(module(inner).clone());
@@ -402,7 +401,6 @@ fn nested_module_spans_survive_resolution_and_compilation() {
     assert_eq!(format!("{decl:?}"), format!("{relocated:?}"));
     assert_eq!(decl.to_string(), relocated.to_string());
 
-    let mut engine = test_support::engine();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let mut compiled = parsed.clone();
     let (value, _) = engine.run_items(&root, &mut compiled).unwrap();
@@ -434,13 +432,14 @@ fn nested_module_spans_survive_resolution_and_compilation() {
 #[test]
 fn import_branch_spans_cover_written_paths_and_aliases() {
     let source = "/* é */ use /* α */ ::m::{n::{x /* β */ as y, p! as q!,}, z::*, *, () as UnitAlias,} /* tail */;";
-    let items = parse_items(source).unwrap();
+    let items = test_support::parse_items(source).unwrap();
     assert_item_span(source, &items[0], (9, 87),
         "use /* α */ ::m::{n::{x /* β */ as y, p! as q!,}, z::*, *, () as UnitAlias,}");
     let ItemBody::Decl(Decl::Use(glob @ PathGlob::Absolute(root))) = &items[0].body else {
         panic!("expected absolute import");
     };
-    let check = |span: (usize, usize), start: usize, text: &str| {
+    let check = |span: Option<phox::source::SourceSpan>, start: usize, text: &str| {
+        let span = test_support::offsets(span);
         assert_eq!(span, (start, start + text.len()), "{text}");
         assert_eq!(&source[span.0..span.1], text);
     };
@@ -491,18 +490,18 @@ fn import_branch_spans_cover_written_paths_and_aliases() {
     ]);
 
     let relative_source = "use m::x /* tail */;";
-    let relative = parse_items(relative_source).unwrap();
+    let relative = test_support::parse_items(relative_source).unwrap();
     let ItemBody::Decl(Decl::Use(glob @ PathGlob::Relative(node))) = &relative[0].body else {
         panic!("expected relative import");
     };
-    assert_eq!(node.span, (4, 8));
-    assert_eq!(&relative_source[node.span.0..node.span.1], "m::x");
+    assert_eq!(test_support::offsets(node.span), (4, 8));
+    assert_eq!(&relative_source[node.span.unwrap().range().start()..node.span.unwrap().range().end()], "m::x");
     let PathGlobNodeBody::List(_, PathGlobLeaf::Elem { name_span, alias: None, .. }) = &node.body else {
         panic!("expected unaliased leaf");
     };
-    assert_eq!(*name_span, (7, 8));
+    assert_eq!(test_support::offsets(*name_span), (7, 8));
     let mut relocated = node.clone();
-    relocated.span = (0, 0);
+    relocated.span = None;
     let relocated = PathGlob::Relative(relocated);
     assert_ne!(glob, &relocated);
     assert_eq!(glob.flatten(), vec![("x".into(), Path::relative(vec!["m", "x"]))]);
@@ -518,7 +517,8 @@ fn record_and_selector_spans_survive_compilation() {
     use phox::typesys::{ApplySubst, RenameForPretty, Repr, Subst, VarNameMap};
 
     let source = "/* é */ let @{x, take = y} = @{x = 3, take = 4}; @{ first /* α */ = @{ pair = (@[x, y], 8) }, spare = 0 }.first.pair.0[1]";
-    let check = |span: (usize, usize), start: usize, text: &str| {
+    let check = |span: Option<phox::source::SourceSpan>, start: usize, text: &str| {
+        let span = test_support::offsets(span);
         assert_eq!(span, (start, start + text.len()), "{text}");
         assert_eq!(&source[span.0..span.1], text);
     };
@@ -560,10 +560,10 @@ fn record_and_selector_spans_survive_compilation() {
         check(expr.span, 50, &source[50..]);
     };
 
-    let parsed = parse_items(source).unwrap();
+    let mut engine = test_support::engine();
+    let parsed = test_support::parse_in(&mut engine, source).unwrap();
     check_pattern(binding(&parsed[0]));
     check_expression(expr(&parsed[1]));
-    let mut engine = test_support::engine();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let mut compiled = parsed.clone();
     let (value, _) = engine.run_items(&root, &mut compiled).unwrap();

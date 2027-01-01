@@ -1,6 +1,6 @@
 use phox::api::{SubmissionError, SubmissionErrorKind};
 use indexmap::IndexSet;
-use phox::api::{parse, parse_expr, parse_type, DEFAULT_USER_ROOT_MODULE_NAME};
+use phox::api::{DEFAULT_USER_ROOT_MODULE_NAME};
 use phox::coreir::CoreIR;
 use phox::error::Error;
 use phox::module::{ImportAlias, ModuleExt, Path, PathGlob, PathGlobLeaf, PathGlobNode, PathGlobNodeBody, Symbol};
@@ -47,7 +47,7 @@ fn bang_prefixed_operator_runs_use_the_existing_lexer_rules() {
         let source = format!("x{op}y");
         let tokens: Vec<_> = Lexer::new(&source).collect::<Result<_, _>>().unwrap();
         assert_eq!(tokens[1].1, Token::InfixOp(op.into()));
-        assert!(parse_expr(&source).is_ok(), "{source}");
+        assert!(test_support::parse_expr(&source).is_ok(), "{source}");
     }
     for source in [
         "!x",
@@ -58,7 +58,7 @@ fn bang_prefixed_operator_runs_use_the_existing_lexer_rules() {
         "foo!(1, 2)",
         "::m::foo!()",
     ] {
-        assert!(parse_expr(source).is_ok(), "{source}");
+        assert!(test_support::parse_expr(source).is_ok(), "{source}");
     }
     let tokens: Vec<_> = Lexer::new("x!y").collect::<Result<_, _>>().unwrap();
     assert_eq!(
@@ -68,7 +68,7 @@ fn bang_prefixed_operator_runs_use_the_existing_lexer_rules() {
             (2, Token::Ident("y".into()), 3)
         ]
     );
-    assert!(parse_expr("x!y").is_err());
+    assert!(test_support::parse_expr("x!y").is_err());
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn operators_ending_in_bang_can_be_defined_and_imported() {
 #[test]
 fn parses_procedure_definitions_with_existing_patterns_and_blocks() {
     let source = "*let pack! = proc((x, y), _) { (x, y) }; *let zero! = proc() {};";
-    let items = parse(source).unwrap();
+    let items = test_support::parse(source).unwrap();
     for (item, name, arity, proc_span, body_span, proc_text, body_text) in [
         (&items[0], "pack!", 2, (13, 39), (29, 39), "proc((x, y), _) { (x, y) }", "{ (x, y) }"),
         (&items[1], "zero!", 0, (54, 63), (61, 63), "proc() {}", "{}"),
@@ -106,10 +106,10 @@ fn parses_procedure_definitions_with_existing_patterns_and_blocks() {
         assert_eq!(def.name, name);
         assert_eq!(params.len(), arity);
         assert!(matches!(body.body, ExprBody::Block(_)));
-        assert_eq!(def.expr.span, proc_span);
-        assert_eq!(body.span, body_span);
-        assert_eq!(&source[def.expr.span.0..def.expr.span.1], proc_text);
-        assert_eq!(&source[body.span.0..body.span.1], body_text);
+        assert_eq!(test_support::offsets(def.expr.span), proc_span);
+        assert_eq!(test_support::offsets(body.span), body_span);
+        assert_eq!(&source[def.expr.span.unwrap().range().start()..def.expr.span.unwrap().range().end()], proc_text);
+        assert_eq!(&source[body.span.unwrap().range().start()..body.span.unwrap().range().end()], body_text);
         assert!(!def.expr.is_value());
         if arity > 0 {
             assert!(
@@ -121,32 +121,31 @@ fn parses_procedure_definitions_with_existing_patterns_and_blocks() {
                 .starts_with(&format!("proc({}, _) {{", params[0])));
         }
     }
-    assert!(parse("*let zero! = proc( ) {};").is_ok());
+    assert!(test_support::parse("*let zero! = proc( ) {};").is_ok());
 }
 
 #[test]
 fn parses_calls_in_shared_expression_grammar_and_procedure_imports() {
-    let call = parse_expr("::m::outer!(inner!(), m::zero!( ))").unwrap();
+    let call = test_support::parse_expr("::m::outer!(inner!(), m::zero!( ))").unwrap();
     let ExprBody::ProcCall(callee, args) = &call.body else {
         panic!("expected call")
     };
-    assert_eq!(
-        callee.body,
-        ExprBody::Var(NameOccurrence { value: Symbol::Unresolved(Path::absolute(vec!["m", "outer!"])), span: (0, 11) })
-    );
-    assert_eq!(callee.span, (0, "::m::outer!".len()));
+    let ExprBody::Var(name) = &callee.body else { panic!("expected callee name") };
+    assert_eq!(name.value, Symbol::Unresolved(Path::absolute(vec!["m", "outer!"])));
+    assert_eq!(test_support::offsets(name.span), (0, 11));
+    assert_eq!(test_support::offsets(callee.span), (0, "::m::outer!".len()));
     assert_eq!(args.len(), 2);
     assert!(args
         .iter()
         .all(|arg| matches!(&arg.body, ExprBody::ProcCall(_, args) if args.is_empty())));
     assert_eq!(call.to_string(), "::m::outer!(inner!(), m::zero!())");
 
-    let lambda = parse_expr(r"\x. (f!(x), @[g!(), h!(x)])").unwrap();
+    let lambda = test_support::parse_expr(r"\x. (f!(x), @[g!(), h!(x)])").unwrap();
     assert!(matches!(lambda.body, ExprBody::Abs(_, body)
         if matches!(&body.body, ExprBody::Tuple(es)
             if matches!(es[0].body, ExprBody::ProcCall(..)) && matches!(es[1].body, ExprBody::Array(_)))));
 
-    let items = parse("use ::m::{outer! as run!, zero!};").unwrap();
+    let items = test_support::parse("use ::m::{outer! as run!, zero!};").unwrap();
     let ItemBody::Decl(Decl::Use(glob)) = &items[0].body else {
         panic!("expected import")
     };
@@ -174,16 +173,16 @@ fn procedure_syntax_excludes_first_class_values_and_type_annotations() {
         "use ::m::foo! as foo;",
         "use ::m::foo as foo!;",
     ] {
-        assert!(parse(source).is_err(), "parsed {source:?}");
+        assert!(test_support::parse(source).is_err(), "parsed {source:?}");
     }
     for raw in [
         "proc() -> Int",
         "proc(Int, Bool) -> Int",
         "@[proc() -> Int]",
     ] {
-        assert!(parse_type(raw).is_err(), "parsed {raw:?}");
+        assert!(test_support::parse_type(raw).is_err(), "parsed {raw:?}");
     }
-    assert!(parse_expr("(x: proc() -> Int)").is_err());
+    assert!(test_support::parse_expr("(x: proc() -> Int)").is_err());
 }
 
 #[test]
@@ -238,7 +237,7 @@ fn procedure_types_and_ast_preserve_variables_and_metadata() {
     assert_ne!(instantiated, proc_ty);
     assert_eq!(instantiated.pretty(), "proc(a) -> b");
 
-    let mut call = parse_expr("work!(1)").unwrap();
+    let mut call = test_support::parse_expr("work!(1)").unwrap();
     let ExprBody::ProcCall(callee, _) = &mut call.body else {
         panic!("expected call")
     };
@@ -347,7 +346,7 @@ fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let mut context = InferCtx::new();
 
-    let mut call = parse_expr("work!()").unwrap();
+    let mut call = test_support::parse_expr_in(&mut engine, "work!()").unwrap();
     call.ty = Some(Type::int());
     let mut definition = Expr::proc(vec![], Expr::block(vec![Item::expr(Expr::unit())]));
     definition.ty = Some(Type::proc(vec![], Type::unit()));
@@ -378,7 +377,7 @@ fn pretyped_procedure_inputs_reuse_types_but_cannot_enter_execution() {
         Err(SubmissionErrorKind::Compile(Error::InvalidAst(_)))
     ));
 
-    let mut items = parse("*let work! = proc() {};").unwrap();
+    let mut items = test_support::parse_in(&mut engine, "*let work! = proc() {};").unwrap();
     assert!(matches!(
         infer_item(&mut engine, &root, &mut context, &mut items[0]),
         Err(Error::InvalidAst(_))
@@ -406,7 +405,7 @@ fn direct_ast_cannot_use_procedures_as_values_or_in_ordinary_positions() {
     let body = |expr| Expr::block(vec![Item::expr(expr)]);
     let starlet = |name: &str, expr| {
         Item::decl(Decl::RawStarlet(phox::syntax::ast::RawStarlet {
-            name_span: (0, 0),
+            name_span: None,
             name: name.into(),
             expr: Box::new(expr),
         }))
@@ -465,7 +464,7 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
         ("trait T a { slot: a; };", "member!"),
         ("impl T Int { slot = 1; };", "member!"),
     ] {
-        let mut items = parse(source).unwrap();
+        let mut items = test_support::parse_in(&mut engine, source).unwrap();
         match &mut items[0].body {
             ItemBody::Decl(Decl::Trait(raw)) => raw.members[0].name = replacement.into(),
             ItemBody::Decl(Decl::RawImpl(raw)) => raw.members[0].name = replacement.into(),
@@ -480,8 +479,8 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
             vec!["m".into()],
             PathGlobLeaf::Elem {
                 name: provider.into(),
-                name_span: (0, 0),
-                alias: Some(ImportAlias { name: alias.into(), name_span: (0, 0) }),
+                name_span: None,
+                alias: Some(ImportAlias { name: alias.into(), name_span: None }),
             },
         )));
         let error = engine
@@ -497,7 +496,7 @@ fn direct_ast_rejects_procedure_members_aliases_and_type_metadata() {
         "impl T Int { slot = 1; };",
         "@{T Int}",
     ] {
-        let mut items = parse(source).unwrap();
+        let mut items = test_support::parse_in(&mut engine, source).unwrap();
         let nested = RawType::new(RawTypeBody::Array(Box::new(proc_type())));
         match &mut items[0].body {
             ItemBody::Decl(Decl::RawType(raw)) => {
@@ -538,7 +537,7 @@ fn compiled_submissions_preserve_purity_of_adopted_inline_module_items() {
     let mut engine = test_support::engine();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let mut items =
-        parse(r"mod pure_child { *let stage2_pure_id = \x. x; stage2_pure_id 1 }; 2").unwrap();
+        test_support::parse_in(&mut engine, r"mod pure_child { *let stage2_pure_id = \x. x; stage2_pure_id 1 }; 2").unwrap();
     engine.run_items(&root, &mut items).unwrap();
     let ItemBody::Decl(Decl::Mod(ModuleDecl { items: Some(child), .. })) = &items[0].body else {
         panic!("expected a compiled inline module");
@@ -593,7 +592,7 @@ fn specialized_calls_lower_to_scoped_strict_bindings() {
             panic!("expected an argument binding")
         };
         assert_eq!(name.value, Symbol::local(format!("?proc_arg{index}")));
-        assert_eq!(name.span, (0, 0));
+        assert_eq!(name.span, None);
         assert!(matches!(*argument, CoreExpr::Lit(phox::vm::Lit::Int(n)) if n == value));
         body = tail;
     }

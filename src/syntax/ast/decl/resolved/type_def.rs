@@ -1,3 +1,4 @@
+use crate::source::SourceSpan;
 use super::*;
 use std::fmt;
 
@@ -5,7 +6,7 @@ use std::fmt;
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TypeDef {
     pub name: Symbol,           // Type constructor name of the ADT type
-    pub name_span: (usize, usize),
+    pub name_span: Option<SourceSpan>,
     pub params: Vec<TypeParam>, // Type variables of the ADT type
     pub variants: Vec<Variant>, // Constructor variants
 }
@@ -23,7 +24,7 @@ impl fmt::Debug for TypeDef {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TypeParam {
     pub id: TypeVarId,
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
 }
 
 impl fmt::Debug for TypeParam {
@@ -35,8 +36,8 @@ impl fmt::Debug for TypeParam {
 // -------------------------------------------------------------
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Variant {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub body: VariantBody,
 }
 
@@ -55,7 +56,7 @@ pub enum VariantBody {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct VariantArg {
     pub ty: Type,
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
 }
 
 impl fmt::Debug for VariantArg {

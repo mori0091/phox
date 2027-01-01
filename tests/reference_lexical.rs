@@ -1,6 +1,4 @@
-use phox::api::{
-    parse_expr, parse_items, DeclarationIndex, DeclarationNamespace as Ns, ImportIndex,
-};
+use phox::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, resolve_expression, ReferenceLookup, ResolutionError};
 use phox::syntax::ast::{Expr, ExprBody, Item, ItemBody, MatchArm, NameOccurrence, Pat, PatBody, PatField, PatRest, PatRestBody, Stmt};
@@ -164,7 +162,8 @@ fn match_arms_and_nested_blocks_do_not_leak_bindings() {
     ));
 }
 
-fn assert_pattern_span(source: &str, span: (usize, usize), start: usize, text: &str) {
+fn assert_pattern_span(source: &str, span: Option<phox::source::SourceSpan>, start: usize, text: &str) {
+    let span = test_support::offsets(span);
     assert_eq!(span, (start, start + text.len()));
     assert_eq!(&source[span.0..span.1], text);
 }
@@ -176,7 +175,7 @@ fn atomic_and_array_pattern_spans_exclude_surrounding_trivia() {
                    "name", "Leaf", "::m::Leaf", "((name))", "@{}",
                    "@[]", "@[ ]", "@[x, y]", "@[x, y,]", "@[tail..]", "@[..]"] {
         let source = format!("{prefix}{syntax} /* tail */ = ();");
-        let items = parse_items(&source).unwrap();
+        let items = test_support::parse_items(&source).unwrap();
         let ItemBody::Stmt(Stmt::Let(pattern, _)) = &items[0].body else {
             panic!("expected let for {syntax}");
         };
@@ -210,7 +209,7 @@ fn atomic_and_array_pattern_spans_exclude_surrounding_trivia() {
 fn nested_pattern_spans_include_delimiters_and_internal_comments() {
     let tuple = "(::m::Node /* gap */ Leaf (Leaf x), @{ field = (y), short }, @[z, tail /* rest */ ..], 'é')";
     let source = format!("let /* lead */ {tuple} /* tail */ = ();");
-    let items = parse_items(&source).unwrap();
+    let items = test_support::parse_items(&source).unwrap();
     let ItemBody::Stmt(Stmt::Let(pattern, _)) = &items[0].body else {
         panic!("expected let");
     };
@@ -258,9 +257,9 @@ fn nested_pattern_spans_include_delimiters_and_internal_comments() {
     let PatBody::Con(name, children) = &unicode.body else {
         panic!("expected Unicode character expansion");
     };
-    assert_eq!(name.span, (0, 0));
+    assert_eq!(name.span, None);
     assert_eq!(children.len(), 1);
-    assert_eq!(children[0].span, (0, 0));
+    assert_eq!(children[0].span, None);
     assert!(matches!(children[0].body, PatBody::Lit(_)));
 }
 
@@ -269,11 +268,11 @@ fn spans_are_set_in_top_level_and_local_pattern_sites() {
     use phox::syntax::ast::Decl;
 
     let source = "let _ = (); let rec f = λx. x; *let p! = proc(a, _) { let v = a; let rec go = λn. n; match (v) { b => b, _ => () } };";
-    let items = parse_items(source).unwrap();
+    let items = test_support::parse_items(source).unwrap();
     let ItemBody::Stmt(Stmt::Let(pattern, _)) = &items[0].body else {
         panic!("expected top-level let");
     };
-    assert_eq!(items[0].span.0, 0);
+    assert_eq!(items[0].span.unwrap().range().start(), 0);
     assert_pattern_span(source, pattern.span, 4, "_");
     let ItemBody::Stmt(Stmt::LetRec(pattern, expr)) = &items[1].body else {
         panic!("expected top-level let rec");
@@ -336,32 +335,32 @@ fn parsed_pattern_spans_survive_compilation_without_changing_results() {
     }
 
     let source = "(λ(a, @[b, tail..], @[..]). tail) (1, @[2, 3], @[4])";
-    let mut located = parse_items(source).unwrap();
+    let mut engine = test_support::engine();
+    let mut located = test_support::parse_in(&mut engine, source).unwrap();
     let mut unlocated = located.clone();
     let pattern = function_pattern(&mut unlocated[0]);
-    pattern.span = (0, 0);
+    pattern.span = None;
     let PatBody::Tuple(parts) = &mut pattern.body else {
         panic!("expected tuple pattern");
     };
     for part in parts {
-        part.span = (0, 0);
+        part.span = None;
         if let PatBody::Array(elements, Some(rest)) = &mut part.body {
-            rest.span = (0, 0);
+            rest.span = None;
             for child in elements {
-                child.span = (0, 0);
+                child.span = None;
             }
         }
     }
 
-    assert_eq!(Pat::local_var("generated").span, (0, 0));
-    assert_eq!(Pat::pat(PatBody::Wildcard).span, (0, 0));
-    assert_eq!(PatRest::rest(PatRestBody::Any).span, (0, 0));
+    assert_eq!(Pat::local_var("generated").span, None);
+    assert_eq!(Pat::pat(PatBody::Wildcard).span, None);
+    assert_eq!(PatRest::rest(PatRestBody::Any).span, None);
     assert_ne!(located, unlocated);
     assert_eq!(format!("{located:?}"), format!("{unlocated:?}"));
     assert_eq!(located[0].to_string(), unlocated[0].to_string());
 
     let parsed = function_pattern(&mut located[0]).clone();
-    let mut engine = test_support::engine();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let (plain_value, plain_type) = engine.run_items(&root, &mut unlocated).unwrap();
     let (value, ty) = engine.run_items(&root, &mut located).unwrap();
@@ -427,14 +426,14 @@ fn rejects_repeated_bindings_per_pattern_but_allows_shadowing() {
         r"\(x, (y, x)). x",
         r"{ let @[x, x..] = @[1, 2]; x }",
     ] {
-        let expr = phox::api::parse_expr(source).unwrap();
+        let expr = test_support::parse_expr(source).unwrap();
         assert_eq!(
             resolve_expression(&DeclarationIndex::default(), &ImportIndex::default(), &root(), &expr),
             Err(ResolutionError::DuplicateBinding("x".into())),
             "{source}"
         );
     }
-    let expr = phox::api::parse_expr(r"\x. { let (x, y) = (x, x); x }").unwrap();
+    let expr = test_support::parse_expr(r"\x. { let (x, y) = (x, x); x }").unwrap();
     resolve_local(&expr);
 }
 
@@ -559,7 +558,7 @@ fn globals_constructors_methods_and_shadowing() {
 
 #[test]
 fn parsed_annotations_and_explicit_locals() {
-    let expr = parse_expr(r"\x. { let y = (x : Int); \x. (y, x) }").unwrap();
+    let expr = test_support::parse_expr(r"\x. { let y = (x : Int); \x. (y, x) }").unwrap();
     assert_eq!(
         symbols(&resolve_local(&expr)),
         ["x", "y", "x"].map(Symbol::local)
@@ -579,13 +578,14 @@ fn parsed_annotations_and_explicit_locals() {
 
 #[test]
 fn public_expression_api_resolves_raw_names_types_and_patterns() {
-    use phox::api::parse_items;
+
     use phox::syntax::ast::{RawTraitHead, RawType, RawTypeBody, TypeAnnotation, TypeAnnotationBody};
 
     let mut annotation = Expr::int(1);
     annotation.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::ConName(NameOccurrence::new(
         Symbol::unresolved("MissingTypeE6d"),
     ))))));
+    let mut engine = test_support::engine();
     let cases = [
         (Expr::unresolved_var("missing_e6d"), "missing_e6d"),
         (annotation, "MissingTypeE6d"),
@@ -594,11 +594,11 @@ fn public_expression_api_resolves_raw_names_types_and_patterns() {
         (Expr::match_(Expr::int(1), vec![MatchArm::new(
             Pat::unresolved_con("MissingConE6d", vec![]), Expr::int(2),
         )]), "MissingConE6d"),
-        (Expr::expr(ExprBody::Block(parse_items("type BadE6d = BadE6d;").unwrap())),
+        (Expr::expr(ExprBody::Block(test_support::parse_in(&mut engine, "type BadE6d = BadE6d;").unwrap())),
             "UnsupportedBlockDeclaration"),
     ];
-    for (mut expr, expected) in cases {
-        let error = test_support::infer_expr_scheme(&mut expr).unwrap_err().to_string();
+    for (expr, expected) in cases {
+        let error = engine.infer_expr_scheme(&expr).unwrap_err().to_string();
         assert!(error.contains(expected), "{expected}: {error}");
     }
 }
@@ -628,15 +628,15 @@ fn expression_names_exclude_grouping_and_type_annotation() {
         ("/* é */ (::m::foo : Int)", "::m::foo", (10, 18), Path::absolute(vec!["m", "foo"])),
         ("/* é */ (m::(+))", "m::(+)", (10, 16), Path::relative(vec!["m", "+"])),
     ] {
-        let expr = parse_expr(source).unwrap();
+        let expr = test_support::parse_expr(source).unwrap();
         let ExprBody::Var(name) = &expr.body else { panic!("expected name") };
-        assert_eq!(expr.span, (9, source.len()));
-        assert_eq!(name.span, span);
+        assert_eq!(test_support::offsets(expr.span), (9, source.len()));
+        assert_eq!(test_support::offsets(name.span), span);
         assert_eq!(&source[span.0..span.1], expected);
         assert_eq!(name.value, Symbol::Unresolved(path));
         let mut relocated = expr.clone();
         let ExprBody::Var(relocated_name) = &mut relocated.body else { unreachable!() };
-        relocated_name.span = (0, 0);
+        relocated_name.span = None;
         assert_ne!(expr, relocated);
         assert_eq!(expr.to_string(), relocated.to_string());
         assert_eq!(format!("{expr:?}"), format!("{relocated:?}"));

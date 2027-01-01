@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn record_replacement_preserves_purity_without_caching_the_use_site() {
-        use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
+        use crate::api::DEFAULT_USER_ROOT_MODULE_NAME;
         use crate::syntax::ast::{Decl, Item, OverloadState, TypedImpl, TypedImplMember};
         use crate::typesys::{apply_items_cached, register_decl, Scheme};
 
@@ -357,7 +357,7 @@ mod tests {
                 }
             }
             for _ in 0..2 {
-                let mut items = parse("@{PurityReview Bool}").unwrap();
+                let mut items = crate::api::parse_test::parse_in(&mut engine, "@{PurityReview Bool}").unwrap();
                 engine.run_items(&root, &mut items).unwrap();
                 let ItemBody::Expr(expr) = &items[0].body else { panic!("expected expression") };
                 let ExprBody::Record(fields) = &expr.body else { panic!("expected record") };
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn specialization_cache_preserves_spans_at_distinct_use_sites() {
-        use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
+        use crate::api::DEFAULT_USER_ROOT_MODULE_NAME;
         use crate::syntax::ast::{Decl, MatchArm, PatRestBody};
 
         fn record_field(expr: &Expr) -> (&crate::syntax::ast::ExprField, &crate::syntax::ast::FieldSelector) {
@@ -432,7 +432,7 @@ mod tests {
             impl SpanTrait Int { span_member = \x. match (@{ values = @[x, 42] }.values) { @[head, tail..] => (head : Int) }; };
             *let span_star = \x. match (@{ values = @[x, 42] }.values) { @[head, tail..] => (head : Int) };
         ";
-        let parsed = parse(definitions).unwrap();
+        let parsed = crate::api::parse_test::parse_in(&mut engine, definitions).unwrap();
         let ItemBody::Decl(Decl::RawImpl(implementation)) = &parsed[1].body else {
             panic!("expected impl declaration");
         };
@@ -440,12 +440,13 @@ mod tests {
             panic!("expected starlet declaration");
         };
         let starlet_definition = starlet.expr.as_ref();
-        engine.run(definitions).unwrap();
+        let mut compiled = parsed.clone();
         let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
+        engine.run_items(&root, &mut compiled).unwrap();
         let (_, stats) = measure_specializations(true, true, || {
             for prefix in ["", " /* second use */ "] {
                 let source = format!("{prefix}(span_star 1, span_member 2, @{{SpanTrait Int}})");
-                let mut items = parse(&source).unwrap();
+                let mut items = crate::api::parse_test::parse_in(&mut engine, &source).unwrap();
                 for specialized in [false, true] {
                     if specialized {
                         engine.run_items(&root, &mut items).unwrap();
@@ -468,8 +469,8 @@ mod tests {
                         (method.as_ref(), 14, 25, "span_member"),
                         (record, 29, 45, "@{SpanTrait Int}"),
                     ] {
-                        assert_eq!(expr.span, (prefix.len() + start, prefix.len() + end));
-                        assert_eq!(&source[expr.span.0..expr.span.1], text);
+                        assert_eq!(crate::api::parse_test::offsets(expr.span), (prefix.len() + start, prefix.len() + end));
+                        assert_eq!(&source[expr.span.unwrap().range().start()..expr.span.unwrap().range().end()], text);
                     }
                     if specialized {
                         let ExprBody::Record(fields) = &record.body else {
@@ -478,7 +479,7 @@ mod tests {
                         let [field] = fields.as_slice() else {
                             panic!("expected one trait record member");
                         };
-                        assert_eq!((field.span, field.name_span), ((0, 0), (0, 0)));
+                        assert_eq!((field.span, field.name_span), (None, None));
                         let record_member = &field.value;
                         for (actual, original) in [
                             (starlet.as_ref(), starlet_definition),
@@ -491,8 +492,8 @@ mod tests {
                             assert_eq!(field.name_span, original_field.name_span);
                             assert_eq!(field.value.span, original_field.value.span);
                             assert_eq!(selector, original_selector);
-                            assert_eq!(&definitions[field.span.0..field.span.1], "values = @[x, 42]");
-                            assert_eq!(&definitions[selector.span.0..selector.span.1], "values");
+                            assert_eq!(&definitions[field.span.unwrap().range().start()..field.span.unwrap().range().end()], "values = @[x, 42]");
+                            assert_eq!(&definitions[selector.span.unwrap().range().start()..selector.span.unwrap().range().end()], "values");
                             let (param, arm, child, rest) = match_parts(actual);
                             let (original_param, original_arm, original_child, original_rest) =
                                 match_parts(original);
@@ -505,7 +506,7 @@ mod tests {
                                 (rest.span, original_rest.span, "tail.."),
                             ] {
                                 assert_eq!(span, expected);
-                                assert_eq!(&definitions[span.0..span.1], text);
+                                assert_eq!(&definitions[span.unwrap().range().start()..span.unwrap().range().end()], text);
                             }
                             let (PatBody::Var(head), PatBody::Var(original_head)) = (&child.body, &original_child.body)
                             else { panic!("expected head binder") };
@@ -520,7 +521,7 @@ mod tests {
                             ] {
                                 assert_eq!(name.value, Symbol::local(spelling));
                                 assert_eq!(name.span, original.span);
-                                assert_eq!(&definitions[name.span.0..name.span.1], spelling);
+                                assert_eq!(&definitions[name.span.unwrap().range().start()..name.span.unwrap().range().end()], spelling);
                             }
                             assert_eq!(arm.expr.ty, Some(Type::int()));
                             let annotation = arm.expr.ty_annotated.as_ref().unwrap();
@@ -528,13 +529,13 @@ mod tests {
                             assert!(matches!(original_annotation.body, TypeAnnotationBody::Raw(_)));
                             assert_eq!(annotation.body, TypeAnnotationBody::Named(Type::int()));
                             assert_eq!(annotation.span, original_annotation.span);
-                            assert_eq!(&definitions[annotation.span.0..annotation.span.1], ": Int");
+                            assert_eq!(&definitions[annotation.span.unwrap().range().start()..annotation.span.unwrap().range().end()], ": Int");
                         }
                     } else {
                         for (expr, spelling) in [(starlet, "span_star"), (method, "span_member")] {
                             let ExprBody::Var(name) = &expr.body else { panic!("expected original reference") };
                             assert_eq!(name.span, expr.span);
-                            assert_eq!(&source[name.span.0..name.span.1], spelling);
+                            assert_eq!(&source[name.span.unwrap().range().start()..name.span.unwrap().range().end()], spelling);
                         }
                         assert!(matches!(record.body, ExprBody::RawTraitRecord(_)));
                     }
@@ -549,7 +550,7 @@ mod tests {
 
     #[test]
     fn cached_starlet_reference_keeps_definition_name_span() {
-        use crate::api::{parse, DEFAULT_USER_ROOT_MODULE_NAME};
+        use crate::api::DEFAULT_USER_ROOT_MODULE_NAME;
 
         let mut engine = PhoxEngine::with_boot_fixture();
         let definitions = "let cache_global = 7; *let cache_read = cache_global; 0";
@@ -559,7 +560,7 @@ mod tests {
         let (_, stats) = measure_specializations(true, true, || {
             for prefix in ["", "/* 日本語 */ "] {
                 let source = format!("{prefix}(cache_read)");
-                let mut items = parse(&source).unwrap();
+                let mut items = crate::api::parse_test::parse_in(&mut engine, &source).unwrap();
                 let (value, ty) = engine.run_items(&root, &mut items).unwrap();
                 assert_eq!(value.to_string(), "7");
                 assert_eq!(ty.target, Type::int());
@@ -570,10 +571,10 @@ mod tests {
                     panic!("expected specialized reference to a global");
                 };
                 assert!(matches!(name.value, Symbol::Unique(_)));
-                assert_eq!(name.span, (name_start, name_start + "cache_global".len()));
-                assert_eq!(&definitions[name.span.0..name.span.1], "cache_global");
-                assert_eq!(expr.span, (prefix.len(), source.len()));
-                assert_eq!(&source[expr.span.0..expr.span.1], "(cache_read)");
+                assert_eq!(crate::api::parse_test::offsets(name.span), (name_start, name_start + "cache_global".len()));
+                assert_eq!(&definitions[name.span.unwrap().range().start()..name.span.unwrap().range().end()], "cache_global");
+                assert_eq!(crate::api::parse_test::offsets(expr.span), (prefix.len(), source.len()));
+                assert_eq!(&source[expr.span.unwrap().range().start()..expr.span.unwrap().range().end()], "(cache_read)");
             }
         });
         assert_eq!(stats.starlet.misses, 1, "{stats:?}");
@@ -649,7 +650,21 @@ mod tests {
             engine.run("lifetime_id 3").unwrap());
         assert!(after_preflight.starlet.hits > 0, "{after_preflight:?}");
         // Resolution fails after indexing, so this exercises cache rollback.
-        assert!(engine.run("let failed_lifetime = unknown_lifetime; 0").is_err());
+        let error = engine.run("let failed_lifetime = unknown_lifetime; 0").unwrap_err();
+        let mut retained_positions = crate::api::source_positions::Positions(|span: crate::source::SourceSpan| {
+            assert!(error.source_map().get(span.source()).is_none());
+            engine.source_map().slice(span).map(|_| ()).ok_or(span)
+        });
+        for expr in engine.specialization_cache.as_ref().unwrap().entries.values() {
+            retained_positions.expr(expr).unwrap();
+        }
+        for template in engine.starlet_env.iter() {
+            retained_positions.typed_starlet(&template.scheme_ref().target).unwrap();
+        }
+        for template in engine.impl_env.iter() {
+            retained_positions.typed_impl(&template.scheme_ref().target).unwrap();
+        }
+        assert!(engine.discovered_module_items.is_empty());
         assert_eq!(engine.specialization_cache_entries(), retained);
         assert_eq!(other.specialization_cache_entries(), 0);
         let (_, after_rollback) = measure_specializations_mode(CacheMode::Engine, true, ||
@@ -668,7 +683,7 @@ mod tests {
             "let x = 1; let x = true; 0",
             "type T = A; type T = B; 0",
             "trait T a { f : a; }; trait T a { g : a; }; 0",
-            "mod repeated {}; mod repeated {}; 0",
+            "mod repeated; mod repeated; 0",
             "mod outer { mod inner { let x = 1; let x = 2; }; }; 0",
         ] {
             assert!(engine.run(source).is_err(), "{source}");

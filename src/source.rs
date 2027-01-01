@@ -136,6 +136,12 @@ impl SourceMap {
         self.snapshots.iter().map(|(&id, snapshot)| (id, snapshot))
     }
 
+    pub(crate) fn share_selected(&mut self, other: &Self, id: SourceId) {
+        self.snapshots.entry(id).or_insert_with(|| {
+            other.get(id).expect("error refers to a registered source").clone()
+        });
+    }
+
     pub(crate) fn take_selected(&mut self, ids: impl IntoIterator<Item = SourceId>) -> Self {
         let snapshots = ids
             .into_iter()

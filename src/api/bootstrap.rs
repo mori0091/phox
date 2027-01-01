@@ -35,7 +35,7 @@ fn add_primitive_type(phox: &mut PhoxEngine, module: &RefModule, name: &str) -> 
 fn add_builtin(phox: &mut PhoxEngine, module: &RefModule, b: &Builtin, sources: &mut SubmissionSources) -> Result<(), SubmissionErrorKind> {
     let (name, _arity, sig) = b.signature();
     let ty = {
-        let raw_ty = sources.parse(&mut phox.sources, SourceOrigin::Builtin { name }, sig.into(), parse_type_signature)?;
+        let raw_ty = sources.parse(&mut phox.sources, SourceOrigin::Builtin { name }, sig.into(), parse_type)?;
         let path = module.borrow().path();
         let mut resolver = TypeResolver::new(
             &phox.declaration_index, &phox.import_index, &path, &mut phox.ctx.ty,

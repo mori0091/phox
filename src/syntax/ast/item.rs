@@ -1,3 +1,4 @@
+use crate::source::SourceSpan;
 use indexmap::IndexSet;
 use std::fmt;
 
@@ -7,7 +8,7 @@ use super::{Decl, Stmt, Expr};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Item {
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
     pub body: ItemBody,
     pub constraints: Vec<Constraint>,
 }
@@ -21,16 +22,16 @@ pub enum ItemBody {
 
 impl Item {
     pub fn decl(d: Decl) -> Item {
-        Item { span: (0, 0), body: ItemBody::Decl(d), constraints: vec![] }
+        Item { span: None, body: ItemBody::Decl(d), constraints: vec![] }
     }
     pub fn stmt(s: Stmt) -> Item {
-        Item { span: (0, 0), body: ItemBody::Stmt(s), constraints: vec![] }
+        Item { span: None, body: ItemBody::Stmt(s), constraints: vec![] }
     }
     pub fn expr(e: Expr) -> Item {
-        Item { span: (0, 0), body: ItemBody::Expr(e), constraints: vec![] }
+        Item { span: None, body: ItemBody::Expr(e), constraints: vec![] }
     }
-    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
-        self.span = (start, end);
+    pub(crate) fn with_span(mut self, span: SourceSpan) -> Self {
+        self.span = Some(span);
         self
     }
 }

@@ -3,7 +3,8 @@ use phox::module::Symbol;
 use phox::syntax::ast::{Decl, Expr, ExprBody, ItemBody, MatchArm, PatBody};
 use phox::typesys::{ApplySubst, RenameForPretty, Repr, Subst, Type, Var, VarNameMap};
 
-fn assert_span(source: &str, span: (usize, usize), start: usize, text: &str) {
+fn assert_span(source: &str, span: Option<phox::source::SourceSpan>, start: usize, text: &str) {
+    let span = test_support::offsets(span);
     assert_eq!(span, (start, start + text.len()));
     assert_eq!(&source[span.0..span.1], text);
 }
@@ -24,7 +25,7 @@ fn lambda_arm(expr: &Expr) -> &MatchArm {
 #[test]
 fn match_arm_spans_exclude_surrounding_trivia_and_commas() {
     let source = "match (x) { /* lead */ (Some (a, b)) /* gap */ => /* body */ { match (a) { 'é' => (b) /* tail */ } } /* end */, None => (0), }";
-    let matched = parse_expr(source).unwrap();
+    let matched = test_support::parse_expr(source).unwrap();
     let ExprBody::Match(_, arms) = &matched.body else {
         panic!("expected outer match");
     };
@@ -60,7 +61,8 @@ fn match_arm_spans_exclude_surrounding_trivia_and_commas() {
 #[test]
 fn arm_spans_survive_resolution_and_type_reconstruction() {
     let source = "λx. match (x) { y => y }";
-    let mut items = parse_items(source).unwrap();
+    let mut engine = test_support::engine();
+    let mut items = test_support::parse_in(&mut engine, source).unwrap();
     let ItemBody::Expr(parsed) = &items[0].body else {
         panic!("expected expression item");
     };
@@ -68,7 +70,6 @@ fn arm_spans_survive_resolution_and_type_reconstruction() {
     assert!(matches!(&parsed_arm.pat.body, PatBody::Var(name) if name.value == Symbol::unresolved("y")));
     assert!(parsed_arm.expr.ty.is_none());
 
-    let mut engine = test_support::engine();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     engine.run_items(&root, &mut items).unwrap();
     let ItemBody::Expr(compiled) = &items[0].body else {
@@ -103,8 +104,15 @@ fn arm_spans_survive_resolution_and_type_reconstruction() {
 #[test]
 fn specialized_arm_keeps_its_span_without_changing_display_or_evaluation() {
     let source = "*let span_choose = λx. match (x) { y => y }; span_choose 42";
-    let mut located = parse_items(source).unwrap();
-    let mut unlocated = located.clone();
+    let mut located_engine = test_support::engine();
+    let mut unlocated_engine = test_support::engine();
+    let mut located = test_support::parse_in(&mut located_engine, source).unwrap();
+    let mut unlocated = test_support::parse_in(&mut unlocated_engine, source).unwrap();
+    let original_arm = {
+        let ItemBody::Decl(Decl::RawStarlet(decl)) = &located[0].body else { panic!("expected starlet") };
+        lambda_arm(&decl.expr).clone()
+    };
+    let unmodified = unlocated.clone();
     let ItemBody::Decl(Decl::RawStarlet(decl)) = &mut unlocated[0].body else {
         panic!("expected starlet declaration");
     };
@@ -116,18 +124,17 @@ fn specialized_arm_keeps_its_span_without_changing_display_or_evaluation() {
     };
     let parsed_arm = arms[0].clone();
     arms[0] = MatchArm::new(parsed_arm.pat.clone(), parsed_arm.expr.clone());
-    assert_eq!(arms[0].span, (0, 0));
-    assert_ne!(located, unlocated);
-    assert_eq!(format!("{located:?}"), format!("{unlocated:?}"));
-    assert_eq!(located[0].to_string(), unlocated[0].to_string());
+    assert_eq!(arms[0].span, None);
+    assert_ne!(unmodified, unlocated);
+    assert_eq!(format!("{unmodified:?}"), format!("{unlocated:?}"));
+    assert_eq!(unmodified[0].to_string(), unlocated[0].to_string());
 
-    let run = |items: &mut Vec<_>| {
-        let mut engine = test_support::engine();
+    let run = |engine: &mut phox::api::PhoxEngine, items: &mut Vec<_>| {
         let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
         engine.run_items(&root, items).unwrap()
     };
-    let (plain_value, plain_type) = run(&mut unlocated);
-    let (value, ty) = run(&mut located);
+    let (plain_value, plain_type) = run(&mut unlocated_engine, &mut unlocated);
+    let (value, ty) = run(&mut located_engine, &mut located);
     assert_eq!(value.to_string(), "42");
     assert_eq!(value.to_string(), plain_value.to_string());
     assert_eq!(ty, plain_type);
@@ -138,9 +145,9 @@ fn specialized_arm_keeps_its_span_without_changing_display_or_evaluation() {
         panic!("expected application");
     };
     let arm = lambda_arm(specialized);
-    assert_eq!(arm.span, parsed_arm.span);
-    assert_eq!(arm.pat.span, parsed_arm.pat.span);
-    assert_eq!(arm.expr.span, parsed_arm.expr.span);
+    assert_eq!(arm.span, original_arm.span);
+    assert_eq!(arm.pat.span, original_arm.pat.span);
+    assert_eq!(arm.expr.span, original_arm.expr.span);
     assert_span(source, arm.span, 36, "y => y");
     assert!(matches!(&arm.pat.body, PatBody::Var(name) if name.value == Symbol::local("y")));
     assert_eq!(arm.expr.ty, Some(Type::int()));

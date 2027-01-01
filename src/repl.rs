@@ -2,7 +2,6 @@ use crate::api::{self, Submission, SubmissionErrorKind, SubmissionSources};
 use crate::source::SourceOrigin;
 use crate::typesys::*;
 
-use lalrpop_util::ParseError;
 use std::io;
 
 struct PendingInput {
@@ -95,7 +94,7 @@ fn repl_loop(
                     &mut phox.sources,
                     origin,
                     run_source(&buffer).unwrap().into(),
-                    api::parse_expression,
+                    api::parse_expr,
                 )
                 .map(ParsedInput::Expression)
         } else {
@@ -116,10 +115,7 @@ fn repl_loop(
             Ok(ParsedInput::Items(mut items)) => {
                 phox.finish_submission(&module, Submission::Module(&mut items), attempt.sources)
             }
-            Err(SubmissionErrorKind::Parse {
-                error: ParseError::UnrecognizedEof { .. },
-                ..
-            }) => {
+            Err(SubmissionErrorKind::Parse(error)) if error.is_unrecognized_eof() => {
                 pending = Some(attempt);
                 continue;
             }

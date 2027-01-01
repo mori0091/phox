@@ -1,7 +1,4 @@
-use phox::api::{
-    parse_expr, DeclarationNamespace as Ns, OverloadCandidate, OverloadCandidateError,
-    StarletCandidates,
-};
+use phox::api::{DeclarationNamespace as Ns, OverloadCandidate, OverloadCandidateError, StarletCandidates};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, ReferenceLookup};
 use phox::syntax::ast::TypedStarlet;
@@ -81,9 +78,9 @@ fn candidates_preserve_owner_occurrence_and_typed_starlet_body() {
         ),
     ] {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
-            name_span: (0, 0),
+            name_span: None,
             name: Symbol::Unique(root.concat_str(&["e3_choice"])),
-            expr: parse_expr(body).unwrap(),
+            expr: test_support::parse_expr(body).unwrap(),
             ty,
         }));
         starlets.register(&engine, id, template.clone()).unwrap();

@@ -1,4 +1,4 @@
-use phox::api::{parse_expr, OverloadCandidate, StarletCandidates};
+use phox::api::{OverloadCandidate, StarletCandidates};
 use phox::api::DeclarationNamespace as Ns;
 use phox::module::{Path, Symbol};
 use phox::syntax::ast::TypedStarlet;
@@ -47,9 +47,9 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
         (&star_ids[1], Type::fun(Type::bool_(), Type::bool_()), r"\x. if (x) false else true"),
     ] {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
-            name_span: (0, 0),
+            name_span: None,
             name: Symbol::Unique(root.concat_str(&["solver_star_e3"])),
-            expr: parse_expr(body).unwrap(),
+            expr: test_support::parse_expr(body).unwrap(),
             ty,
         }));
         starlets.register(&engine, id, template).unwrap();

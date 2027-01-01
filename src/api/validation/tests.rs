@@ -1,9 +1,9 @@
 use super::*;
-use crate::api::{discovery, parse, SourceMap, SubmissionSources};
+use crate::api::{discovery, SourceMap, SubmissionSources};
 use crate::typesys::{ApplySubst, RenameForPretty, Repr, Subst, UnifiedContext, VarNameMap};
 
 fn analyze(source: &str) -> Vec<Item> {
-    let mut items = parse(source).unwrap();
+    let mut items = crate::api::parse_test::parse(source).unwrap();
     analyze_submission(&mut items, &mut HashMap::new()).unwrap();
     items
 }
@@ -81,7 +81,7 @@ fn structural_constructor_children_and_purity_survive_ast_transforms() {
     let call = Expr::proc_call(Expr::unresolved_var("nested!"), vec![Expr::int(2)]);
     let con = Expr::con(Symbol::unresolved("Some"), vec![call]);
     let mut items = vec![Item::decl(Decl::RawStarlet(RawStarlet {
-        name_span: (0, 0),
+        name_span: None,
         name: "work!".into(),
         expr: Box::new(Expr::proc(vec![], Expr::block(vec![Item::expr(con)]))),
     }))];
@@ -109,7 +109,8 @@ fn structural_constructor_children_and_purity_survive_ast_transforms() {
 
 #[test]
 fn analysis_ignores_purity_claims_for_expressions_and_callees() {
-    let mut items = parse("*let p! = proc() { q!(1) }; 2").unwrap();
+    let mut items = crate::api::parse_test::parse("*let p! = proc() { q!(1) }; 2").unwrap();
+    let mut expected = items.clone();
     let ItemBody::Decl(Decl::RawStarlet(starlet)) = &mut items[0].body else {
         panic!("expected Starlet")
     };
@@ -131,10 +132,10 @@ fn analysis_ignores_purity_claims_for_expressions_and_callees() {
     args[0].purity = Some(Purity::Impure);
     analyze_submission(&mut items, &mut HashMap::new()).unwrap();
 
-    let expected = analyze("*let p! = proc() { q!(1) }; 2");
+    analyze_submission(&mut expected, &mut HashMap::new()).unwrap();
     assert_eq!(items, expected);
 
-    let mut illegal = parse("q!(1)").unwrap();
+    let mut illegal = crate::api::parse_test::parse("q!(1)").unwrap();
     let ItemBody::Expr(expr) = &mut illegal[0].body else {
         panic!("expected call")
     };
@@ -148,7 +149,7 @@ fn analysis_ignores_purity_claims_for_expressions_and_callees() {
 #[test]
 fn discovered_copies_are_analyzed_with_fresh_module_context() {
     let root = Path::absolute(vec!["__main__"]);
-    let mut items = parse("mod nested { *let p! = proc() { q!() }; 1 }; 0").unwrap();
+    let mut items = crate::api::parse_test::parse("mod nested { *let p! = proc() { q!() }; 1 }; 0").unwrap();
     let mut discovered = discovery::discover_module_items(&root, &items, &mut SourceMap::default(), &mut SubmissionSources::default()).unwrap();
     analyze_submission(&mut items, &mut discovered).unwrap();
     let child = &discovered[&root.concat_str(&["nested"])];
@@ -161,7 +162,7 @@ fn discovered_copies_are_analyzed_with_fresh_module_context() {
     assert_eq!(body.purity, Some(Purity::Impure));
     assert_eq!(expr(&child[1]).purity, Some(Purity::Pure));
 
-    let mut items = parse("*let p! = proc() { q!() }; mod nested { q!() }; 0").unwrap();
+    let mut items = crate::api::parse_test::parse("*let p! = proc() { q!() }; mod nested { q!() }; 0").unwrap();
     let mut discovered = discovery::discover_module_items(&root, &items, &mut SourceMap::default(), &mut SubmissionSources::default()).unwrap();
     assert!(matches!(
         analyze_submission(&mut items, &mut discovered),
@@ -200,7 +201,7 @@ fn file_backed_validation_is_atomic_and_compiles_the_analyzed_copy() {
     engine.roots.add(module.clone());
     let path = module.borrow().path();
 
-    let mut items = parse("let before_child = 1; mod child; 0").unwrap();
+    let mut items = crate::api::parse_test::parse_in(&mut engine, "let before_child = 1; mod child; 0").unwrap();
     let error = engine.run_items(&module, &mut items).unwrap_err();
     assert!(
         error.contains("procedure calls are allowed only"),

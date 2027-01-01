@@ -665,8 +665,8 @@ fn discover_children(
                 let (file, src) = load_module_src(&child)?;
                 sources.parse(map, SourceOrigin::File(file.clone()), src.into(), parse)
                     .map_err(|kind| match kind {
-                        SubmissionErrorKind::Parse { source, error } =>
-                            SubmissionErrorKind::ModuleParse { source, file, error },
+                        SubmissionErrorKind::Parse(error) =>
+                            SubmissionErrorKind::ModuleParse { file, error },
                         other => other,
                     })?
             }

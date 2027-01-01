@@ -1,4 +1,5 @@
 //! Standalone resolution of discovered module trees.
+use crate::source::SourceSpan;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -17,7 +18,7 @@ use crate::typesys::Constraint;
 /// Its final representation can be revisited when the compiler path consumes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedItem {
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
     pub body: ResolvedItemBody,
     pub constraints: Vec<Constraint>,
 }
@@ -26,8 +27,8 @@ pub struct ResolvedItem {
 pub enum ResolvedItemBody {
     Module {
         name: String,
-        name_span: (usize, usize),
-        body_span: Option<(usize, usize)>,
+        name_span: Option<SourceSpan>,
+        body_span: Option<SourceSpan>,
         items: Vec<ResolvedItem>,
     },
     Use(PathGlob),

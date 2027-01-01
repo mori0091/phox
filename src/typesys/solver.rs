@@ -191,7 +191,7 @@ impl Solver for TypeConstraint {
                     }
                 } else {
                     Error::NoMatchingOverload(Expr {
-                        span: (0, 0),
+                        span: None,
                         body: ExprBody::Var(NameOccurrence::new(sym)),
                         ty: Some(ty),
                         ty_annotated: None,
@@ -299,7 +299,7 @@ fn solve_resolved_overloaded(
     let matches = matching_overloads(phox, &repr_ty, candidates.iter().map(|candidate| &candidate.scheme));
     if matches.is_empty() {
         return Err(Error::NoMatchingOverload(Expr {
-            span: (0,0), // \TODO unused yet
+            span: None, // \TODO unused yet
             body: ExprBody::Var(NameOccurrence::new(sym)),
             ty: Some(repr_ty),
             ty_annotated: None,

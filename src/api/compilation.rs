@@ -840,8 +840,8 @@ mod tests {
         let original = templates(&engine, &first);
         assert_eq!(original[0].target.ty, Type::int());
         assert_eq!(original[1].target.ty, Type::bool_());
-        assert_eq!(original[0].target.name_span, (5, 19));
-        assert_eq!(original[1].target.name_span, (31, 45));
+        assert_eq!(crate::api::parse_test::offsets(original[0].target.name_span), (5, 19));
+        assert_eq!(crate::api::parse_test::offsets(original[1].target.name_span), (31, 45));
         assert!(matches!(original[0].target.expr.body, ExprBody::Lit(Lit::Int(11))));
         assert!(matches!(original[1].target.expr.body, ExprBody::Lit(Lit::Bool(true))));
 
@@ -860,7 +860,7 @@ mod tests {
     #[test]
     fn ordinary_lookup_rejects_namespace_collisions_and_patterns_keep_constructor() {
         let module = Path::absolute(vec!["collision"]);
-        let mut items = parse_items("type Clash = Clash;").unwrap();
+        let mut items = crate::api::parse_test::parse("type Clash = Clash;").unwrap();
         items.push(Item::stmt(Stmt::Let(
             Pat::unresolved_var("Clash"),
             Box::new(Expr::lit(Lit::Int(1))),

@@ -1,8 +1,8 @@
 use super::*;
-use crate::source::SourceIdExhausted;
+use crate::source::{SourceIdExhausted, SourceSpan};
 use std::{fmt, path::PathBuf};
 
-type SyntaxError = ParseError<usize, Token, LexicalError>;
+
 
 #[derive(Debug)]
 pub struct SubmissionError {
@@ -13,16 +13,13 @@ pub struct SubmissionError {
 #[derive(Debug, PartialEq)]
 pub enum SubmissionErrorKind {
     Register(SourceIdExhausted),
-    Parse {
-        source: SourceId,
-        error: SyntaxError,
-    },
+    Parse(LocatedParseError),
     ModuleParse {
-        source: SourceId,
         file: PathBuf,
-        error: SyntaxError,
+        error: LocatedParseError,
     },
     Compile(Error),
+    InvalidSourceSpan(SourceSpan),
 }
 
 impl From<Error> for SubmissionErrorKind {
@@ -49,11 +46,12 @@ impl fmt::Display for SubmissionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
             SubmissionErrorKind::Register(error) => error.fmt(f),
-            SubmissionErrorKind::Parse { error, .. } => write!(f, "parse error: {error}"),
+            SubmissionErrorKind::Parse(error) => write!(f, "parse error: {error}"),
             SubmissionErrorKind::ModuleParse { file, error, .. } => {
                 write!(f, "parse error `{}` {error}", file.display())
             }
             SubmissionErrorKind::Compile(error) => error.fmt(f),
+            SubmissionErrorKind::InvalidSourceSpan(span) => write!(f, "invalid AST source span: {span:?}"),
         }
     }
 }
@@ -72,14 +70,16 @@ impl SubmissionSources {
         map: &mut SourceMap,
         origin: SourceOrigin,
         text: Rc<str>,
-        parse: impl FnOnce(&str) -> Result<T, SyntaxError>,
+        parse: impl FnOnce(&SourceMap, SourceId) -> Result<T, ParseSourceError>,
     ) -> Result<T, SubmissionErrorKind> {
         let id = map
             .register(origin, text)
             .map_err(SubmissionErrorKind::Register)?;
         self.registered.push(id);
-        parse(map.get(id).expect("just registered").text())
-            .map_err(|error| SubmissionErrorKind::Parse { source: id, error })
+        parse(map, id).map_err(|error| match error {
+            ParseSourceError::Syntax(error) => SubmissionErrorKind::Parse(error),
+            ParseSourceError::UnknownSource(_) => unreachable!("source was just registered"),
+        })
     }
 
     pub(crate) fn discard(self, map: &mut SourceMap) {
@@ -93,9 +93,15 @@ impl SubmissionSources {
         map: &mut SourceMap,
         result: Result<T, SubmissionErrorKind>,
     ) -> Result<T, SubmissionError> {
-        result.map_err(|kind| SubmissionError {
-            kind,
-            sources: map.take_selected(self.registered),
+        result.map_err(|kind| {
+            let mut sources = map.take_selected(self.registered);
+            if let SubmissionErrorKind::Compile(error) = &kind {
+                source_positions::Positions(|span: SourceSpan| {
+                    sources.share_selected(map, span.source());
+                    Ok(())
+                }).error(error).expect("source sharing cannot reject a span");
+            }
+            SubmissionError { kind, sources }
         })
     }
 }
@@ -112,14 +118,9 @@ mod tests {
         let first = engine
             .run_source(SourceOrigin::Stdin, "let first =".into())
             .unwrap_err();
-        let SubmissionErrorKind::Parse {
-            source: id,
-            error: ParseError::UnrecognizedEof { .. },
-        } = first.kind()
-        else {
-            panic!("{first}");
-        };
-        let id = *id;
+        let SubmissionErrorKind::Parse(located) = first.kind() else { panic!("{first}"); };
+        assert!(located.is_unrecognized_eof());
+        let id = located.source();
         let second = engine.run("let second =").unwrap_err();
         assert!(first.to_string().starts_with("parse error: "));
         assert_eq!(
@@ -136,12 +137,13 @@ mod tests {
         assert_eq!(first.source_map().get(id).unwrap().text(), "let first =");
         drop(first);
         let third = eval("let third =").unwrap_err();
-        let SubmissionErrorKind::Parse { source, .. } = third.kind() else {
+        let SubmissionErrorKind::Parse(located) = third.kind() else {
             panic!("{third}");
         };
-        assert_ne!(*source, id);
+        let source = located.source();
+        assert_ne!(source, id);
         assert_eq!(
-            third.source_map().get(*source).unwrap().text(),
+            third.source_map().get(source).unwrap().text(),
             "let third ="
         );
     }
@@ -197,12 +199,13 @@ mod tests {
         assert_eq!(engine.sources.entries().count(), before);
         std::fs::write(&outer, "let inner =").unwrap();
         let parse = engine.run_mod(&root, "mod outer; 0").unwrap_err();
-        let SubmissionErrorKind::ModuleParse { source, file, .. } = parse.kind() else {
+        let SubmissionErrorKind::ModuleParse { error, file } = parse.kind() else {
             panic!("{parse}");
         };
+        let source = error.source();
         assert!(file.ends_with(&outer));
         assert_eq!(
-            parse.source_map().get(*source).unwrap().text(),
+            parse.source_map().get(source).unwrap().text(),
             "let inner ="
         );
         assert!(parse.to_string().starts_with("parse error `"));
@@ -214,7 +217,7 @@ mod tests {
         assert!(engine
             .sources
             .entries()
-            .any(|(id, s)| id != *source && s.text() == "let inner = 7; 0"));
+            .any(|(id, s)| id != source && s.text() == "let inner = 7; 0"));
     }
 
     #[test]

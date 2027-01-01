@@ -1,3 +1,4 @@
+use crate::source::SourceSpan;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PathGlob {
     Absolute(PathGlobNode),     // `::foo::bar::{baz, quax::*}`
@@ -6,7 +7,7 @@ pub enum PathGlob {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PathGlobNode {
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
     pub body: PathGlobNodeBody,
 }
 
@@ -20,19 +21,19 @@ pub enum PathGlobNodeBody {
 pub enum PathGlobLeaf {
     Elem {
         name: String,
-        name_span: (usize, usize),
+        name_span: Option<SourceSpan>,
         alias: Option<ImportAlias>,
     },
     Wildcard {
         // The terminal's range, including when its enclosing branch has a prefix.
-        span: (usize, usize),
+        span: Option<SourceSpan>,
     },
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ImportAlias {
     pub name: String,
-    pub name_span: (usize, usize),
+    pub name_span: Option<SourceSpan>,
 }
 
 // -------------------------------------------------------------
@@ -55,7 +56,7 @@ impl PathGlob {
 
 impl PathGlobNode {
     pub fn new(body: PathGlobNodeBody) -> Self {
-        Self { span: (0, 0), body }
+        Self { span: None, body }
     }
 
     pub fn flatten(&self) -> Vec<(String, Path)> {

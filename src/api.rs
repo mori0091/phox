@@ -3,14 +3,9 @@ use std::rc::Rc;
 use crate::source::{SourceId, SourceMap, SourceOrigin};
 
 use indexmap::IndexMap;
-use lalrpop_util::ParseError;
-
-use crate::grammar::*;
 
 use crate::error::Error;
 use crate::syntax::ast::*;
-use crate::syntax::lexer::*;
-use crate::syntax::token::*;
 
 use crate::module::*;
 use crate::typesys::*;
@@ -30,6 +25,9 @@ mod provider_types;
 mod compilation;
 mod submission_snapshot;
 mod submission_sources;
+pub(crate) mod source_positions;
+pub(crate) mod parsing;
+pub use parsing::{parse, parse_items, parse_expr, parse_type, LocatedParseError, ParseSourceError, ParserActionError, RelativeParseError};
 pub use submission_sources::{SubmissionError, SubmissionErrorKind};
 pub(crate) use submission_sources::SubmissionSources;
 mod validation;
@@ -79,6 +77,13 @@ impl PhoxEngine {
         &self.sources
     }
 
+    /// Register source for a caller-managed parse and later AST submission.
+    pub fn register_source(&mut self, origin: SourceOrigin, text: Rc<str>)
+        -> Result<SourceId, crate::source::SourceIdExhausted>
+    {
+        self.sources.register(origin, text)
+    }
+
     /// Construct an engine by booting the standard library.
     pub fn new() -> Self {
         Self::boot_real()
@@ -102,7 +107,7 @@ impl PhoxEngine {
     pub fn check_expr_scheme(&mut self, src: &str) -> Result<TypeScheme, SubmissionError> {
         let module = self.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
         let mut sources = SubmissionSources::default();
-        let result = sources.parse(&mut self.sources, SourceOrigin::Api, src.into(), parse_expression)
+        let result = sources.parse(&mut self.sources, SourceOrigin::Api, src.into(), parse_expr)
             .and_then(|ast| self.submit(&module, Submission::Module(&mut vec![Item::expr(ast)]), &mut sources));
         sources.finish(&mut self.sources, result).map(|(_, scheme)| scheme)
     }
@@ -192,17 +197,6 @@ impl PhoxEngine {
 }
 
 // -------------------------------------------------------------
-/// Parse list of items.
-pub fn parse_items(src: &str) -> Result<Vec<Item>, ParseError<usize, Token, LexicalError>> {
-    let mut lexer = Lexer::new(src);
-    ItemListParser::new().parse(&mut lexer)
-}
-
-/// Parse a program.
-pub fn parse(src: &str) -> Result<Program, ParseError<usize, Token, LexicalError>> {
-    parse_items(src)
-}
-
 /// Parse, infer type scheme, and evaluate of a program.
 pub fn eval(src: &str) -> Result<RunOutput, SubmissionError> {
     eval_source(SourceOrigin::Api, src.into())
@@ -400,6 +394,9 @@ impl PhoxEngine {
     pub fn run_items(&mut self, module: &RefModule, items: &mut Vec<Item>)
         -> Result<RunOutput, SubmissionError>
     {
+        if let Err(span) = source_positions::Positions(|span| self.sources.slice(span).map(|_| ()).ok_or(span)).items(items) {
+            return SubmissionSources::default().finish(&mut self.sources, Err(SubmissionErrorKind::InvalidSourceSpan(span)));
+        }
         self.finish_submission(module, Submission::Module(items), SubmissionSources::default())
     }
 
@@ -570,27 +567,6 @@ impl PhoxEngine {
 }
 
 // -------------------------------------------------------------
-/// Parse an expression. (for test)
-pub fn parse_expr(src: &str) -> Result<Expr, Error> {
-    parse_expression(src).map_err(|e| Error::Message(format!("parse error: {e}")))
-}
-
-pub(crate) fn parse_expression(src: &str) -> Result<Expr, ParseError<usize, Token, LexicalError>> {
-    let mut lexer = Lexer::new(src);
-    ExprParser::new().parse(&mut lexer)
-}
-
-/// Parse a type signature.
-pub fn parse_type(src: &str) -> Result<RawType, Error> {
-    parse_type_signature(src).map_err(|e| Error::Message(format!("parse error: {e}")))
-}
-
-fn parse_type_signature(src: &str) -> Result<RawType, ParseError<usize, Token, LexicalError>> {
-    let mut lexer = Lexer::new(src);
-    TypeParser::new().parse(&mut lexer)
-}
-
-// -------------------------------------------------------------
 /// Infer the type scheme of an expression with parser-equivalent AST invariants.
 /// The input is expected to be untyped and suitable for name resolution.
 pub fn infer_expr_scheme(ast: &mut Expr) -> Result<TypeScheme, SubmissionError> {
@@ -666,7 +642,7 @@ mod trait_scope_review_tests {
     #[test]
     fn impl_owner_is_visible_alongside_imports_and_shadowed_by_locals() {
         let root = Path::absolute(vec!["__main__"]);
-        let items = parse_items(r#"
+        let items = parse_test::parse(r#"
             mod aa { trait Own a { same : a -> a; }; };
             mod bb { trait Other a { same : a -> a; }; };
             mod bridge { use ::__main__::bb::Other; };
@@ -690,7 +666,7 @@ mod trait_scope_review_tests {
                 (r"impl ::__main__::aa::Own a { same = \x. same x; };", false),
                 (r"impl ::__main__::aa::Own a { same = \same. same; };", true),
             ] {
-                let items = parse_items(source).unwrap();
+                let items = parse_test::parse(source).unwrap();
                 let ItemBody::Decl(Decl::RawImpl(raw)) = &items[0].body else { panic!() };
                 let mut ctx = TypeContext::new();
                 let mut resolver = TypeResolver::new(&declarations, &imports, &module, &mut ctx);
@@ -709,4 +685,25 @@ mod trait_scope_review_tests {
         }
     }
 
+}
+
+#[cfg(test)]
+pub(crate) mod parse_test {
+    use super::*;
+
+    pub(crate) fn offsets(span: Option<crate::source::SourceSpan>) -> (usize, usize) {
+        let range = span.expect("expected source position").range();
+        (range.start(), range.end())
+    }
+
+    pub(crate) fn parse(source: &str) -> Result<Program, ParseSourceError> {
+        let mut map = SourceMap::default();
+        let id = map.register(SourceOrigin::Api, source.into()).unwrap();
+        super::parse(&map, id)
+    }
+
+    pub(crate) fn parse_in(engine: &mut PhoxEngine, source: &str) -> Result<Program, ParseSourceError> {
+        let id = engine.register_source(SourceOrigin::Api, source.into()).unwrap();
+        super::parse(engine.source_map(), id)
+    }
 }

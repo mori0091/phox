@@ -8,7 +8,7 @@ use DeclarationNamespace as Ns;
 
 fn index_source(source: &str) -> (DeclarationIndex, ImportIndex) {
     let root = Path::absolute(vec!["__main__"]);
-    let items = parse(source).unwrap();
+    let items = crate::api::parse_test::parse(source).unwrap();
     let discovered = discover_module_items(&root, &items, &mut SourceMap::default(), &mut SubmissionSources::default()).unwrap();
     let mut declarations = DeclarationIndex::default();
     declarations.index_source_items(&root, &items);
@@ -558,7 +558,7 @@ fn standalone_module_resolver_reports_indexed_import_conflict() {
     let mut context = TypeContext::new();
     let mut resolver = TypeResolver::new(&declarations, &imports, &collision, &mut context);
     let error = resolver
-        .resolve_module_tree(&parse("let result = shared;").unwrap(), &HashMap::new())
+        .resolve_module_tree(&crate::api::parse_test::parse("let result = shared;").unwrap(), &HashMap::new())
         .unwrap_err();
     let ResolutionError::Conflict(path, conflict) = error else {
         panic!("expected import conflict")
