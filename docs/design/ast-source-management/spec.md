@@ -9,7 +9,7 @@
 - パース呼び出し側が登録し、LALRPOP の grammar parameter で `SourceId` を渡す。文法アクションで AST に位置を付け、生成パーサーのエラーは呼び出し境界で関連付ける。
 - 位置は登録済みテキストの UTF-8 バイト半開区間。空区間を許し、位置の欠如は `Option<SourceSpan>` で表す。複数のノードは同じ位置を保持できる。行・列は診断時に計算する。SyntaxId、Syntax Index、汎用変換由来管理は今回の範囲外。
 - 非空のインライン本体は親と同じスナップショットを使う。外部宣言には `mod m;` を使用し、空の宣言ブロック `mod m {}` は構文エラーにする。外部宣言は親、外部本体は対象ファイルに属する。REPL は提出ごとに登録し、失敗後も参照可能とする。
-- Raw、Resolved、Typed、Applied の不変条件に合わせて型を分ける。論理境界、Rust 型境界、実行順を区別し、下流構築後に Raw を解放可能にする。CoreIR 以降はソース情報から独立させる。
+- Raw、Resolved、Typed、Applied は論理段階を表す。責務、不変条件、可読性と保守性が改善する境界に限り Rust 型の分離を検討する。再利用が不要な前段 AST は後段が消費できる。CoreIR 以降はソース情報から独立させる。
 - 型、制約、解決キー、特殊化キーの意味的同一性を維持する。特殊化の定義元と利用元を区別する。言語仕様、評価結果、診断表示を維持する。
 
 ## Stage 1 のソース型と API
@@ -39,7 +39,7 @@ pub struct SourceMap {
 }
 ```
 
-`register(&mut self, origin: SourceOrigin, text: Rc<str>) -> Result<SourceId, SourceIdExhausted>` は登録された実体に新しい ID を割り当てる。`get(&self, id: SourceId) -> Option<&SourceSnapshot>`、`span(&self, id: SourceId, range: Span) -> Option<SourceSpan>`、`slice(&self, at: SourceSpan) -> Option<&str>` を想定する。 `Span::new` で開始と終了の順序を検査し、`str::get(start..end)` で境界を検査する。入力ファイル名は loader が返したパスを出所とし、ファイルの同一性判定やモジュールの検索キーには使わない。
+`register(&mut self, origin: SourceOrigin, text: Rc<str>) -> Result<SourceId, SourceIdExhausted>` は登録された実体に新しい ID を割り当てる。`get(&self, id: SourceId) -> Option<&SourceSnapshot>`、`span(&self, id: SourceId, range: Span) -> Option<SourceSpan>`、`slice(&self, at: SourceSpan) -> Option<&str>` を公開する。`Span::new` で開始と終了の順序を検査し、`str::get(start..end)` で境界を検査する。入力ファイル名は loader が返したパスを出所とし、ファイルの同一性判定やモジュールの検索キーには使わない。
 
 プロセス共通の `AtomicU64` に最後に発行した値を記録し、`fetch_update` と `checked_add` で次を取得する。atomic の更新順で複数スレッド間の重複を防ぐ。ID 発行は他のメモリ操作を同期する必要がないため `Relaxed` を使う。最大値まで発行でき、枯渇後はエラーを返す。発行済み ID は他プロセスへの永続化を想定しない。
 
@@ -57,30 +57,17 @@ engine は `Rc<str>` を使用する。共有起動 fixture の `OnceLock` に�
 
 Stage 2A 以降で、上位層が提出中に登録した ID を追跡する。成功した提出では全登録を保持する。失敗時は意味情報の rollback 後に、当該提出の登録分を engine のマップから所有エラーへ移管する。報告中はエラーから参照し、エラーの破棄時に本文を解放する。外部モジュール探索中の登録および状態保存前の parse・探索失敗も含める。既存提出・fixture の ID を削除対象から外し、破棄対象の ID を持つ意味情報やキャッシュが永続状態に残らないことを検証する。公開の提出 API は engine を借用しない所有エラーを返す。具体的な登録経路と REPL の処理は [Stage 2A](stage-2a.md) に記録する。成功済みのソースの自動回収は対象外。
 
-## パースとソース位置の移行方針
+## パースとソース位置の実装
 
-1. engine に `parse_registered_items(&mut self, origin, text)` 相当を置く。登録済み入力を内部パーサーへ送り、`grammar(source_id: SourceId);` と Lexer を使う。式、型、項目リストのラッパーも同じ入口規則を適用する。ファイル CLI、REPL のファイルコマンド、外部探索、ファイル由来の起動ルートは出所を引き継ぐ。builtin の署名と暗黙 import は組み込みテキストとして登録する。
-2. 通常の文法位置は登録時の正確なテキストから作った Lexer の `@L/@R` を用いる。パーサー内部の `SourceSpan::from_parser` 相当は狭く公開し、空リスト、EOF、ゼロ幅、合成構文と複合ノードをテストする。手作りの token iterator と任意の ID から `SourceSpan` を生成できると不変条件が破れる。位置付き生成文法は crate 内に閉じる。複合範囲の結合は同一ソース内に限る。
-3. Lexer が持つエラー範囲は、`LocatedLexError { kind, span: Span }` 相当で失わずに伝える。呼び出し境界では token、EOF、invalid token、文法アクションの user error を区別し、確認できるときに `Option<SourceSpan>` を付与する。位置不明なエラーは `None`。上位エラーにも位置を保持する。REPL は構造化された `UnrecognizedEof` で継続を判定する。既存の表示を維持し、汎用の構造化診断は別工程で検討する。
-4. AST 位置は必ず書かれた箇所を表すノードと、合成可能なノードで使い分ける。現行共通型の最初の移行は `Option<SourceSpan>` を基本とし、フェーズ型導入時に保証できる箇所を必須化する。`None` は無位置、`Some(0..0)` は正当な空区間。親子・型引数・フィールドの各位置は個別に保持し、trait head の引数位置は意味引数に対応させる。
-5. 既存公開 Rust API の後方互換性は必須としない。`parse*` はマップを使う API に移行し、LALRPOP の生成文法は crate 内部に限定する。`run_items` は AST に合わせて再設計できる。ホスト構築 AST は無位置を許し、他 engine 由来の位置は対応するスナップショットが受け入れ側で参照できる場合に限り受理する。`Parsed<T>` は具体的な必要性が確認されるまで導入しない。移行用の旧経路は役割を終えた時点で廃止する。公開シグネチャと確定したエラー契約は [Stage 2B / 3A](stage-2b-3a.md) を参照。
+- 公開 `parse_items`、`parse`、`parse_expr`、`parse_type` は `&SourceMap` と登録済み `SourceId` を受け取る。未知の ID は `ParseSourceError::UnknownSource` を返す。CLI、REPL、外部探索、起動時のパースは出所を保持する。文法には SourceId と読み取り専用 SourceMap を渡し、生成文法は crate 内に閉じる。
+- 文法位置は登録済み本文の Lexer が返す `@L/@R` に基づき、`at` が `Span::new` と `SourceMap::span` を通して検査する。`LocatedLexError` は字句エラーの範囲を保持し、構文失敗は有効な位置と構造化された原因を持つ `LocatedParseError` になる。EOF は本文末尾の空区間。外部本文の構文エラーはファイルパスも保持する。
+- AST の位置は `Option<SourceSpan>` で持つ。無位置と有効な空区間を区別し、親と子、型引数、レコードの項目などの位置を個別に保持する。公開 AST の提出、低レベル登録、候補入力は受け入れ側 SourceMap で位置を検証する。ホスト構築 AST の無位置を許容する。[Stage 2B / 3A の確定仕様](stage-2b-3a.md)
 
 REPL はパース試行のたびに新しい ID を持つ不変スナップショットを登録し、同一提出の各試行に同じ番号を付ける。番号は REPL 側が管理する。継続判定専用パーサーと二重パースは導入しない。`UnrecognizedEof` による継続は失敗確定から区別する。成功時は提出中の登録分を保持し、失敗確定時は所有エラーで報告まで保持する。入力処理で観測した中断や EOF では保留中の登録を破棄する。`:run` はコマンドを除いた実際のパース対象を登録し、`:load` の初回はファイル由来、続きの入力を加えた試行は REPL 由来とする。
 
-## フェーズ型の提案
+## Issue #52 の実装範囲
 
-| 型境界 | 事後条件と所有 |
-| --- | --- |
-| `syntax::raw::Program` | 表層の名前、型構文、宣言と子項目を保持する。型推論の変数や選択状態を持たない。 |
-| `syntax::resolved::Item` | ローカル束縛、名前空間、参照先が決まる。オーバーロードは候補集合を持てる。型注釈は意味型に解決済み。Raw の借用を残さない。 |
-| `syntax::typed::Item` | 推論の途中用データから構築し、実行対象の型と overload 選択が確認済み。汎用定義は一般化した制約をテンプレートとして保持できる。手続きの非評価構文は評価式の型不変条件を課さず専用型で表す。 |
-| `syntax::applied::Item` | 実行位置で必要な実装と本体の適用が完了。pending overload や未適用の実行参照を表せない。CoreIR の入力をこの型に限定する。 |
-
-たとえば `RawRef { name: SpelledName, at: Option<SourceSpan> }` と `ResolvedRef { target: RefTarget, at: Option<SourceSpan> }` を分け、`RefTarget` をローカル、単一宣言、オーバーロード候補で表す。 `TypedExpr` の評価式では `ty: Type` を必須にし、選択済み参照を専用の variant で表す。既存の `Expr` は移行中の推論作業型として残せる。初期は private コンストラクターを置き、後段が未検証の構造を直接生成できる経路を閉じる。
-
-共有の候補は `Lit`、演算子種別、意味が変わらないラベルや位置値。名前出現の薄い `Located<T>` は payload の型で段を分けられる場合に限り共用する。名前・型注釈・宣言・手続き・パターンは、形が似ていても解決前後で不変条件が異なる部分を専用型にする。`ResolvedItem` は既存のロジックを再利用する出発点で、通常経路との同値性を個別に検証する。
-
-解決と推論を全モジュール一括のパスにする必要はない。宣言 index/import と provider 準備を前置し、現在の項目順、子の再帰、kind と scheme の公開時点を保って段を変換する。Raw AST は下流型が必要な情報を所有した時点で破棄可能とし、探索表や index に跨る raw の残存を検証する。旧 `run_items` の成功時書き戻しは互換境界で扱う。
+Issue #52 の実装は Stage 3B まで。Raw、Resolved、Typed、Applied は論理上の処理段階であり、AST の段階型分離は今回の実装範囲から外した。診断の要件定義と基盤設計の再評価は別 Issue で行う。[Stage 4-0 の評価](stage-4.md) · [診断調査](diagnostic-survey.md)
 
 ## 特殊化と CoreIR
 
