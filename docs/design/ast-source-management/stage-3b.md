@@ -147,3 +147,15 @@ Starlet、trait member、trait record は同じ保存境界を通る。手続き
 新規の `nested_payload_positions_match_on_miss_hit_and_with_cache_disabled` は別 ID の同一本文、無位置の使用側、異なる定義元にまたがる入れ子、保存本体内の全位置、実際のヒット、型・純粋性・評価の一致を確認する。既存の `specialization_cache_preserves_spans_at_distinct_use_sites` は Starlet、method、record の使用元 ID と slice を直接照合する。手続きのキャッシュと評価順は既存の `procedure_effects_follow_call_order_and_ignore_cache_mode` で検証する。
 
 最終 CI 相当テストは単体87件、回帰395件、計482件成功、失敗0件。Stage 3B-2 はレビュー PASS、必須修正なし。森さんが確定を承認した。キャッシュ格納経路は正規化済み payload を渡す。CorePat・Lit と低レベル登録の所属保証は確定済みの後続工程に引き継ぐ。
+
+## Stage 3B-3 / 4 の実装
+
+CoreIR のラムダ・match・let は CorePat を保持する。AST からの変換は `lower_pat` に集約し、名前は Symbol、レコードはラベルと子パターン、配列 rest は Any または Named へ変換する。グローバル投影は変換後の CorePat を従来と同じ順にローカル化し、各 binder の遅延投影を作る。if、構築子関数、ブロック、手続きの合成パターンは CorePat を直接構築する。変換境界は AST 入力と共通 Error を受け持つ。
+
+VMIR は CorePat から VM パターンを作り、入れ子を左から右に辿り、配列要素の後で named rest のスロットを追加する。ラムダの単一 binder の経路、match arm の環境復元、再帰 let、手続きの引数束縛と Unit 適用の境界は従来の構造を維持する。生成済みの CoreIR・VMIR に AST 固有型やソース位置は残らない。Lit は元の定義を runtime に移し、AST と VM の従来の公開パスで同一型を再公開する。
+
+- `lower_pat_converts_all_forms_and_preserves_literal_identity` は全 variant、配列 rest の3形式、runtime・AST・VM の Lit の型同一性を検証する。
+- `nested_core_pattern_preserves_vm_slots_across_match_arms` は構築子、レコード、配列、named rest を組み合わせ、VM のスロット番号と次の arm および外側の環境への復元を検証する。
+- `global_projection_preserves_ast_spans_and_core_bindings` と `record_and_selector_spans_survive_compilation` は lowering 入力で位置を照合し、CoreIR 側で投影の binder と評価結果を確認する。手続きのテストは CorePat 上で合成束縛、ゼロ引数呼び出し、引数評価順を確認する。
+
+CI 相当テストは単体89件、回帰395件、計484件成功、失敗0件。共通 Error、公開 Lit パス、VM 命令と評価の意味を維持した。Stage 3B-3 / 4 はレビュー PASS、必須修正なし。森さんが確定を承認した。低レベル登録の所属検証と公開 API 境界は Stage 3B-5 に引き継ぐ。

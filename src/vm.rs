@@ -8,7 +8,7 @@ use std::cell::RefCell;
 
 pub use indexmap::IndexMap;
 pub use crate::module::Symbol;
-pub use crate::syntax::ast::Lit;
+pub use crate::runtime::Lit;
 pub use crate::runtime::Builtin;
 
 // -------------------------------------------------------------

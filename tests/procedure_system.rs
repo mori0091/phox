@@ -563,7 +563,7 @@ mod test_support {
 
 #[test]
 fn specialized_calls_lower_to_scoped_strict_bindings() {
-    use phox::coreir::CoreExpr;
+    use phox::coreir::{CoreExpr, CorePat};
 
     let call = |params, body, args| {
         let mut core = CoreIR::new();
@@ -576,7 +576,7 @@ fn specialized_calls_lower_to_scoped_strict_bindings() {
         panic!("expected a Unit application")
     };
     assert!(matches!(*unit, CoreExpr::Lit(phox::vm::Lit::Unit)));
-    assert!(matches!(*function, CoreExpr::Lam(Pat { body: PatBody::Wildcard, .. }, body)
+    assert!(matches!(*function, CoreExpr::Lam(CorePat::Wildcard, body)
         if matches!(*body, CoreExpr::Lit(phox::vm::Lit::Int(42)))));
 
     let multiple = call(vec![Pat::pat(PatBody::Wildcard), Pat::pat(PatBody::Wildcard)], Expr::unit(), vec![Expr::int(1), Expr::int(2)]);
@@ -584,15 +584,14 @@ fn specialized_calls_lower_to_scoped_strict_bindings() {
         panic!("expected the argument bindings inside a Unit application")
     };
     assert!(matches!(*unit, CoreExpr::Lit(phox::vm::Lit::Unit)));
-    let CoreExpr::Lam(Pat { body: PatBody::Wildcard, .. }, mut body) = *function else {
+    let CoreExpr::Lam(CorePat::Wildcard, mut body) = *function else {
         panic!("expected an isolated call body")
     };
     for (index, value) in [(0, 1), (1, 2)] {
-        let CoreExpr::Let(Pat { body: PatBody::Var(name), .. }, argument, tail) = *body else {
+        let CoreExpr::Let(CorePat::Var(name), argument, tail) = *body else {
             panic!("expected an argument binding")
         };
-        assert_eq!(name.value, Symbol::local(format!("?proc_arg{index}")));
-        assert_eq!(name.span, None);
+        assert_eq!(name, Symbol::local(format!("?proc_arg{index}")));
         assert!(matches!(*argument, CoreExpr::Lit(phox::vm::Lit::Int(n)) if n == value));
         body = tail;
     }
@@ -602,8 +601,8 @@ fn specialized_calls_lower_to_scoped_strict_bindings() {
     let CoreExpr::App(callee, first_arg) = *first else {
         panic!("expected curried procedure")
     };
-    assert!(matches!(*callee, CoreExpr::Lam(Pat { body: PatBody::Wildcard, .. }, inner)
-        if matches!(*inner, CoreExpr::Lam(Pat { body: PatBody::Wildcard, .. }, _))));
+    assert!(matches!(*callee, CoreExpr::Lam(CorePat::Wildcard, inner)
+        if matches!(*inner, CoreExpr::Lam(CorePat::Wildcard, _))));
     assert!(matches!(*first_arg, CoreExpr::Var(name) if name == Symbol::local("?proc_arg0")));
     assert!(matches!(*second_arg, CoreExpr::Var(name) if name == Symbol::local("?proc_arg1")));
 }

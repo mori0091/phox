@@ -389,13 +389,13 @@ fn procedure_effects_follow_call_order_and_ignore_cache_mode() {
     )
     .unwrap();
     let write = |marker: &str, value| {
-        use crate::coreir::CoreExpr as E;
+        use crate::coreir::{CoreExpr as E, CorePat};
         let bytes = marker.bytes().map(|byte| E::Lit(Lit::U8(byte))).collect();
         let output = E::app(
             E::app(E::Builtin(vm::Builtin::Write), E::int(1)),
             E::ArrayU8(bytes),
         );
-        E::let_(Pat::pat(PatBody::Wildcard), output, E::int(value))
+        E::let_(CorePat::Wildcard, output, E::int(value))
     };
     let mut core = CoreIR::new();
     core.expressions.push(crate::coreir::CoreExpr::Con(

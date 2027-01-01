@@ -1,6 +1,5 @@
 use crate::error::*;
 use crate::module::*;
-use crate::syntax::ast;
 use crate::coreir::*;
 use crate::vm;
 
@@ -43,37 +42,37 @@ fn de_bruijn_index_lookup(env: &Vec<Symbol>, v: &Symbol) -> Result<usize, Error>
        .ok_or_else(|| Error::UnboundVariable(v.clone()))
 }
 
-fn lower_pat(env: &mut Vec<Symbol>, p: &ast::Pat) -> vm::Pat {
-    match &p.body {
-        ast::PatBody::Wildcard => {
+fn lower_pat(env: &mut Vec<Symbol>, p: &CorePat) -> vm::Pat {
+    match p {
+        CorePat::Wildcard => {
             vm::Pat::Wildcard
         }
-        ast::PatBody::Var(v) => {
-            de_bruijn_index_push(env, &v.value);
+        CorePat::Var(v) => {
+            de_bruijn_index_push(env, v);
             vm::Pat::Var
         }
-        ast::PatBody::Lit(x) => {
+        CorePat::Lit(x) => {
             vm::Pat::Lit(x.clone())
         }
-        ast::PatBody::Con(name, xs) => {
+        CorePat::Con(name, xs) => {
             let xs: Vec<_> = xs.iter().map(|p| lower_pat(env, p)).collect();
-            vm::Pat::Con(name.value.clone(), xs)
+            vm::Pat::Con(name.clone(), xs)
         }
-        ast::PatBody::Tuple(xs) => {
+        CorePat::Tuple(xs) => {
             let xs: Vec<_> = xs.iter().map(|p| lower_pat(env, p)).collect();
             vm::Pat::Tuple(xs)
         }
-        ast::PatBody::Record(fs) => {
-            let fs: Vec<_> = fs.iter().map(|field| (field.name.clone(), lower_pat(env, &field.pat))).collect();
+        CorePat::Record(fs) => {
+            let fs: Vec<_> = fs.iter().map(|(label, pat)| (label.clone(), lower_pat(env, pat))).collect();
             vm::Pat::Record(fs)
         }
-        ast::PatBody::Array(xs, rest) => {
+        CorePat::Array(xs, rest) => {
             let xs: Vec<_> = xs.iter().map(|p| lower_pat(env, p)).collect();
-            let rest = match rest.as_ref().map(|rest| &rest.body) {
+            let rest = match rest {
                 None => None,
-                Some(ast::PatRestBody::Any) => Some(vm::PatRest::Any),
-                Some(ast::PatRestBody::Named(v)) => {
-                    de_bruijn_index_push(env, &v.value);
+                Some(CorePatRest::Any) => Some(vm::PatRest::Any),
+                Some(CorePatRest::Named(v)) => {
+                    de_bruijn_index_push(env, v);
                     Some(vm::PatRest::Named)
                 }
             };
@@ -114,9 +113,9 @@ fn lower_expr_inner(env: &mut Vec<Symbol>, expr: &CoreExpr) -> Result<vm::Code, 
         }
 
         CoreExpr::Lam(pat, expr) => {
-            match &pat.body {
-                ast::PatBody::Var(v) => {
-                    de_bruijn_index_push(env, &v.value);
+            match pat {
+                CorePat::Var(v) => {
+                    de_bruijn_index_push(env, v);
                     let e = lower_expr(env, expr)?;
                     Ok(vm::Code::lam(e))
                 }
@@ -238,11 +237,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nested_core_pattern_preserves_vm_slots_across_match_arms() {
+        let var = |name| CorePat::Var(Symbol::local(name));
+        let constructor = Symbol::Unique(Path::absolute(vec!["m", "Node"]));
+        let pattern = CorePat::Tuple(vec![
+            CorePat::Con(constructor.clone(), vec![var("first")]),
+            CorePat::Record(vec![("field".into(), CorePat::Array(
+                vec![var("second")],
+                Some(CorePatRest::Named(Symbol::local("tail"))),
+            ))]),
+        ]);
+        let expr = CoreExpr::match_(CoreExpr::unit(), vec![
+            (pattern, CoreExpr::Tuple(["first", "second", "tail", "outer"]
+                .into_iter().map(CoreExpr::local_var).collect())),
+            (CorePat::Wildcard, CoreExpr::local_var("outer")),
+        ]);
+        let incoming = vec![Symbol::local("outer")];
+        let mut env = incoming.clone();
+        let actual = lower_expr(&mut env, &expr).unwrap();
+        let pattern = vm::Pat::Tuple(vec![
+            vm::Pat::Con(constructor, vec![vm::Pat::Var]),
+            vm::Pat::Record(vec![("field".into(), vm::Pat::Array(
+                vec![vm::Pat::Var],
+                Some(vm::PatRest::Named),
+            ))]),
+        ]);
+        let tuple = vm::Code::clo(
+            vm::Code::Tuple(4),
+            [2, 1, 0, 3].into_iter().map(vm::Code::Var).collect(),
+        );
+        assert_eq!(actual, vm::Code::match_(vm::Code::unit(), vec![
+            (pattern, tuple),
+            (vm::Pat::Wildcard, vm::Code::Var(0)),
+        ]));
+        assert_eq!(env, incoming);
+    }
+
+    #[test]
     fn lower_expr_restores_environment_on_success_and_error() {
         let incoming = vec![Symbol::local("outer"), Symbol::local("nearest")];
         let mut env = incoming.clone();
         let expr = CoreExpr::let_(
-            ast::Pat::local_var("inner"),
+            CorePat::Var(Symbol::local("inner")),
             CoreExpr::int(1),
             CoreExpr::local_var("outer"),
         );
@@ -252,7 +288,7 @@ mod tests {
 
         let missing = Symbol::local("missing");
         let expr = CoreExpr::let_(
-            ast::Pat::local_var("inner"),
+            CorePat::Var(Symbol::local("inner")),
             CoreExpr::int(1),
             CoreExpr::Var(missing.clone()),
         );

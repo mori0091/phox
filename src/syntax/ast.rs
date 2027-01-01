@@ -41,5 +41,4 @@ pub use expr::*;
 mod pat;
 pub use pat::*;
 
-mod lit;
-pub use lit::Lit;
+pub use crate::runtime::Lit;

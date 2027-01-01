@@ -1,7 +1,7 @@
 use indexmap::IndexMap;
 use crate::error::*;
 use crate::module::*;
-use crate::syntax::ast::*;
+use crate::syntax::ast::{Decl, Expr, ExprBody, Item, ItemBody, NameOccurrence, Pat, PatBody, PatRest, PatRestBody, Stmt};
 use crate::runtime::*;
 
 #[derive(Clone, Debug)]
@@ -16,22 +16,39 @@ pub type GlobalEnv = IndexMap<Symbol, CoreExpr>;
 
 pub type Label = String;        // label of record field or region
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CorePat {
+    Wildcard,
+    Lit(Lit),
+    Var(Symbol),
+    Con(Symbol, Vec<CorePat>),
+    Tuple(Vec<CorePat>),
+    Record(Vec<(Label, CorePat)>),
+    Array(Vec<CorePat>, Option<CorePatRest>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CorePatRest {
+    Any,
+    Named(Symbol),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum CoreExpr {
     // functions
-    Lam(Pat, Box<CoreExpr>),    // lambda
+    Lam(CorePat, Box<CoreExpr>),    // lambda
     Builtin(Builtin),           // builtin functions
 
     // expressions
     GlobalVar(Symbol),                                // global variables
     Var(Symbol),                                      // local variables
     App(Box<CoreExpr>, Box<CoreExpr>),                // strict App `f x`
-    Match(Box<CoreExpr>, Vec<(Pat, CoreExpr)>),       // `match (e) { p1 => e1, ... }`
+    Match(Box<CoreExpr>, Vec<(CorePat, CoreExpr)>),       // `match (e) { p1 => e1, ... }`
     IndexAccess(Box<CoreExpr>, Box<CoreExpr>),        // ex. `p[v]`
     TupleAccess(Box<CoreExpr>, usize),                // ex. `p.0`
     FieldAccess(Box<CoreExpr>, Label),                // ex. `p.x`
 
-    Let(Pat, Box<CoreExpr>, Box<CoreExpr>),       // [local] `let p = x in e`
+    Let(CorePat, Box<CoreExpr>, Box<CoreExpr>),       // [local] `let p = x in e`
     LetRec(Symbol, Box<CoreExpr>, Box<CoreExpr>), // [local] `let rec f = x in e`
 
     // values (saturated expressions)
@@ -54,7 +71,7 @@ impl CoreExpr {
     }
 
     // ---------------------------------------------------------
-    pub fn lam(p: Pat, e: CoreExpr) -> CoreExpr {
+    pub fn lam(p: CorePat, e: CoreExpr) -> CoreExpr {
         CoreExpr::Lam(p, Box::new(e))
     }
     pub fn app(f: CoreExpr, x: CoreExpr) -> CoreExpr {
@@ -62,11 +79,11 @@ impl CoreExpr {
     }
     pub fn if_(c: CoreExpr, t: CoreExpr, f: CoreExpr) -> CoreExpr {
         CoreExpr::match_(c, vec![
-            (Pat::pat(PatBody::Lit(Lit::Bool(true))), t),
-            (Pat::pat(PatBody::Wildcard), f),
+            (CorePat::Lit(Lit::Bool(true)), t),
+            (CorePat::Wildcard, f),
         ])
     }
-    pub fn match_(scrut: CoreExpr, arms: Vec<(Pat, CoreExpr)>) -> CoreExpr {
+    pub fn match_(scrut: CoreExpr, arms: Vec<(CorePat, CoreExpr)>) -> CoreExpr {
         CoreExpr::Match(Box::new(scrut), arms)
     }
     pub fn index_access(t: CoreExpr, i: CoreExpr) -> CoreExpr {
@@ -79,7 +96,7 @@ impl CoreExpr {
         CoreExpr::FieldAccess(Box::new(r), label)
     }
 
-    pub fn let_(p: Pat, x: CoreExpr, e: CoreExpr) -> CoreExpr {
+    pub fn let_(p: CorePat, x: CoreExpr, e: CoreExpr) -> CoreExpr {
         CoreExpr::Let(p, Box::new(x), Box::new(e))
     }
     pub fn letrec(f: Symbol, x: CoreExpr, e: CoreExpr) -> CoreExpr {
@@ -143,7 +160,7 @@ impl CoreIR {
                             // Match with local binders, then expose each binder as a
                             // global projection. The VM evaluates global code on
                             // access, so each projection repeats the match.
-                            let mut local = p.clone();
+                            let mut local = lower_pat(p);
                             let mut bindings = Vec::new();
                             localize_global_pattern(&mut local, &mut bindings)?;
                             // Global bindings are evaluated on access. A pattern
@@ -178,9 +195,32 @@ impl CoreIR {
     }
 }
 
+/// Convert a syntax pattern into the position-independent CoreIR pattern.
+fn lower_pat(pat: &Pat) -> CorePat {
+    match &pat.body {
+        PatBody::Wildcard => CorePat::Wildcard,
+        PatBody::Lit(lit) => CorePat::Lit(lit.clone()),
+        PatBody::Var(name) => CorePat::Var(name.value.clone()),
+        PatBody::Con(name, parts) => {
+            CorePat::Con(name.value.clone(), parts.iter().map(lower_pat).collect())
+        }
+        PatBody::Tuple(parts) => CorePat::Tuple(parts.iter().map(lower_pat).collect()),
+        PatBody::Record(fields) => CorePat::Record(
+            fields.iter().map(|field| (field.name.clone(), lower_pat(&field.pat))).collect(),
+        ),
+        PatBody::Array(parts, rest) => {
+            let rest = rest.as_ref().map(|PatRest { body, .. }| match body {
+                PatRestBody::Any => CorePatRest::Any,
+                PatRestBody::Named(name) => CorePatRest::Named(name.value.clone()),
+            });
+            CorePat::Array(parts.iter().map(lower_pat).collect(), rest)
+        }
+    }
+}
+
 /// Replace global binders by local binders for a match projection.
 fn localize_global_pattern(
-    pat: &mut Pat,
+    pat: &mut CorePat,
     bindings: &mut Vec<(Symbol, Symbol)>,
 ) -> Result<(), Error> {
     fn localize(symbol: &mut Symbol, bindings: &mut Vec<(Symbol, Symbol)>) -> Result<(), Error> {
@@ -192,19 +232,19 @@ fn localize_global_pattern(
         *symbol = local;
         Ok(())
     }
-    match &mut pat.body {
-        PatBody::Var(symbol) => localize(&mut symbol.value, bindings)?,
-        PatBody::Con(_, parts) | PatBody::Tuple(parts) => {
+    match pat {
+        CorePat::Var(symbol) => localize(symbol, bindings)?,
+        CorePat::Con(_, parts) | CorePat::Tuple(parts) => {
             for part in parts { localize_global_pattern(part, bindings)?; }
         }
-        PatBody::Record(fields) => {
-            for field in fields { localize_global_pattern(&mut field.pat, bindings)?; }
+        CorePat::Record(fields) => {
+            for (_, pattern) in fields { localize_global_pattern(pattern, bindings)?; }
         }
-        PatBody::Array(parts, rest) => {
+        CorePat::Array(parts, rest) => {
             for part in parts { localize_global_pattern(part, bindings)?; }
-            if let Some(PatRest { body: PatRestBody::Named(symbol), .. }) = rest { localize(&mut symbol.value, bindings)?; }
+            if let Some(CorePatRest::Named(symbol)) = rest { localize(symbol, bindings)?; }
         }
-        PatBody::Wildcard | PatBody::Lit(_) => {}
+        CorePat::Wildcard | CorePat::Lit(_) => {}
     }
     Ok(())
 }
@@ -221,7 +261,7 @@ fn make_con(name: Symbol, arity: usize) -> CoreExpr {
     }
     let mut e = CoreExpr::Con(name, vars);
     for v in args.into_iter().rev() {
-        e = CoreExpr::lam(Pat::local_var(v), e)
+        e = CoreExpr::lam(CorePat::Var(Symbol::local(v)), e)
     }
     e
 }
@@ -260,7 +300,7 @@ fn lower_local_items(items: &[Item]) -> Result<CoreExpr, Error> {
                 Stmt::Let(p, x) => {
                     let x = lower_expr(x)?;
                     let e = lower_local_items(tail)?;
-                    Ok(CoreExpr::let_(p.clone(), x, e))
+                    Ok(CoreExpr::let_(lower_pat(p), x, e))
                 }
                 Stmt::LetRec(p, x) => {
                     let PatBody::Var(NameOccurrence { value: sym @ Symbol::Local(_), .. }) = &p.body else { unreachable!("non-local var pattern: {:?}", p) };
@@ -274,7 +314,7 @@ fn lower_local_items(items: &[Item]) -> Result<CoreExpr, Error> {
                 _ => {
                     let x = lower_expr(expr)?;
                     let e = lower_local_items(tail)?;
-                    Ok(CoreExpr::let_(Pat::pat(PatBody::Wildcard), x, e))
+                    Ok(CoreExpr::let_(CorePat::Wildcard, x, e))
                 }
             },
         },
@@ -287,17 +327,17 @@ fn lower_procedure_call(callee: &Expr, args: &[Expr]) -> Result<CoreExpr, Error>
     };
     let mut call = lower_expr(body)?;
     if args.is_empty() {
-        return Ok(CoreExpr::app(CoreExpr::lam(Pat::pat(PatBody::Wildcard), call), CoreExpr::unit()));
+        return Ok(CoreExpr::app(CoreExpr::lam(CorePat::Wildcard, call), CoreExpr::unit()));
     }
 
     for param in params.iter().rev() {
-        call = CoreExpr::lam(param.clone(), call);
+        call = CoreExpr::lam(lower_pat(param), call);
     }
 
     let mut bindings = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
         let name = Symbol::local(format!("{PROCEDURE_ARG_PREFIX}{index}"));
-        bindings.push((Pat::pat(PatBody::Var(NameOccurrence::new(name.clone()))), lower_expr(arg)?));
+        bindings.push((CorePat::Var(name.clone()), lower_expr(arg)?));
         call = CoreExpr::app(call, CoreExpr::Var(name));
     }
     for (pat, arg) in bindings.into_iter().rev() {
@@ -305,7 +345,7 @@ fn lower_procedure_call(callee: &Expr, args: &[Expr]) -> Result<CoreExpr, Error>
     }
     // The application lowers its function in a separate lexical environment.
     // Keep the synthesized bindings inside that environment.
-    Ok(CoreExpr::app(CoreExpr::lam(Pat::pat(PatBody::Wildcard), call), CoreExpr::unit()))
+    Ok(CoreExpr::app(CoreExpr::lam(CorePat::Wildcard, call), CoreExpr::unit()))
 }
 
 fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
@@ -324,7 +364,7 @@ fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
         }
         ExprBody::Abs(p, e) => {
             let e = lower_expr(e)?;
-            Ok(CoreExpr::lam(p.clone(), e))
+            Ok(CoreExpr::lam(lower_pat(p), e))
         }
         ExprBody::App(f, x) => {
             let f = lower_expr(f)?;
@@ -348,7 +388,7 @@ fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
             let mut xs = Vec::new();
             for arm in arms {
                 let e = lower_expr(&arm.expr)?;
-                xs.push((arm.pat.clone(), e))
+                xs.push((lower_pat(&arm.pat), e))
             }
             Ok(CoreExpr::match_(scrut, xs))
         }
@@ -431,5 +471,32 @@ fn lower_expr(expr: &Expr) -> Result<CoreExpr, Error> {
 
         ExprBody::RawTraitRecord(_) => unreachable!(),
         ExprBody::TraitRecord(_) => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lower_pat_converts_all_forms_and_preserves_literal_identity() {
+        let items = crate::api::parse_test::parse(
+            r"\(_, 1, Node x, @{field = y}, @[z], @[a, ..], @[b, tail..]). ()",
+        ).unwrap();
+        let ItemBody::Expr(expr) = &items[0].body else { panic!("expected expression") };
+        let ExprBody::Abs(pat, _) = &expr.body else { panic!("expected lambda") };
+        assert!(pat.span.is_some());
+        let literal: crate::syntax::ast::Lit = Lit::Int(1);
+        let literal: crate::vm::Lit = literal;
+        let var = |name| CorePat::Var(Symbol::unresolved(name));
+        assert_eq!(lower_pat(pat), CorePat::Tuple(vec![
+            CorePat::Wildcard,
+            CorePat::Lit(literal),
+            CorePat::Con(Symbol::unresolved("Node"), vec![var("x")]),
+            CorePat::Record(vec![("field".into(), var("y"))]),
+            CorePat::Array(vec![var("z")], None),
+            CorePat::Array(vec![var("a")], Some(CorePatRest::Any)),
+            CorePat::Array(vec![var("b")], Some(CorePatRest::Named(Symbol::unresolved("tail")))),
+        ]));
     }
 }

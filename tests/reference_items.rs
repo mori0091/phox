@@ -322,43 +322,55 @@ mod test_support {
 }
 
 #[test]
-fn core_global_projection_preserves_nested_pattern_and_rest_spans() {
-    use phox::coreir::{CoreExpr, CoreIR};
+fn global_projection_preserves_ast_spans_and_core_bindings() {
+    use phox::coreir::{CoreExpr, CoreIR, CorePat, CorePatRest};
     use phox::syntax::ast::PatRestBody;
 
     let source = "let (x, @[y, rest..]) = (1, @[2, 3]); rest";
     let mut engine = test_support::engine();
     let mut items = test_support::parse_in(&mut engine, source).unwrap();
     let module = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
-    engine.run_items(&module, &mut items).unwrap();
+    let (value, _) = engine.run_items(&module, &mut items).unwrap();
+    assert_eq!(value.to_string(), "@[3]");
 
     let ItemBody::Stmt(Stmt::Let(original, _)) = &items[0].body else {
         panic!("expected global binding");
     };
-    let mut expected = original.clone();
-    assert_eq!(test_support::offsets(expected.span), (4, 21));
-    assert_eq!(&source[expected.span.unwrap().range().start()..expected.span.unwrap().range().end()], "(x, @[y, rest..])");
-    let PatBody::Tuple(parts) = &mut expected.body else { panic!("expected tuple") };
-    let [first, array] = parts.as_mut_slice() else { panic!("expected two parts") };
-    assert_eq!(test_support::offsets(array.span), (8, 20));
-    let PatBody::Array(elements, Some(rest)) = &mut array.body else {
+    let check = |span, offsets, text| {
+        assert_eq!(test_support::offsets(span), offsets);
+        assert_eq!(engine.source_map().slice(span.unwrap()), Some(text));
+    };
+    check(original.span, (4, 21), "(x, @[y, rest..])");
+    let PatBody::Tuple(parts) = &original.body else { panic!("expected tuple") };
+    let [first, array] = parts.as_slice() else { panic!("expected two parts") };
+    check(array.span, (8, 20), "@[y, rest..]");
+    let PatBody::Array(elements, Some(rest)) = &array.body else {
         panic!("expected array with rest");
     };
-    assert_eq!(test_support::offsets(rest.span), (13, 19));
-    let [element] = elements.as_mut_slice() else { panic!("expected one element") };
+    check(rest.span, (13, 19), "rest..");
+    let [element] = elements.as_slice() else { panic!("expected one element") };
+    check(first.span, (5, 6), "x");
+    check(element.span, (10, 11), "y");
     let (PatBody::Var(first), PatBody::Var(element), PatRestBody::Named(rest)) =
-        (&mut first.body, &mut element.body, &mut rest.body) else {
+        (&first.body, &element.body, &rest.body) else {
             panic!("expected binders");
         };
-    let globals = [first.value.clone(), element.value.clone(), rest.value.clone()];
+    check(first.span, (5, 6), "x");
+    check(element.span, (10, 11), "y");
+    check(rest.span, (13, 17), "rest");
+    let globals = [&first.value, &element.value, &rest.value];
     assert!(globals.iter().all(|symbol| matches!(symbol, Symbol::Unique(_))));
-    first.value = Symbol::local("?global0");
-    element.value = Symbol::local("?global1");
-    rest.value = Symbol::local("?global2");
+    let expected = CorePat::Tuple(vec![
+        CorePat::Var(Symbol::local("?global0")),
+        CorePat::Array(
+            vec![CorePat::Var(Symbol::local("?global1"))],
+            Some(CorePatRest::Named(Symbol::local("?global2"))),
+        ),
+    ]);
 
     let mut core = CoreIR::new();
     core.lower(&items).unwrap();
-    for (index, global) in globals.iter().enumerate() {
+    for (index, global) in globals.into_iter().enumerate() {
         let CoreExpr::Match(_, arms) = &core.globals[global] else {
             panic!("expected global projection");
         };
@@ -513,7 +525,7 @@ fn import_branch_spans_cover_written_paths_and_aliases() {
 
 #[test]
 fn record_and_selector_spans_survive_compilation() {
-    use phox::coreir::{CoreExpr, CoreIR};
+    use phox::coreir::{CoreExpr, CoreIR, CorePat};
     use phox::typesys::{ApplySubst, RenameForPretty, Repr, Subst, VarNameMap};
 
     let source = "/* é */ let @{x, take = y} = @{x = 3, take = 4}; @{ first /* α */ = @{ pair = (@[x, y], 8) }, spare = 0 }.first.pair.0[1]";
@@ -592,7 +604,9 @@ fn record_and_selector_spans_survive_compilation() {
     core.lower(&compiled).unwrap();
     let global = Symbol::Unique(path.concat_str(&["x"]));
     let CoreExpr::Match(_, arms) = &core.globals[&global] else { panic!("expected global projection") };
-    check_pattern(&arms[0].0);
-    let PatBody::Record(fields) = &arms[0].0.body else { unreachable!() };
-    assert!(matches!(&fields[0].pat.body, PatBody::Var(name) if name.value == Symbol::local("?global0")));
+    assert_eq!(arms[0].0, CorePat::Record(vec![
+        ("x".into(), CorePat::Var(Symbol::local("?global0"))),
+        ("take".into(), CorePat::Var(Symbol::local("?global1"))),
+    ]));
+    assert_eq!(arms[0].1, CoreExpr::local_var("?global0"));
 }
