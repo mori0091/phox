@@ -7,6 +7,7 @@ use crate::typesys::*;
 pub enum Error {
     Message(String),
     InvalidAst(&'static str),
+    InvalidSourceSpan(crate::source::SourceSpan),
 
     // ---- from `resolve_*`
     UnknownPath(Path),
@@ -81,6 +82,7 @@ impl fmt::Display for Error {
             }
 
             Error::InvalidAst(reason) => write!(f, "invalid AST: {reason}"),
+            Error::InvalidSourceSpan(span) => write!(f, "invalid AST source span: {span:?}"),
 
             // ---- resolve errors
             Error::UnknownPath(path) => {

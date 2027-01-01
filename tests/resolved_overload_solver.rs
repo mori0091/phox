@@ -49,7 +49,7 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
             name_span: None,
             name: Symbol::Unique(root.concat_str(&["solver_star_e3"])),
-            expr: test_support::parse_expr(body).unwrap(),
+            expr: test_support::parse_expr_in(&mut engine, body).unwrap(),
             ty,
         }));
         starlets.register(&engine, id, template).unwrap();
@@ -137,7 +137,7 @@ fn resolved_candidates_follow_solver_and_keep_identity() {
     let ids = engine.declaration_index().ids_in_namespace(&root, Ns::TraitMember, "solver_constrained_e3");
     let candidates = engine.overload_candidates(&ids, &StarletCandidates::default()).unwrap();
     let owner = Symbol::Unique(root.concat_str(&["SolverConstrainedE3"]));
-    let implementation = engine.impl_env.get_by_name(&owner).pop().unwrap().fresh_copy(&mut engine.ctx);
+    let implementation = engine.impl_env().get_by_name(&owner).pop().unwrap().fresh_copy(&mut engine.ctx);
     let head = implementation.target.head.head.params[0].clone();
     let mut vars = indexmap::IndexSet::new();
     head.free_vars(&mut engine.ctx, &mut vars);

@@ -289,8 +289,8 @@ fn rollback_discards_preceding_registrations_and_does_not_reuse_declaration_ids(
         module: child.clone(),
         occurrence: 0,
     };
-    let old_impls = engine.impl_env.iter().count();
-    let old_starlets = engine.starlet_env.iter().count();
+    let old_impls = engine.impl_env().iter().count();
+    let old_starlets = engine.starlet_env().iter().count();
     assert!(engine
         .run(
             r"
@@ -306,8 +306,8 @@ fn rollback_discards_preceding_registrations_and_does_not_reuse_declaration_ids(
         .contains("type mismatch"));
     assert!(engine.declaration_index().get(&abandoned).is_none());
     assert!(engine.declaration_index().get(&abandoned_child).is_none());
-    assert_eq!(engine.impl_env.iter().count(), old_impls);
-    assert_eq!(engine.starlet_env.iter().count(), old_starlets);
+    assert_eq!(engine.impl_env().iter().count(), old_impls);
+    assert_eq!(engine.starlet_env().iter().count(), old_starlets);
 
     let (value, _) = engine
         .run(

@@ -99,7 +99,7 @@ fn indexed_application_respects_resolved_candidates() {
         root.concat_str(&["left_apply_e4d", "LeftApplyE4d"]),
         root.concat_str(&["right_apply_e4d", "RightApplyE4d"]),
     ].iter().map(|path| {
-        engine.impl_env.get_by_name(&phox::module::Symbol::Unique(path.clone()))[0]
+        engine.impl_env().get_by_name(&phox::module::Symbol::Unique(path.clone()))[0]
             .scheme_ref().get_member_scheme(&member).unwrap().target
     }).collect();
     assert_eq!(schemes[0], schemes[1]);

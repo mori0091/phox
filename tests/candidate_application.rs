@@ -122,7 +122,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
     ];
     // These fixtures pair each source occurrence with its template at
     // registration, as the compiler will do when it types that declaration.
-    let parsed_bodies = bodies.map(|body| test_support::parse_expr(body).unwrap());
+    let parsed_bodies = bodies.map(|body| test_support::parse_expr_in(&mut engine, body).unwrap());
     for i in 0..2 {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
             name_span: None,

@@ -1,7 +1,13 @@
 //! Traverse the positions carried by shared syntax and compiler errors.
-use crate::{error::Error, module::*, source::SourceSpan, syntax::ast::*};
+use crate::{error::Error, module::*, source::{SourceMap, SourceSpan}, syntax::ast::*};
 
 pub(crate) struct Positions<F>(pub F);
+
+pub(crate) fn validate(
+    sources: &SourceMap,
+) -> Positions<impl FnMut(SourceSpan) -> Result<(), SourceSpan> + '_> {
+    Positions(|span| sources.slice(span).map(|_| ()).ok_or(span))
+}
 
 impl<F: FnMut(SourceSpan) -> Result<(), SourceSpan>> Positions<F> {
     fn one(&mut self, span: Option<SourceSpan>) -> Result<(), SourceSpan> {
@@ -39,7 +45,7 @@ impl<F: FnMut(SourceSpan) -> Result<(), SourceSpan>> Positions<F> {
         })
     }
 
-    fn decl(&mut self, decl: &Decl) -> Result<(), SourceSpan> {
+    pub(crate) fn decl(&mut self, decl: &Decl) -> Result<(), SourceSpan> {
         match decl {
             Decl::Mod(ModuleDecl {
                 name: _,
@@ -419,7 +425,8 @@ impl<F: FnMut(SourceSpan) -> Result<(), SourceSpan>> Positions<F> {
             Error::NoMatchingOverload(expr) => self.expr(expr),
             Error::UnsupportedLetRecPattern(pat) => self.pat(pat),
             Error::ConflictStarlet { it } => self.typed_starlet(&it.target),
-            Error::Message(_)
+            Error::InvalidSourceSpan(_)
+            | Error::Message(_)
             | Error::InvalidAst(_)
             | Error::UnknownPath(_)
             | Error::ModuleDependencyCycle(_)

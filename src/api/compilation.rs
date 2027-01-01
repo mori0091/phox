@@ -321,7 +321,10 @@ impl PhoxEngine {
         let mut candidates = std::mem::take(&mut self.starlet_candidates);
         let result = candidates.register(self, id, SchemeTemplate::new(scheme.clone()));
         self.starlet_candidates = candidates;
-        result.map_err(|e| Error::Message(format!("Starlet registration: {e:?}")))
+        result.map_err(|error| match error {
+            OverloadCandidateError::InvalidSourceSpan(span) => Error::InvalidSourceSpan(span),
+            other => Error::Message(format!("Starlet registration: {other:?}")),
+        })
     }
 
     // Transfer only the providers selected by resolution. This does not

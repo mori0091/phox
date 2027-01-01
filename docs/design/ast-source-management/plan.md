@@ -49,7 +49,7 @@ cargo test -r --features test-fixtures --lib --test regression-suite --no-fail-f
 | 3B-1 | 位置伝播の検証完了。レビュー PASS、必須修正なし、確定承認済み |
 | 3B-2 | 特殊化キャッシュ移行完了。482件成功、レビュー PASS、確定承認済み。格納経路は正規化済み payload を渡す |
 | 3B-3 / 4 | CorePat・CoreIR・VMIR・Lit の一体移行完了。484件成功、レビュー PASS、確定承認済み |
-| 3B-5 | ソース所属保証と公開 API 境界 |
+| 3B-5 | ソース所属保証と公開 API 境界の整備完了。486件成功、レビュー PASS、確定承認済み |
 | 3B-6 | 統合検証・文書確定・最終レビュー |
 
 各工程を個別にレビューし、実装と確定・コミットはそれぞれの正式承認に従う。[Stage 3B 詳細設計](stage-3b.md)

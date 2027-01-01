@@ -159,3 +159,25 @@ VMIR は CorePat から VM パターンを作り、入れ子を左から右に�
 - `global_projection_preserves_ast_spans_and_core_bindings` と `record_and_selector_spans_survive_compilation` は lowering 入力で位置を照合し、CoreIR 側で投影の binder と評価結果を確認する。手続きのテストは CorePat 上で合成束縛、ゼロ引数呼び出し、引数評価順を確認する。
 
 CI 相当テストは単体89件、回帰395件、計484件成功、失敗0件。共通 Error、公開 Lit パス、VM 命令と評価の意味を維持した。Stage 3B-3 / 4 はレビュー PASS、必須修正なし。森さんが確定を承認した。低レベル登録の所属検証と公開 API 境界は Stage 3B-5 に引き継ぐ。
+
+## Stage 3B-5 の所属保証
+
+Engine の永続状態に入る位置は、登録先の SourceMap で解決可能な範囲とする。`source_positions::validate` は既存の位置走査に `SourceMap::slice` を組み合わせ、最初の不正位置を返す。項目、宣言、テンプレートのルートに加え、名前、head の引数位置、型注釈、パターン、member 本体を辿る。空区間と無位置を許容し、各位置を独立に検査する。
+
+| 経路 | 所属保証 |
+| --- | --- |
+| `run_items` と AST の公開推論 API | 外部 AST を走査してから提出・索引更新へ進む。拒否位置は `SubmissionErrorKind::InvalidSourceSpan` |
+| `run_source`、REPL、外部モジュール探索、bootstrap | パースする本文を事前に同じ Engine に登録する。インライン本体は元の ID を使用し、外部本体は登録した ID を使用する。bootstrap の型・名前索引には位置なしの意味情報を渡す |
+| `typesys::register_decl`、`register_item` | 最初の永続状態の変更より前に全位置を検査する。検査済み宣言を内部の登録処理へ渡し、`register_item` からの重複検査を避ける。失敗は `Error::InvalidSourceSpan` |
+| impl / Starlet 環境 | Engine のフィールドを crate 内に限定する。公開の `impl_env()`・`starlet_env()` は共有参照を返す。環境の内部マップは非公開で、取得したテンプレートは共有参照または所有コピー。テンプレートと式に内部可変な位置データを保持しない |
+| `StarletCandidates::register` と候補の取得・適用 | 登録でテンプレートを検査。別 Engine へ持ち込める候補集合は取得時にも検査する。公開 variant を直接構築した場合は `resolved_constraint` から solver へ渡す前に検査する。失敗は `OverloadCandidateError::InvalidSourceSpan`、適用 API では `CandidateApplicationError::Type(Error::InvalidSourceSpan(..))` |
+| 宣言・import 索引、モジュール、推論・名前環境、VM globals | Engine の索引への外部可変参照はなく、索引の公開値は意味上の宣言情報。共有可変なモジュール・型・名前環境は Path、Symbol、位置なしの意味型・制約を保持する。VM globals は CorePat 移行後の位置を含まない VM Code を保持する |
+| 一時モジュール、特殊化、fixture、rollback | 一時モジュールの位置は提出時の登録に由来し、特殊化は登録済みテンプレートと提出式から本体を生成する。fixture はテンプレート・候補と同じ SourceId のスナップショットを同時に復元する。rollback は環境とキャッシュを復元し、その後に失敗した提出のスナップショットを移管する |
+
+不正な span がコンパイルエラー境界を通る場合、`From<Error> for SubmissionErrorKind` は既存の `InvalidSourceSpan` に分類する。対象 span は拒否理由として記録され、共有対象にはならない。承認済みの位置の所有エラーへの移管・共有や `share_selected` の assertion は従来どおり。
+
+変更前に、正当な head と別 SourceMap でパースした member 本体を持つ impl を `register_decl` が受理することを、同じ拒否テストが `Ok(())` を受け取って失敗する形で実証した。旧 `share_selected` の panic への到達は再現していない。登録から特殊化へ位置が持ち越され得ることと、共有 assertion の前提はコード調査による確認。
+
+追加の `low_level_registration_rejects_foreign_template_positions_atomically` は impl member、head 引数、Starlet 本体と名前、項目ルートを検査し、拒否後の環境・索引・キャッシュを比較する。登録済み位置、空区間、無位置での成功も確認する。`candidate_inputs_require_template_sources_in_the_receiving_engine` は候補登録・直接組み立てた候補の適用・別 Engine の候補集合の取得を検証し、拒否後に候補登録や単一化状態が変化しないことを確認する。既存の候補テストは本文を受け入れ側 Engine に登録してからパースする。直接の環境参照は読み取り専用 API で同じ検証を続ける。
+
+CI 相当テストは単体90件、回帰396件、計486件成功、失敗0件。既存の rollback、失敗ソースの移管、必要な既存スナップショットのみの共有、Engine 破棄後の解決、起動 fixture、モジュール、特殊化と評価の検証も通過した。Stage 3B-5 はレビュー PASS、必須修正なし。森さんが確定を承認した。

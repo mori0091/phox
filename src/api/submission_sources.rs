@@ -24,7 +24,10 @@ pub enum SubmissionErrorKind {
 
 impl From<Error> for SubmissionErrorKind {
     fn from(error: Error) -> Self {
-        Self::Compile(error)
+        match error {
+            Error::InvalidSourceSpan(span) => Self::InvalidSourceSpan(span),
+            other => Self::Compile(other),
+        }
     }
 }
 

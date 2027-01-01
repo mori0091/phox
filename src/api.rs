@@ -58,8 +58,8 @@ pub struct PhoxEngine {
     pub extern_symbol_envs: IndexMap<Path, SymbolEnv>, // extern symbol table for each modules
     pub module_symbol_envs: IndexMap<Path, SymbolEnv>, // local symbol table for each modules
     pub module_infer_ctxs: IndexMap<Path, InferCtx>,   // kind_env, type_env, and trait_member_env for each modules
-    pub starlet_env: StarletEnv,                      // starlet_env ; the set of `SchemeTeamplate<TypedStarlet>`s for each defined `*let`.
-    pub impl_env: ImplEnv,                            // impl_env ; the set of `SchemeTeamplate<TypedImpl>`s for each defined `impl`.
+    pub(crate) starlet_env: StarletEnv,                      // starlet_env ; the set of `SchemeTeamplate<TypedStarlet>`s for each defined `*let`.
+    pub(crate) impl_env: ImplEnv,                            // impl_env ; the set of `SchemeTeamplate<TypedImpl>`s for each defined `impl`.
     pub globals: vm::GlobalEnv,
     pub(crate) discovered_module_items: HashMap<Path, Vec<Item>>,
     declaration_index: DeclarationIndex,
@@ -75,6 +75,16 @@ impl PhoxEngine {
     /// Access the source snapshots retained by this engine.
     pub fn source_map(&self) -> &crate::source::SourceMap {
         &self.sources
+    }
+
+    /// Inspect the registered implementations.
+    pub fn impl_env(&self) -> &ImplEnv {
+        &self.impl_env
+    }
+
+    /// Inspect the registered Starlet templates.
+    pub fn starlet_env(&self) -> &StarletEnv {
+        &self.starlet_env
     }
 
     /// Register source for a caller-managed parse and later AST submission.
@@ -394,7 +404,8 @@ impl PhoxEngine {
     pub fn run_items(&mut self, module: &RefModule, items: &mut Vec<Item>)
         -> Result<RunOutput, SubmissionError>
     {
-        if let Err(span) = source_positions::Positions(|span| self.sources.slice(span).map(|_| ()).ok_or(span)).items(items) {
+        let validity = source_positions::validate(&self.sources).items(items);
+        if let Err(span) = validity {
             return SubmissionSources::default().finish(&mut self.sources, Err(SubmissionErrorKind::InvalidSourceSpan(span)));
         }
         self.finish_submission(module, Submission::Module(items), SubmissionSources::default())
