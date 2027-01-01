@@ -98,14 +98,14 @@ pub(crate) fn compile_module(
 fn implicit_prelude_use() -> PathGlob {
     PathGlob::Absolute(PathGlobNode::new(PathGlobNodeBody::List(
         vec!["prelude".into()],
-        PathGlobLeaf::Wildcard { span: (0, 0) },
+        PathGlobLeaf::Wildcard { span: None },
     )))
 }
 
 fn implicit_module_use(name: &str) -> PathGlob {
     PathGlob::Relative(PathGlobNode::new(PathGlobNodeBody::List(
         vec![],
-        PathGlobLeaf::Elem { name: name.into(), name_span: (0, 0), alias: None },
+        PathGlobLeaf::Elem { name: name.into(), name_span: None, alias: None },
     )))
 }
 
@@ -201,7 +201,7 @@ mod tests {
     use super::*;
 
     fn parsed_use(source: &str) -> PathGlob {
-        let items = parse(source).unwrap();
+        let items = crate::api::parse_test::parse(source).unwrap();
         let ItemBody::Decl(Decl::Use(glob)) = &items[0].body else { panic!("expected use") };
         glob.clone()
     }
@@ -212,12 +212,12 @@ mod tests {
         let module = implicit_module_use("provider");
         let PathGlob::Absolute(prelude_node) = &prelude else { panic!("expected absolute prelude") };
         let PathGlob::Relative(module_node) = &module else { panic!("expected relative module") };
-        assert_eq!(prelude_node.span, (0, 0));
-        assert_eq!(module_node.span, (0, 0));
+        assert_eq!(prelude_node.span, None);
+        assert_eq!(module_node.span, None);
         assert!(matches!(&prelude_node.body,
-            PathGlobNodeBody::List(_, PathGlobLeaf::Wildcard { span: (0, 0) })));
+            PathGlobNodeBody::List(_, PathGlobLeaf::Wildcard { span: None })));
         assert!(matches!(&module_node.body,
-            PathGlobNodeBody::List(_, PathGlobLeaf::Elem { name_span: (0, 0), alias: None, .. })));
+            PathGlobNodeBody::List(_, PathGlobLeaf::Elem { name_span: None, alias: None, .. })));
 
         let mut engine = test_engine();
         let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();

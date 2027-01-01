@@ -740,7 +740,7 @@ mod residual_tests {
         let mut ctx = UnifiedContext::new();
         let hidden = ctx.ty.fresh_var_id();
         let mut target = TypedStarlet {
-            name_span: (0, 0),
+            name_span: None,
             name: Symbol::local("test"),
             expr: Expr::int(1),
             ty: Type::int(),

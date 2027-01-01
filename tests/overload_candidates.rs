@@ -1,7 +1,4 @@
-use phox::api::{
-    parse_expr, DeclarationNamespace as Ns, OverloadCandidate, OverloadCandidateError,
-    StarletCandidates,
-};
+use phox::api::{DeclarationNamespace as Ns, OverloadCandidate, OverloadCandidateError, StarletCandidates};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup, ReferenceLookup};
 use phox::syntax::ast::TypedStarlet;
@@ -81,9 +78,9 @@ fn candidates_preserve_owner_occurrence_and_typed_starlet_body() {
         ),
     ] {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
-            name_span: (0, 0),
+            name_span: None,
             name: Symbol::Unique(root.concat_str(&["e3_choice"])),
-            expr: parse_expr(body).unwrap(),
+            expr: test_support::parse_expr_in(&mut engine, body).unwrap(),
             ty,
         }));
         starlets.register(&engine, id, template.clone()).unwrap();
@@ -122,6 +119,67 @@ fn candidates_preserve_owner_occurrence_and_typed_starlet_body() {
     let (pending, selected) = phox::typesys::solve_with_residual_and_selections(&mut engine, vec![constraint]).unwrap();
     assert!(pending.is_empty());
     assert_eq!(selected[0].declaration, choices[0]);
+}
+
+#[test]
+fn candidate_inputs_require_template_sources_in_the_receiving_engine() {
+    use phox::api::CandidateApplicationError;
+    use phox::error::Error;
+
+    let mut engine = test_support::engine();
+    let mut other = test_support::engine();
+    let text = r"*let candidate_boundary = \x. (x : Int);";
+    for target in [&mut engine, &mut other] {
+        target.run(text).unwrap();
+    }
+    let root = Path::absolute(vec!["__main__"]);
+    let symbol = Symbol::Unique(root.concat_str(&["candidate_boundary"]));
+    let ids = engine.declaration_index().ids_in_namespace(&root, Ns::Starlet, "candidate_boundary");
+    let [id] = ids.as_slice() else { panic!("expected one candidate") };
+    let foreign = test_support::parse_expr_in(&mut other, r"\x. (x : Int)").unwrap();
+    let foreign_span = foreign.span.unwrap();
+    let at = test_support::parse_expr_in(&mut engine, "42").unwrap().span;
+    let ty = Type::fun(Type::int(), Type::int());
+    let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
+        name_span: at,
+        name: symbol,
+        expr: foreign,
+        ty: ty.clone(),
+    }));
+    let mut registry = StarletCandidates::default();
+    assert_eq!(
+        registry.register(&engine, id, template.clone()),
+        Err(OverloadCandidateError::InvalidSourceSpan(foreign_span)),
+    );
+    assert_eq!(
+        engine.overload_candidates(&ids, &registry),
+        Err(OverloadCandidateError::MissingStarlet(id.clone())),
+    );
+
+    let candidate = OverloadCandidate::Starlet { id: id.clone(), template };
+    let parents = engine.ctx.ty.parent.clone();
+    let bindings = engine.ctx.ty.binding.clone();
+    assert_eq!(
+        engine.apply_overload_candidates(&[candidate], &ty),
+        Err(CandidateApplicationError::Type(Error::InvalidSourceSpan(foreign_span))),
+    );
+    assert_eq!(engine.ctx.ty.parent, parents);
+    assert_eq!(engine.ctx.ty.binding, bindings);
+
+    // A detached registry checked against its original engine can still be
+    // passed to another engine, even when the declaration identity matches.
+    let own = test_support::parse_expr_in(&mut other, r"\x. x").unwrap();
+    let own_span = own.span.unwrap();
+    registry.register(&other, id, SchemeTemplate::new(Scheme::mono(TypedStarlet {
+        name_span: None,
+        name: Symbol::Unique(root.concat_str(&["candidate_boundary"])),
+        expr: own,
+        ty,
+    }))).unwrap();
+    assert_eq!(
+        engine.overload_candidates(&ids, &registry),
+        Err(OverloadCandidateError::InvalidSourceSpan(own_span)),
+    );
 }
 
 mod test_support {

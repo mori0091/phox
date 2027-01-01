@@ -63,7 +63,7 @@ fn public_item_entry_points_reject_existing_globals() {
     engine.run("let public_existing = 1; 0").unwrap();
     let root = engine.roots.get("__main__").unwrap();
     for entry in 0..2 {
-        let mut items = phox::api::parse_items("let public_existing = true; 0").unwrap();
+        let mut items = test_support::parse_in(&mut engine, "let public_existing = true; 0").unwrap();
         let error = match entry {
             0 => engine.run_mod(&root, "let public_existing = true; 0").unwrap_err(),
             _ => engine.run_items(&root, &mut items).unwrap_err(),
@@ -83,7 +83,7 @@ fn source_and_parser_equivalent_items_share_submission_processing() {
         "let answer = imported + 1; answer",
     ] {
         let (source_value, source_type) = source.run(input).unwrap();
-        let mut items = phox::api::parse_items(input).unwrap();
+        let mut items = test_support::parse_in(&mut ast, input).unwrap();
         let (ast_value, ast_type) = ast.run_items(&root, &mut items).unwrap();
         assert_eq!(source_value.to_string(), ast_value.to_string());
         assert_eq!(source_type.to_string(), ast_type.to_string());
@@ -111,7 +111,7 @@ fn submission_conflicts_are_checked_before_engine_or_cache_changes() {
         ("type T = A; type T = B; 0", "duplicate Declaration(TypeConstructor)"),
         ("type A = Shared; type B = Shared; 0", "duplicate Declaration(ValueConstructor)"),
         ("trait T a { f : a; }; trait T a { g : a; }; 0", "duplicate Declaration(Trait)"),
-        ("mod repeated {}; mod repeated {}; 0", "duplicate Module"),
+        ("mod repeated; mod repeated; 0", "duplicate Module"),
         ("mod outer { let x = 1; let x = 2; }; 0", "duplicate Declaration(Value)"),
         ("mod outer { mod inner { type T = A; type T = B; }; }; 0", "duplicate Declaration(TypeConstructor)"),
     ] {
@@ -226,7 +226,7 @@ fn rollback_restores_shared_environments_aliases_and_globals() {
         ("let rollback_prefix = 10; let rollback_tail = 30; match(1) { 0 => 0 }", "non-exhaustive match"),
         ("let rollback_prefix = 10; () + ()", "no matching overload"),
     ] {
-        let mut items = phox::api::parse(input).unwrap();
+        let mut items = test_support::parse_in(&mut engine, input).unwrap();
         let original = items.clone();
         let failure = engine.run_items(&module, &mut items).unwrap_err();
         assert!(failure.contains(error), "{input}: {failure}");
@@ -289,8 +289,8 @@ fn rollback_discards_preceding_registrations_and_does_not_reuse_declaration_ids(
         module: child.clone(),
         occurrence: 0,
     };
-    let old_impls = engine.impl_env.iter().count();
-    let old_starlets = engine.starlet_env.iter().count();
+    let old_impls = engine.impl_env().iter().count();
+    let old_starlets = engine.starlet_env().iter().count();
     assert!(engine
         .run(
             r"
@@ -306,8 +306,8 @@ fn rollback_discards_preceding_registrations_and_does_not_reuse_declaration_ids(
         .contains("type mismatch"));
     assert!(engine.declaration_index().get(&abandoned).is_none());
     assert!(engine.declaration_index().get(&abandoned_child).is_none());
-    assert_eq!(engine.impl_env.iter().count(), old_impls);
-    assert_eq!(engine.starlet_env.iter().count(), old_starlets);
+    assert_eq!(engine.impl_env().iter().count(), old_impls);
+    assert_eq!(engine.starlet_env().iter().count(), old_starlets);
 
     let (value, _) = engine
         .run(

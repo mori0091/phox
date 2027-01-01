@@ -1,3 +1,4 @@
+use crate::source::SourceSpan;
 use std::fmt;
 use crate::module::Symbol;
 use crate::syntax::ast::{Expr, NameOccurrence};
@@ -9,7 +10,7 @@ use std::collections::HashSet;
 pub struct RawTypeDef {
     /// 代数的データ型 (sum type)
     pub name: String,              // 型名 (例: "Option")
-    pub name_span: (usize, usize),
+    pub name_span: Option<SourceSpan>,
     pub params: Vec<RawTypeParam>,
     pub variants: Vec<RawVariant>, // バリアント群
 }
@@ -27,12 +28,12 @@ impl fmt::Debug for RawTypeDef {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTypeParam {
     pub name: String,
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
 }
 
 impl RawTypeParam {
     pub fn new(name: String) -> Self {
-        Self { name, span: (0, 0) }
+        Self { name, span: None }
     }
 }
 
@@ -45,14 +46,14 @@ impl fmt::Debug for RawTypeParam {
 /// バリアント(データ構築子)定義
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawVariant {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub body: RawVariantBody,
 }
 
 impl RawVariant {
     pub fn new(body: RawVariantBody) -> Self {
-        Self { span: (0, 0), name_span: (0, 0), body }
+        Self { span: None, name_span: None, body }
     }
 }
 
@@ -74,17 +75,17 @@ pub enum RawVariantBody {
 /// 型式（まだ名前ベース）
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawType {
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
     pub body: RawTypeBody,
 }
 
 impl RawType {
     pub fn new(body: RawTypeBody) -> Self {
-        Self { span: (0, 0), body }
+        Self { span: None, body }
     }
 
-    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
-        self.span = (start, end);
+    pub(crate) fn with_span(mut self, span: SourceSpan) -> Self {
+        self.span = Some(span);
         self
     }
 }
@@ -98,15 +99,15 @@ impl fmt::Debug for RawType {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTypeField {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub name: String,
     pub ty: RawType,
 }
 
 impl RawTypeField {
     pub fn new(name: String, ty: RawType) -> Self {
-        Self { span: (0, 0), name_span: (0, 0), name, ty }
+        Self { span: None, name_span: None, name, ty }
     }
 }
 
@@ -147,7 +148,7 @@ pub enum RawTypeBody {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTrait {
     pub name: String,
-    pub name_span: (usize, usize),
+    pub name_span: Option<SourceSpan>,
     pub params: Vec<RawTypeParam>,
     pub members: Vec<RawTraitMember>,
 }
@@ -201,15 +202,15 @@ impl RawTrait {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTraitMember {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub name: String,
     pub ty: Box<RawType>,
 }
 
 impl RawTraitMember {
     pub fn new(name: String, ty: Box<RawType>) -> Self {
-        Self { span: (0, 0), name_span: (0, 0), name, ty }
+        Self { span: None, name_span: None, name, ty }
     }
 }
 
@@ -232,15 +233,15 @@ pub struct RawImpl {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawImplMember {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub name: String,
     pub expr: Box<Expr>,
 }
 
 impl RawImplMember {
     pub fn new(name: String, expr: Box<Expr>) -> Self {
-        Self { span: (0, 0), name_span: (0, 0), name, expr }
+        Self { span: None, name_span: None, name, expr }
     }
 }
 
@@ -316,7 +317,7 @@ impl fmt::Debug for RawImpl {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawStarlet {
     pub name: String,
-    pub name_span: (usize, usize),
+    pub name_span: Option<SourceSpan>,
     pub expr: Box<Expr>,
 }
 
@@ -332,15 +333,15 @@ impl fmt::Debug for RawStarlet {
 // ----------------------------------------------
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawTraitHead {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub name: Symbol,           // trait name (ex. Eq)
     pub params: Vec<RawType>,   // instance type params (ex. [Int])
 }
 
 impl RawTraitHead {
     pub fn new(name: Symbol, params: Vec<RawType>) -> Self {
-        Self { span: (0, 0), name_span: (0, 0), name, params }
+        Self { span: None, name_span: None, name, params }
     }
 }
 

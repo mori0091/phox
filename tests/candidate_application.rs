@@ -1,7 +1,4 @@
-use phox::api::{
-    parse_expr, CandidateApplicationError as ApplyError, DeclarationNamespace as Ns,
-    StarletCandidates,
-};
+use phox::api::{CandidateApplicationError as ApplyError, DeclarationNamespace as Ns, StarletCandidates};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::TypeResolver;
 use phox::syntax::ast::{Expr, ExprBody, Lit, TypedStarlet};
@@ -92,7 +89,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
             &mut types,
         );
         let resolved = resolver
-            .resolve_expression(&parse_expr(source).unwrap(), &mut Default::default())
+            .resolve_expression(&test_support::parse_expr(source).unwrap(), &mut Default::default())
             .unwrap();
         let ExprBody::TraitRecord(head) = resolved.body else {
             panic!("expected trait record")
@@ -125,11 +122,12 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
     ];
     // These fixtures pair each source occurrence with its template at
     // registration, as the compiler will do when it types that declaration.
+    let parsed_bodies = bodies.map(|body| test_support::parse_expr_in(&mut engine, body).unwrap());
     for i in 0..2 {
         let template = SchemeTemplate::new(Scheme::mono(TypedStarlet {
-            name_span: (0, 0),
+            name_span: None,
             name: owner("e3_choice"),
-            expr: parse_expr(bodies[i]).unwrap(),
+            expr: parsed_bodies[i].clone(),
             ty: types[i].clone(),
         }));
         registry.register(&engine, &choices[i], template).unwrap();
@@ -154,7 +152,7 @@ fn restricted_members_and_records_use_only_the_selected_owner_and_impl() {
     );
     let applied = engine.apply_overload_candidates(&all, &types[1]).unwrap();
     assert_eq!(applied.id, choices[1]);
-    assert_eq!(applied.expression.body, parse_expr(bodies[1]).unwrap().body);
+    assert_eq!(applied.expression.body, parsed_bodies[1].body);
 
 }
 

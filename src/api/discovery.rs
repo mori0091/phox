@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use crate::api::{load_module_src, parse};
+use crate::api::{load_module_src, parse, SubmissionErrorKind, SubmissionSources};
+use crate::source::{SourceMap, SourceOrigin};
 use crate::error::Error;
 pub use crate::module::DeclarationId;
 use crate::module::{Path, PathComponent, Symbol};
@@ -635,17 +636,21 @@ fn collect_pattern_names(pattern: &Pat, names: &mut Vec<String>) {
 pub(super) fn discover_module_items(
     root: &Path,
     items: &[Item],
-) -> Result<HashMap<Path, Vec<Item>>, Error> {
+    map: &mut SourceMap,
+    sources: &mut SubmissionSources,
+) -> Result<HashMap<Path, Vec<Item>>, SubmissionErrorKind> {
     let mut discovered = HashMap::new();
-    discover_children(root, items, &mut discovered)?;
+    discover_children(root, items, map, sources, &mut discovered)?;
     Ok(discovered)
 }
 
 fn discover_children(
     parent: &Path,
     items: &[Item],
+    map: &mut SourceMap,
+    sources: &mut SubmissionSources,
     discovered: &mut HashMap<Path, Vec<Item>>,
-) -> Result<(), Error> {
+) -> Result<(), SubmissionErrorKind> {
     // Validate each parsed module before inserting any children by path.
     validate_module_declarations(parent, items)
         .map_err(|conflict| Error::Message(conflict.to_string()))?;
@@ -658,12 +663,15 @@ fn discover_children(
             Some(items) => items.clone(),
             None => {
                 let (file, src) = load_module_src(&child)?;
-                parse(&src).map_err(|e| {
-                    Error::Message(format!("parse error `{}` {e}", file.display()))
-                })?
+                sources.parse(map, SourceOrigin::File(file.clone()), src.into(), parse)
+                    .map_err(|kind| match kind {
+                        SubmissionErrorKind::Parse(error) =>
+                            SubmissionErrorKind::ModuleParse { file, error },
+                        other => other,
+                    })?
             }
         };
-        discover_children(&child, &child_items, discovered)?;
+        discover_children(&child, &child_items, map, sources, discovered)?;
         discovered.insert(child, child_items);
     }
     Ok(())

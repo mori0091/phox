@@ -1,4 +1,5 @@
-use phox::api::{parse_items};
+use phox::api::{SubmissionError, SubmissionErrorKind};
+
 use phox::error::Error;
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeResolver};
@@ -6,7 +7,7 @@ use phox::syntax::ast::{Decl, ItemBody, NameOccurrence, RawTrait, RawTraitMember
 use phox::typesys::TypeContext;
 
 fn raw_trait(source: &str) -> RawTrait {
-    let items = parse_items(source).unwrap();
+    let items = test_support::parse_items(source).unwrap();
     let ItemBody::Decl(Decl::Trait(raw)) = &items[0].body else {
         panic!("expected trait")
     };
@@ -20,7 +21,7 @@ fn parameters_may_be_distributed_across_members_and_nested_types() {
     let c = || RawType::new(RawTypeBody::VarName(NameOccurrence::new("c".into())));
     let raw = RawTrait {
         name: "Nested".into(),
-        name_span: (0, 0),
+        name_span: None,
         params: ["a", "b", "c"].map(|name| RawTypeParam::new(name.into())).into(),
         members: vec![
             RawTraitMember::new(
@@ -71,9 +72,9 @@ fn rejects_unused_trait_parameters_but_accepts_phantom_adt() {
         .unwrap();
     let result = engine.run("trait BadE3 a b { bad_e3 : Int; }; 0");
     assert!(matches!(
-        result,
-        Err(Error::UnusedTraitParameters { trait_name, parameters })
-            if trait_name == "BadE3" && parameters == ["a", "b"]
+        result.as_ref().map_err(SubmissionError::kind),
+        Err(SubmissionErrorKind::Compile(Error::UnusedTraitParameters { trait_name, parameters }))
+            if trait_name == "BadE3" && parameters.as_slice() == ["a", "b"]
     ));
 }
 

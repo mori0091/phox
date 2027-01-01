@@ -1,3 +1,4 @@
+use crate::source::SourceSpan;
 use indexmap::IndexSet;
 use std::fmt;
 
@@ -7,7 +8,7 @@ use super::*;
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NamedStarlet {
     pub name: Symbol,
-    pub name_span: (usize, usize),
+    pub name_span: Option<SourceSpan>,
     pub expr: Expr,
 }
 
@@ -24,7 +25,7 @@ impl fmt::Debug for NamedStarlet {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TypedStarlet {
     pub name: Symbol,
-    pub name_span: (usize, usize),
+    pub name_span: Option<SourceSpan>,
     pub expr: Expr,
     pub ty: Type,
 }

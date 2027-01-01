@@ -1,3 +1,4 @@
+use crate::source::SourceSpan;
 use std::fmt;
 use std::collections::HashSet;
 use super::{Lit, NameOccurrence};
@@ -20,21 +21,21 @@ pub(crate) fn binding_name(symbol: &Symbol) -> Option<&str> {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Pat {
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
     pub body: PatBody,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PatField {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub name: String,
     pub pat: Pat,
 }
 
 impl PatField {
     pub fn new(name: String, pat: Pat) -> Self {
-        Self { span: (0, 0), name_span: (0, 0), name, pat }
+        Self { span: None, name_span: None, name, pat }
     }
 }
 
@@ -57,7 +58,7 @@ pub enum PatBody {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PatRest {
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
     pub body: PatRestBody,
 }
 
@@ -69,11 +70,11 @@ pub enum PatRestBody {
 
 impl Pat {
     pub fn pat(body: PatBody) -> Self {
-        Self { span: (0, 0), body }
+        Self { span: None, body }
     }
 
-    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
-        self.span = (start, end);
+    pub(crate) fn with_span(mut self, span: SourceSpan) -> Self {
+        self.span = Some(span);
         self
     }
 
@@ -136,11 +137,11 @@ impl Pat {
 
 impl PatRest {
     pub fn rest(body: PatRestBody) -> Self {
-        Self { span: (0, 0), body }
+        Self { span: None, body }
     }
 
-    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
-        self.span = (start, end);
+    pub(crate) fn with_span(mut self, span: SourceSpan) -> Self {
+        self.span = Some(span);
         self
     }
 }

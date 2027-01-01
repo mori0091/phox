@@ -1,18 +1,19 @@
+use crate::source::SourceSpan;
 use std::fmt;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NameOccurrence<T> {
     pub value: T,
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
 }
 
 impl<T> NameOccurrence<T> {
     pub fn new(value: T) -> Self {
-        Self { value, span: (0, 0) }
+        Self { value, span: None }
     }
 
-    pub(crate) fn at(value: T, start: usize, end: usize) -> Self {
-        Self { value, span: (start, end) }
+    pub(crate) fn at(value: T, span: SourceSpan) -> Self {
+        Self { value, span: Some(span) }
     }
 }
 
@@ -40,5 +41,4 @@ pub use expr::*;
 mod pat;
 pub use pat::*;
 
-mod lit;
-pub use lit::Lit;
+pub use crate::runtime::Lit;

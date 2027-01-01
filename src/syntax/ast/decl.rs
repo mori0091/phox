@@ -1,3 +1,4 @@
+use crate::source::SourceSpan;
 use std::fmt;
 
 mod raw;
@@ -13,8 +14,8 @@ use super::*;
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ModuleDecl {
     pub name: String,
-    pub name_span: (usize, usize),
-    pub body_span: Option<(usize, usize)>,
+    pub name_span: Option<SourceSpan>,
+    pub body_span: Option<SourceSpan>,
     pub items: Option<Vec<Item>>,
 }
 

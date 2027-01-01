@@ -1,4 +1,4 @@
-use phox::api::{parse_expr, parse_type, DeclarationNamespace as Ns};
+use phox::api::{DeclarationNamespace as Ns};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{resolve_expression, TypeParameters, TypeResolver};
 use phox::syntax::ast::{ExprBody, RawTraitHead, NameOccurrence, RawType, RawTypeBody};
@@ -32,7 +32,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
     }
 
     let expr =
-        resolve_expression(declarations, imports, &path, &parse_expr("boxed").unwrap()).unwrap();
+        resolve_expression(declarations, imports, &path, &test_support::parse_expr("boxed").unwrap()).unwrap();
     let ExprBody::Var(symbol) = expr.body else {
         panic!("expected a variable reference");
     };
@@ -48,7 +48,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
         declarations,
         imports,
         &path,
-        &parse_expr("WrapBox").unwrap(),
+        &test_support::parse_expr("WrapBox").unwrap(),
     )
     .unwrap();
     let constructor_symbol = match constructor.body {
@@ -62,7 +62,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
     assert!(context.get_type_scheme(&constructor_symbol).is_some());
 
     let resolved = resolver
-        .resolve_type(&parse_type("Boxed Int").unwrap(), &mut params)
+        .resolve_type(&test_support::parse_type("Boxed Int").unwrap(), &mut params)
         .unwrap();
     let Type::App(function, argument) = resolved else {
         panic!("expected type application")
@@ -126,7 +126,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
         declarations,
         engine.import_index(),
         &path,
-        &parse_expr("SameBox").unwrap(),
+        &test_support::parse_expr("SameBox").unwrap(),
     )
     .unwrap();
     let (ExprBody::Con(constructor_symbol, _) | ExprBody::Var(constructor_symbol)) =
@@ -136,7 +136,7 @@ fn ordinary_declarations_use_existing_type_environment_symbols() {
     };
     let mut resolver = TypeResolver::new(declarations, engine.import_index(), &path, &mut types);
     let ty = resolver
-        .resolve_type(&parse_type("SameBox").unwrap(), &mut TypeParameters::new())
+        .resolve_type(&test_support::parse_type("SameBox").unwrap(), &mut TypeParameters::new())
         .unwrap();
     let Type::Con(type_symbol) = ty else {
         panic!("expected a type constructor")

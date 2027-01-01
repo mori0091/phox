@@ -321,7 +321,10 @@ impl PhoxEngine {
         let mut candidates = std::mem::take(&mut self.starlet_candidates);
         let result = candidates.register(self, id, SchemeTemplate::new(scheme.clone()));
         self.starlet_candidates = candidates;
-        result.map_err(|e| Error::Message(format!("Starlet registration: {e:?}")))
+        result.map_err(|error| match error {
+            OverloadCandidateError::InvalidSourceSpan(span) => Error::InvalidSourceSpan(span),
+            other => Error::Message(format!("Starlet registration: {other:?}")),
+        })
     }
 
     // Transfer only the providers selected by resolution. This does not
@@ -558,7 +561,7 @@ mod tests {
         assert_eq!(value.to_string(), "(true, true)");
         for source in [r"probe_outer (Some (\x. x))", r"probe_wrap (Some (\x. x))"] {
             let (bad, _) = inspect_indexed(&mut engine, source);
-            assert!(matches!(bad, Err(Error::MissingImpl(_))), "{bad:?}");
+            assert!(matches!(bad.as_ref().map_err(SubmissionError::kind), Err(SubmissionErrorKind::Compile(Error::MissingImpl(_)))), "{bad:?}");
         }
     }
 
@@ -580,7 +583,7 @@ mod tests {
 
     // Run name resolution, inference and solving. Skip application
     // and VM execution while inspecting the solver's inputs and selections.
-    fn inspect_indexed(engine: &mut PhoxEngine, src: &str) -> (Result<(), Error>, InferenceOverloads) {
+    fn inspect_indexed(engine: &mut PhoxEngine, src: &str) -> (Result<(), SubmissionError>, InferenceOverloads) {
         let old = engine.inference_overloads.replace(InferenceOverloads {
             inspection: Some(Vec::new()),
             stop: CompilationStop::AfterSelection,
@@ -778,6 +781,9 @@ mod tests {
         let result = engine.run("type RollbackSpecialization = RollbackSpecialization; let rollback_prefix = 10; rollback_caller 7");
         let error = result.unwrap_err();
         assert!(error.contains("resolved application"), "{error}");
+        let (failed_source, snapshot) = error.source_map().entries().next().unwrap();
+        assert!(snapshot.text().contains("rollback_prefix"));
+        assert!(engine.source_map().get(failed_source).is_none());
         assert_eq!(engine.specialization_cache_entries(), cached);
         assert_eq!(engine.globals, globals);
         assert!(engine.declaration_index.ids_named(&root, "rollback_prefix").is_empty());
@@ -837,8 +843,8 @@ mod tests {
         let original = templates(&engine, &first);
         assert_eq!(original[0].target.ty, Type::int());
         assert_eq!(original[1].target.ty, Type::bool_());
-        assert_eq!(original[0].target.name_span, (5, 19));
-        assert_eq!(original[1].target.name_span, (31, 45));
+        assert_eq!(crate::api::parse_test::offsets(original[0].target.name_span), (5, 19));
+        assert_eq!(crate::api::parse_test::offsets(original[1].target.name_span), (31, 45));
         assert!(matches!(original[0].target.expr.body, ExprBody::Lit(Lit::Int(11))));
         assert!(matches!(original[1].target.expr.body, ExprBody::Lit(Lit::Bool(true))));
 
@@ -857,7 +863,7 @@ mod tests {
     #[test]
     fn ordinary_lookup_rejects_namespace_collisions_and_patterns_keep_constructor() {
         let module = Path::absolute(vec!["collision"]);
-        let mut items = parse_items("type Clash = Clash;").unwrap();
+        let mut items = crate::api::parse_test::parse("type Clash = Clash;").unwrap();
         items.push(Item::stmt(Stmt::Let(
             Pat::unresolved_var("Clash"),
             Box::new(Expr::lit(Lit::Int(1))),

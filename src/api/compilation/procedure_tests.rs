@@ -1,8 +1,8 @@
 use super::*;
 use crate::typesys::measure_specializations;
 
-fn compile(engine: &mut PhoxEngine, root: &RefModule, source: &str) -> Result<Vec<Item>, Error> {
-    let mut items = parse(source).unwrap();
+fn compile(engine: &mut PhoxEngine, root: &RefModule, source: &str) -> Result<Vec<Item>, SubmissionError> {
+    let mut items = crate::api::parse_test::parse_in(engine, source).unwrap();
     engine.with_compilation_state(|engine| {
         engine.inference_overloads.as_mut().unwrap().stop = CompilationStop::AfterSpecialization;
         engine.run_items(root, &mut items).map(|_| items)
@@ -110,7 +110,7 @@ fn procedure_inference_and_specialization_reuse_starlet_templates() {
         let ExprBody::ProcCall(original_callee, _) = &original_parts[index].body else {
             panic!("expected unspecialized procedure call");
         };
-        assert_ne!(original_callee.span, (0, 0));
+        assert_ne!(original_callee.span, None);
         assert_eq!(callee.span, original_callee.span);
         assert_eq!(expr.span, original_parts[index].span);
         assert_eq!(expr.ty, Some(result.clone()));
@@ -281,7 +281,7 @@ fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
     let root = Module::new_root(&name);
     engine.roots.add(root.clone());
     let source = format!(
-        "mod inline {{ {} }}; mod file; *let from_file! = proc() {{ file::stage3_file_mark!() }}; mod empty {{ /* β */ }}; {}",
+        "mod inline {{ {} }}; mod file; *let from_file! = proc() {{ file::stage3_file_mark!() }}; mod empty; {}",
         probe("inline"), probe("root"),
     );
     let globals = engine.globals.len();
@@ -304,7 +304,7 @@ fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
         call(expression(&body(&from_file)[0])).0.ty,
         Some(Type::proc(vec![], Type::int())),
     );
-    let parsed = parse(&source).unwrap();
+    let parsed = parse(engine.source_map(), compiled[0].span.unwrap().source()).unwrap();
     for (index, external_source) in [(0, None), (1, Some(&file_source)), (3, Some(&empty_source))] {
         let ItemBody::Decl(Decl::Mod(original)) = &parsed[index].body else {
             panic!("expected the parsed module AST");
@@ -319,17 +319,19 @@ fn procedure_inspection_stops_before_lowering_root_and_discovered_children() {
         assert_eq!(module.body_span, original.body_span);
         if let Some(external_source) = external_source {
             assert!(original.items.is_none());
-            let external = parse(external_source).unwrap();
+            let source_id = children[0].span.unwrap().source();
+            assert_ne!(source_id, parsed[0].span.unwrap().source());
+            assert_eq!(engine.source_map().get(source_id).unwrap().text(), external_source);
+            let external = parse(engine.source_map(), source_id).unwrap();
             assert_eq!(children.len(), external.len());
-            assert_eq!(children[0].span.0, 9);
+            assert_eq!(children[0].span.unwrap().range().start(), 9);
             for (compiled, parsed) in children.iter().zip(external) {
                 assert_eq!(compiled.span, parsed.span);
             }
         }
     }
     let ItemBody::Decl(Decl::Mod(empty)) = &compiled[3].body else { panic!("expected module") };
-    let (start, end) = empty.body_span.expect("explicit empty body");
-    assert_eq!(&source[start..end], "{ /* β */ }");
+    assert_eq!(empty.body_span, None);
     assert!(matches!(&compiled[1].body, ItemBody::Decl(Decl::Mod(module))
         if module.body_span.is_none() && module.items.is_some()));
 }
@@ -476,17 +478,18 @@ fn starlet_name_spans_survive_resolution_and_generalization() {
 
     let source = r"/* é */ *let /* α */ value_id /* gap */ = \x. x;
 *let /* β */ proc_id! /* gap */ = proc(x) { x };";
-    let parsed = parse(source).unwrap();
     let mut engine = test_engine();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let compiled = compile(&mut engine, &root, source).unwrap();
+    let parsed = parse(engine.source_map(), compiled[0].span.unwrap().source()).unwrap();
 
     let path = root.borrow().path();
     let mut types = TypeContext::new();
     let mut resolver = TypeResolver::new(engine.declaration_index(), engine.import_index(), &path, &mut types);
     let resolved = resolver.resolve_module_tree(&parsed, &Default::default()).unwrap();
 
-    let check = |span: (usize, usize), start: usize, text: &str| {
+    let check = |span: Option<crate::source::SourceSpan>, start: usize, text: &str| {
+        let span = crate::api::parse_test::offsets(span);
         assert_eq!(span, (start, start + text.len()), "{text}");
         assert_eq!(&source[span.0..span.1], text);
     };
@@ -520,7 +523,7 @@ fn starlet_name_spans_survive_resolution_and_generalization() {
         }
 
         let mut relocated = scheme.clone();
-        relocated.target.name_span = (0, 0);
+        relocated.target.name_span = None;
         assert_ne!(relocated.target, scheme.target);
         assert_eq!(relocated.pretty(), scheme.pretty());
         assert_eq!(relocated.pretty_all(), scheme.pretty_all());

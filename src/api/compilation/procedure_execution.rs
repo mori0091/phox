@@ -5,8 +5,12 @@ fn host(
     engine: &mut PhoxEngine,
     module: &RefModule,
     source: &str,
-) -> Result<(vm::Term, TypeScheme), Error> {
-    engine.submit(module, Submission::Host(parse_expr(source)?))
+) -> Result<RunOutput, SubmissionError> {
+    let mut sources = SubmissionSources::default();
+    match sources.parse(&mut engine.sources, SourceOrigin::Api, source.into(), parse_expr) {
+        Ok(expr) => engine.finish_submission(module, Submission::Host(expr), sources),
+        Err(kind) => sources.finish(&mut engine.sources, Err(kind)),
+    }
 }
 
 #[test]
@@ -119,7 +123,10 @@ fn host_and_module_reject_forged_entries_and_reserved_locals() {
         selected,
         Expr::block(vec![Item::expr(forged())]),
         Expr::proc_call(Expr::unresolved_var("anything!"), vec![forged()]),
-        parse_expr(r"\x. anything!(x)").unwrap(),
+        {
+            let id = engine.register_source(SourceOrigin::Api, r"\x. anything!(x)".into()).unwrap();
+            parse_expr(engine.source_map(), id).unwrap()
+        },
     ];
 
     for symbol in [
@@ -145,15 +152,15 @@ fn host_and_module_reject_forged_entries_and_reserved_locals() {
     for expr in invalid {
         assert!(
             matches!(
-                engine.run_items(&root, &mut vec![Item::expr(expr.clone())]),
-                Err(Error::InvalidAst(_))
+                engine.run_items(&root, &mut vec![Item::expr(expr.clone())]).as_ref().map_err(SubmissionError::kind),
+                Err(SubmissionErrorKind::Compile(Error::InvalidAst(_)))
             ),
             "{expr:?}"
         );
         assert!(
             matches!(
-                engine.submit(&root, Submission::Host(expr.clone())),
-                Err(Error::InvalidAst(_))
+                engine.finish_submission(&root, Submission::Host(expr.clone()), SubmissionSources::default()).as_ref().map_err(SubmissionError::kind),
+                Err(SubmissionErrorKind::Compile(Error::InvalidAst(_)))
             ),
             "{expr:?}"
         );
@@ -161,7 +168,7 @@ fn host_and_module_reject_forged_entries_and_reserved_locals() {
 
     let record = Expr::record(vec![ExprField::new("?proc_arg0".into(), Expr::int(42))]);
     let access = Expr::field_access(record, "?proc_arg0");
-    let (value, _) = engine.submit(&root, Submission::Host(access)).unwrap();
+    let (value, _) = engine.finish_submission(&root, Submission::Host(access), SubmissionSources::default()).unwrap();
     assert_eq!(value.to_string(), "42");
 }
 
@@ -382,13 +389,13 @@ fn procedure_effects_follow_call_order_and_ignore_cache_mode() {
     )
     .unwrap();
     let write = |marker: &str, value| {
-        use crate::coreir::CoreExpr as E;
+        use crate::coreir::{CoreExpr as E, CorePat};
         let bytes = marker.bytes().map(|byte| E::Lit(Lit::U8(byte))).collect();
         let output = E::app(
             E::app(E::Builtin(vm::Builtin::Write), E::int(1)),
             E::ArrayU8(bytes),
         );
-        E::let_(Pat::pat(PatBody::Wildcard), output, E::int(value))
+        E::let_(CorePat::Wildcard, output, E::int(value))
     };
     let mut core = CoreIR::new();
     core.expressions.push(crate::coreir::CoreExpr::Con(

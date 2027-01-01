@@ -1,7 +1,4 @@
-use phox::api::{
-    parse_items, validate_module_declarations, DeclarationConflictKind as Kind, DeclarationIndex,
-    DeclarationNamespace as Ns, DeclarationSite,
-};
+use phox::api::{validate_module_declarations, DeclarationConflictKind as Kind, DeclarationIndex, DeclarationNamespace as Ns, DeclarationSite};
 use phox::module::{Path, Symbol};
 
 fn root() -> Path {
@@ -28,7 +25,7 @@ fn rejects_duplicate_declarations_even_when_unused() {
             Ns::Trait,
         ),
     ] {
-        let items = parse_items(source).unwrap();
+        let items = test_support::parse_items(source).unwrap();
         let conflict = validate_module_declarations(&root(), &items).unwrap_err();
         assert_eq!(conflict.module, root());
         assert_eq!(conflict.name, name);
@@ -46,7 +43,7 @@ fn rejects_duplicate_declarations_even_when_unused() {
 
 #[test]
 fn detects_duplicate_constructors_and_reports_their_positions() {
-    let items = parse_items("type Example = Shared | Shared;").unwrap();
+    let items = test_support::parse_items("type Example = Shared | Shared;").unwrap();
     let conflict = validate_module_declarations(&root(), &items).unwrap_err();
     assert_eq!(conflict.kind, Kind::Declaration(Ns::ValueConstructor));
     assert_eq!(
@@ -64,7 +61,7 @@ fn detects_duplicate_constructors_and_reports_their_positions() {
         }
     );
 
-    let items = parse_items("trait Echo a { same : a; same : a -> a; };").unwrap();
+    let items = test_support::parse_items("trait Echo a { same : a; same : a -> a; };").unwrap();
     let conflict = validate_module_declarations(&root(), &items).unwrap_err();
     assert_eq!(conflict.kind, Kind::Declaration(Ns::TraitMember));
     assert_eq!(conflict.owner, Some(Symbol::Unique(root().concat_str(&["Echo"]))));
@@ -76,14 +73,14 @@ fn detects_duplicate_constructors_and_reports_their_positions() {
 #[test]
 fn checks_modules_before_discovery_and_recurses_into_inline_modules() {
     // File backed modules need no file access to detect duplicate names.
-    let items = parse_items("mod missing; mod missing;").unwrap();
+    let items = test_support::parse_items("mod missing; mod missing;").unwrap();
     let conflict = validate_module_declarations(&root(), &items).unwrap_err();
     assert_eq!(conflict.kind, Kind::Module);
     assert_eq!(conflict.name, "missing");
     assert_eq!(conflict.first.item, 0);
     assert_eq!(conflict.second.item, 1);
 
-    let items = parse_items("mod outer { mod inner {}; mod inner {}; };").unwrap();
+    let items = test_support::parse_items("mod outer { mod inner; mod inner; };").unwrap();
     let conflict = validate_module_declarations(&root(), &items).unwrap_err();
     assert_eq!(conflict.module, root().concat_str(&["outer"]));
     assert_eq!(conflict.kind, Kind::Module);
@@ -91,7 +88,7 @@ fn checks_modules_before_discovery_and_recurses_into_inline_modules() {
 
 #[test]
 fn permits_distinct_namespaces_owners_and_starlet_overloads() {
-    let items = parse_items(
+    let items = test_support::parse_items(
         r#"
         type Boxed = Boxed;
         trait First a { shared : a -> a; };
@@ -111,20 +108,25 @@ fn permits_distinct_namespaces_owners_and_starlet_overloads() {
 #[test]
 fn checks_each_input_independently_and_rejects_repeated_pattern_bindings() {
     for source in ["let x = 1;", "let x = true;"] {
-        validate_module_declarations(&root(), &parse_items(source).unwrap()).unwrap();
+        validate_module_declarations(&root(), &test_support::parse_items(source).unwrap()).unwrap();
     }
     for source in [
         "let (x, x) = (1, 2);",
         "let (x, (y, x)) = (1, (2, 3));",
         "let @[x, x..] = @[1, 2];",
     ] {
-        let conflict = validate_module_declarations(&root(), &parse_items(source).unwrap()).unwrap_err();
+        let conflict = validate_module_declarations(&root(), &test_support::parse_items(source).unwrap()).unwrap_err();
         assert_eq!(conflict.name, "x");
         assert_eq!(conflict.first.item, conflict.second.item);
     }
-    let items = parse_items("let (x, y) = (1, 2); let x = 3;").unwrap();
+    let items = test_support::parse_items("let (x, y) = (1, 2); let x = 3;").unwrap();
     let conflict = validate_module_declarations(&root(), &items).unwrap_err();
     assert_eq!(conflict.kind, Kind::Declaration(Ns::Value));
     assert_eq!(conflict.first.item, 0);
     assert_eq!(conflict.second.item, 1);
+}
+
+mod test_support {
+    #![allow(dead_code)]
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-support/test_helpers.rs"));
 }

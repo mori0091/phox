@@ -1,7 +1,7 @@
 //! Transfer resolved overload candidates to the existing type environments.
 use std::collections::HashMap;
 
-use super::{Declaration, DeclarationId, DeclarationNamespace, PhoxEngine};
+use super::{source_positions, Declaration, DeclarationId, DeclarationNamespace, PhoxEngine};
 use crate::module::Symbol;
 use crate::syntax::ast::TypedStarlet;
 use crate::typesys::{Constraint, OverloadSiteId, ResolvedOverloadCandidate, Scheme, SchemeTemplate, Type};
@@ -18,6 +18,7 @@ pub enum OverloadCandidateError {
     MismatchedStarlet(DeclarationId),
     DuplicateStarlet(DeclarationId),
     InvalidCandidate(DeclarationId),
+    InvalidSourceSpan(crate::source::SourceSpan),
 }
 
 /// Typed Starlet occurrences must be associated while their source identity
@@ -50,6 +51,7 @@ impl StarletCandidates {
         if self.templates.contains_key(id) {
             return Err(OverloadCandidateError::DuplicateStarlet(id.clone()));
         }
+        validate_starlet(engine, &template)?;
         self.templates.insert(id.clone(), template);
         Ok(())
     }
@@ -108,6 +110,7 @@ impl OverloadCandidate {
                     if declaration.namespace == DeclarationNamespace::Starlet
                         && template.scheme_ref().target.name == declaration.symbol =>
                 {
+                    validate_starlet(engine, template)?;
                     schemes.push(ResolvedOverloadCandidate {
                         declaration: id.clone(), scheme: candidate.inference_scheme(),
                     });
@@ -133,6 +136,14 @@ impl OverloadCandidate {
             }
         }
     }
+}
+
+fn validate_starlet(
+    engine: &PhoxEngine,
+    template: &SchemeTemplate<TypedStarlet>,
+) -> Result<(), OverloadCandidateError> {
+    source_positions::validate(engine.source_map()).typed_starlet(&template.scheme_ref().target)
+        .map_err(OverloadCandidateError::InvalidSourceSpan)
 }
 
 fn active_declaration<'a>(
@@ -210,6 +221,7 @@ impl PhoxEngine {
                             .templates
                             .get(id)
                             .ok_or_else(|| OverloadCandidateError::MissingStarlet(id.clone()))?;
+                        validate_starlet(self, template)?;
                         Ok(OverloadCandidate::Starlet {
                             id: id.clone(),
                             template: template.clone(),

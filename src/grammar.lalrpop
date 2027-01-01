@@ -1,12 +1,14 @@
 use crate::module::*;
 use crate::syntax::ast::*;
-use crate::syntax::token::{Token, LexicalError};
+use crate::syntax::token::Token;
+use crate::source::{SourceMap, SourceId};
+use crate::api::parsing::{at, ParserActionError};
 
-grammar;
+grammar<'src>(source_id: SourceId, sources: &'src SourceMap);
 
 extern {
     type Location = usize;
-    type Error = LexicalError;
+    type Error = ParserActionError;
 
     enum Token {
         // --- キーワード ---
@@ -130,7 +132,7 @@ pub ItemList: Vec<Item> = {
 };
 
 pub Item: Item = {
-    <l:@L> <decl:Decl> <r:@R> => Item::decl(decl).with_span(l, r),
+    <l:@L> <decl:Decl> <r:@R> => Item::decl(decl).with_span(at(sources, source_id, l, r)),
     StmtItem,
     ExprItem,
 };
@@ -153,11 +155,11 @@ pub LocalItem: Item = {
 };
 
 StmtItem: Item = {
-    <l:@L> <stmt:Stmt> <r:@R> => Item::stmt(stmt).with_span(l, r),
+    <l:@L> <stmt:Stmt> <r:@R> => Item::stmt(stmt).with_span(at(sources, source_id, l, r)),
 };
 
 ExprItem: Item = {
-    <l:@L> <expr:Expr> <r:@R> => Item::expr(expr).with_span(l, r),
+    <l:@L> <expr:Expr> <r:@R> => Item::expr(expr).with_span(at(sources, source_id, l, r)),
 };
 
 // ----------------------------------------------
@@ -175,21 +177,20 @@ DeclMod: Decl = {
     "mod" <l:@L> <name:"identifier"> <r:@R> <body_start:@L> <items:ModBlock> <body_end:@R>
         => Decl::Mod(ModuleDecl {
             name,
-            name_span: (l, r),
-            body_span: Some((body_start, body_end)),
-            items,
+            name_span: Some(at(sources, source_id, l, r)),
+            body_span: Some(at(sources, source_id, body_start, body_end)),
+            items: Some(items),
         }),
     "mod" <l:@L> <name:"identifier"> <r:@R> => Decl::Mod(ModuleDecl {
         name,
-        name_span: (l, r),
+        name_span: Some(at(sources, source_id, l, r)),
         body_span: None,
         items: None,
     }),
 };
 
-ModBlock: Option<Vec<Item>> = {
-    "{" "}" => None,
-    "{" <items:ItemList> "}" => Some(items),
+ModBlock: Vec<Item> = {
+    "{" <items:ItemList> "}" => items,
 };
 
 DeclUse: Decl = {
@@ -229,12 +230,12 @@ DeclType: RawTypeDef = {
         },
 };
 
-AdtName: (String, (usize, usize)) = {
-    <l:@L> <name:ConIdent> <r:@R> => (name, (l, r)),
+AdtName: (String, Option<crate::source::SourceSpan>) = {
+    <l:@L> <name:ConIdent> <r:@R> => (name, Some(at(sources, source_id, l, r))),
 };
 
 TypeParamDecl: RawTypeParam = {
-    <l:@L> <name:Ident> <r:@R> => RawTypeParam { name, span: (l, r) },
+    <l:@L> <name:Ident> <r:@R> => RawTypeParam { name, span: Some(at(sources, source_id, l, r)) },
 };
 
 // ----------------------------------------------
@@ -247,15 +248,14 @@ VariantList: Vec<RawVariant> = {
 };
 
 Variant: RawVariant = {
-    <name:AdtName> <ts:TypeAtom*> => {
+    <l:@L> <name:AdtName> <ts:TypeAtom*> <r:@R> => {
         let (name, name_span) = name;
-        let end = ts.last().map_or(name_span.1, |ty| ty.span.1);
         let body = if ts.is_empty() {
             RawVariantBody::Unit(name)
         } else {
             RawVariantBody::Tuple(name, ts)
         };
-        RawVariant { span: (name_span.0, end), name_span, body }
+        RawVariant { span: Some(at(sources, source_id, l, r)), name_span, body }
     }
 };
 
@@ -267,13 +267,13 @@ pub Type: RawType = {
 
 TypeFun: RawType = {
     <start:@L> <l:TypeApp> "->" <r:TypeFun> <end:@R>
-        => RawType::new(RawTypeBody::Fun(Box::new(l), Box::new(r))).with_span(start, end),
+        => RawType::new(RawTypeBody::Fun(Box::new(l), Box::new(r))).with_span(at(sources, source_id, start, end)),
     TypeApp,
 };
 
 TypeApp: RawType = {
     <start:@L> <f:TypeApp> <x:TypeAtom> <end:@R>
-        => RawType::new(RawTypeBody::App(Box::new(f), Box::new(x))).with_span(start, end),
+        => RawType::new(RawTypeBody::App(Box::new(f), Box::new(x))).with_span(at(sources, source_id, start, end)),
     TypeAtom,
 };
 
@@ -288,52 +288,52 @@ TypeAtom: RawType = {
 
 TypeVar: RawType = {
     <start:@L> <name:Ident> <end:@R>
-        => RawType::new(RawTypeBody::VarName(NameOccurrence::at(name, start, end))).with_span(start, end),
+        => RawType::new(RawTypeBody::VarName(NameOccurrence::at(name, at(sources, source_id, start, end)))).with_span(at(sources, source_id, start, end)),
 };
 
 TypeCon: RawType = {
     <start:@L> <path:PathCon> <end:@R>
-        => RawType::new(RawTypeBody::ConName(NameOccurrence::at(Symbol::Unresolved(path), start, end))).with_span(start, end),
+        => RawType::new(RawTypeBody::ConName(NameOccurrence::at(Symbol::Unresolved(path), at(sources, source_id, start, end)))).with_span(at(sources, source_id, start, end)),
     <start:@L> "()" <end:@R>
-        => RawType::new(RawTypeBody::ConName(NameOccurrence::at(Symbol::unit(), start, end))).with_span(start, end), // Hmm..
+        => RawType::new(RawTypeBody::ConName(NameOccurrence::at(Symbol::unit(), at(sources, source_id, start, end)))).with_span(at(sources, source_id, start, end)), // Hmm..
     <start:@L> "@[]" <end:@R>
-        => RawType::new(RawTypeBody::ConName(NameOccurrence::at(Symbol::array(), start, end))).with_span(start, end), // Hmm..
+        => RawType::new(RawTypeBody::ConName(NameOccurrence::at(Symbol::array(), at(sources, source_id, start, end)))).with_span(at(sources, source_id, start, end)), // Hmm..
 };
 
 TypeParen: RawType = {
-    <start:@L> "(" <t:Type> ")" <end:@R> => t.with_span(start, end),
+    <start:@L> "(" <t:Type> ")" <end:@R> => t.with_span(at(sources, source_id, start, end)),
 };
 
 TypeArray: RawType = {
     <start:@L> "@" "[" <ty:Type> "]" <end:@R>
-        => RawType::new(RawTypeBody::Array(Box::new(ty))).with_span(start, end),
+        => RawType::new(RawTypeBody::Array(Box::new(ty))).with_span(at(sources, source_id, start, end)),
 };
 
 TypeTuple: RawType = {
     <start:@L> "(" <ts:SepByComma<Type>> ")" <end:@R>
-        => RawType::new(RawTypeBody::Tuple(ts)).with_span(start, end),
+        => RawType::new(RawTypeBody::Tuple(ts)).with_span(at(sources, source_id, start, end)),
 };
 
 TypeRecord: RawType = {
     <start:@L> "@" "{" <fields:SepByComma0<TypeRecordField>> "}" <end:@R>
-        => RawType::new(RawTypeBody::Record(fields)).with_span(start, end)
+        => RawType::new(RawTypeBody::Record(fields)).with_span(at(sources, source_id, start, end))
 };
 
 TypeRecordField: RawTypeField = {
     <l:@L> <name:Ident> <name_end:@R> ":" <ty:Type> <r:@R>
-        => RawTypeField { span: (l, r), name_span: (l, name_end), name, ty },
+        => RawTypeField { span: Some(at(sources, source_id, l, r)), name_span: Some(at(sources, source_id, l, name_end)), name, ty },
 };
 
 // ----------------------------------------------
 // === trait declarations ===
 DeclTrait: RawTrait = {
     "trait" <l:@L> <name:ConIdent> <r:@R> <params:TypeParamDecl+> "{" <members:DeclTraitMember+> "}"
-        => RawTrait { name, name_span: (l, r), params, members },
+        => RawTrait { name, name_span: Some(at(sources, source_id, l, r)), params, members },
 };
 
 DeclTraitMember: RawTraitMember = {
     <l:@L> <name:Ident> <name_end:@R> ":" <ty:Type> <r:@R> ";"
-        => RawTraitMember { span: (l, r), name_span: (l, name_end), name, ty: Box::new(ty) },
+        => RawTraitMember { span: Some(at(sources, source_id, l, r)), name_span: Some(at(sources, source_id, l, name_end)), name, ty: Box::new(ty) },
 };
 
 // ----------------------------------------------
@@ -345,19 +345,19 @@ DeclImpl: RawImpl = {
 
 DeclImplMember: RawImplMember = {
     <l:@L> <name:Ident> <name_end:@R> "=" <expr:Expr> <r:@R> ";"
-        => RawImplMember { span: (l, r), name_span: (l, name_end), name, expr: Box::new(expr) },
+        => RawImplMember { span: Some(at(sources, source_id, l, r)), name_span: Some(at(sources, source_id, l, name_end)), name, expr: Box::new(expr) },
 };
 
 // ----------------------------------------------
 DeclStarlet: RawStarlet = {
     "*let" <name_start:@L> <name:Ident> <name_end:@R> "=" <expr:Expr>
-        => RawStarlet { name, name_span: (name_start, name_end), expr: Box::new(expr) },
+        => RawStarlet { name, name_span: Some(at(sources, source_id, name_start, name_end)), expr: Box::new(expr) },
     "*let" <name_start:@L> <name:"proc_ident"> <name_end:@R> "="
         <l:@L> "proc" <params:ProcParams> <body:ExprBlock> <r:@R>
         => RawStarlet {
             name,
-            name_span: (name_start, name_end),
-            expr: Box::new(Expr::proc(params, body).with_span(l, r)),
+            name_span: Some(at(sources, source_id, name_start, name_end)),
+            expr: Box::new(Expr::proc(params, body).with_span(at(sources, source_id, l, r))),
         },
 };
 
@@ -369,41 +369,36 @@ ProcParams: Vec<Pat> = {
 // ----------------------------------------------
 // === path-glob pattern for `use` statements. ===
 PathGlob: PathGlob = {
-    <l:@L> "::" <mut root:PathGlobNode> => {
-        root.span.0 = l;
+    <l:@L> "::" <mut root:PathGlobNode> <r:@R> => {
+        root.span = Some(at(sources, source_id, l, r));
         PathGlob::Absolute(root)
     },
     <root:PathGlobNode> => PathGlob::Relative(root),
 };
 
 PathGlobNode: PathGlobNode = {
-    <l:@L> <ps:"mod_ident"*> <leaf:PathGlobLeaf> => {
-        let end = match &leaf {
-            PathGlobLeaf::Elem { name_span, alias, .. } =>
-                alias.as_ref().map_or(name_span.1, |alias| alias.name_span.1),
-            PathGlobLeaf::Wildcard { span } => span.1,
-        };
-        PathGlobNode { span: (l, end), body: PathGlobNodeBody::List(ps, leaf) }
+    <l:@L> <ps:"mod_ident"*> <leaf:PathGlobLeaf> <r:@R> => {
+        PathGlobNode { span: Some(at(sources, source_id, l, r)), body: PathGlobNodeBody::List(ps, leaf) }
     },
     <l:@L> <ps:"mod_ident"+> "{" <tree:SepByComma<PathGlobNode>> "}" <r:@R> => {
-        PathGlobNode { span: (l, r), body: PathGlobNodeBody::Tree(ps, tree) }
+        PathGlobNode { span: Some(at(sources, source_id, l, r)), body: PathGlobNodeBody::Tree(ps, tree) }
     },
 };
 
 PathGlobLeaf: PathGlobLeaf = {
     <l:@L> <name:Ident> <r:@R> <alias:PathGlobAlias<Ident>?> =>
-        PathGlobLeaf::Elem { name, name_span: (l, r), alias },
+        PathGlobLeaf::Elem { name, name_span: Some(at(sources, source_id, l, r)), alias },
     <l:@L> <name:"proc_ident"> <r:@R> <alias:PathGlobAlias<"proc_ident">?> =>
-        PathGlobLeaf::Elem { name, name_span: (l, r), alias },
+        PathGlobLeaf::Elem { name, name_span: Some(at(sources, source_id, l, r)), alias },
     <l:@L> <name:ConIdent> <r:@R> <alias:PathGlobAlias<ConIdent>?> =>
-        PathGlobLeaf::Elem { name, name_span: (l, r), alias },
+        PathGlobLeaf::Elem { name, name_span: Some(at(sources, source_id, l, r)), alias },
     <l:@L> "()" <r:@R> <alias:PathGlobAlias<ConIdent>?> =>
-        PathGlobLeaf::Elem { name: "()".to_string(), name_span: (l, r), alias },
-    <l:@L> "*" <r:@R> => PathGlobLeaf::Wildcard { span: (l, r) },
+        PathGlobLeaf::Elem { name: "()".to_string(), name_span: Some(at(sources, source_id, l, r)), alias },
+    <l:@L> "*" <r:@R> => PathGlobLeaf::Wildcard { span: Some(at(sources, source_id, l, r)) },
 };
 
 PathGlobAlias<Name>: ImportAlias = {
-    "as" <l:@L> <name:Name> <r:@R> => ImportAlias { name, name_span: (l, r) },
+    "as" <l:@L> <name:Name> <r:@R> => ImportAlias { name, name_span: Some(at(sources, source_id, l, r)) },
 };
 
 // ----------------------------------------------
@@ -467,21 +462,21 @@ Expr0: Expr = {
 
 ExprAbs: Expr = {
     <l:@L> lambda <p:Pat> "." <body:Expr0> <r:@R>
-        => Expr::abs(p, body).with_span(l, r),
+        => Expr::abs(p, body).with_span(at(sources, source_id, l, r)),
 };
 
 ExprIf: Expr = {
     <l:@L> "if" "(" <cond:Expr0> ")" <e1:Expr0> "else" <e2:Expr0> <r:@R>
-        => Expr::if_(cond, e1, e2).with_span(l, r),
+        => Expr::if_(cond, e1, e2).with_span(at(sources, source_id, l, r)),
 };
 
 ExprMatch: Expr = {
     <l:@L> "match" "(" <scrut:Expr0> ")" "{" <arms:SepByComma0<MatchArm>> "}" <r:@R>
-        => Expr::match_(scrut, arms).with_span(l, r)
+        => Expr::match_(scrut, arms).with_span(at(sources, source_id, l, r))
 };
 
 MatchArm: MatchArm = {
-    <l:@L> <p:Pat> "=>" <e:Expr> <r:@R> => MatchArm::new(p, e).with_span(l, r)
+    <l:@L> <p:Pat> "=>" <e:Expr> <r:@R> => MatchArm::new(p, e).with_span(at(sources, source_id, l, r))
 };
 
 Expr1: Expr = {
@@ -492,7 +487,7 @@ Expr1: Expr = {
 // 論理演算
 ExprBool: Expr = {
     <start:@L> <l:Expr1> <op:SpannedOperator<LogicalOp>> <r:Expr2> <end:@R>
-        => Expr::app(Expr::app(op, l), r).with_span(start, end),
+        => Expr::app(Expr::app(op, l), r).with_span(at(sources, source_id, start, end)),
 };
 
 Expr2: Expr = {
@@ -503,7 +498,7 @@ Expr2: Expr = {
 // 比較演算子 (infix)
 ExprCmp: Expr = {
     <start:@L> <l:Expr3> <op:SpannedOperator<CmpOp>> <r:Expr3> <end:@R>
-        => Expr::app(Expr::app(op, l), r).with_span(start, end),
+        => Expr::app(Expr::app(op, l), r).with_span(at(sources, source_id, start, end)),
 };
 
 Expr3: Expr = {
@@ -514,7 +509,7 @@ Expr3: Expr = {
 // 加減算 (infixl)
 ExprAdd: Expr = {
     <start:@L> <l:Expr3> <op:SpannedOperator<AddSubOp>> <r:Expr4> <end:@R>
-        => Expr::app(Expr::app(op, l), r).with_span(start, end),
+        => Expr::app(Expr::app(op, l), r).with_span(at(sources, source_id, start, end)),
 };
 
 Expr4: Expr = {
@@ -526,7 +521,7 @@ Expr4: Expr = {
 // 乗除算 (infixl)
 ExprMul: Expr = {
     <start:@L> <l:Expr4> <op:SpannedOperator<MulDivOp>> <r:Expr5> <end:@R>
-        => Expr::app(Expr::app(op, l), r).with_span(start, end),
+        => Expr::app(Expr::app(op, l), r).with_span(at(sources, source_id, start, end)),
 };
 
 Expr5: Expr = {
@@ -537,7 +532,7 @@ Expr5: Expr = {
 // 中置構文
 ExprInfixApp: Expr = {
     <start:@L> <l:Expr5> "`" <f:Atom> "`" <r:Expr6> <end:@R>
-        => Expr::app(Expr::app(f, l), r).with_span(start, end),
+        => Expr::app(Expr::app(f, l), r).with_span(at(sources, source_id, start, end)),
 };
 
 Expr6: Expr = {
@@ -547,7 +542,7 @@ Expr6: Expr = {
 
 ExprInfixOp: Expr = {
     <start:@L> <l:Expr6> <op:SpannedOperator<"infixOp">> <r:Expr7> <end:@R>
-        => Expr::app(Expr::app(op, l), r).with_span(start, end),
+        => Expr::app(Expr::app(op, l), r).with_span(at(sources, source_id, start, end)),
 };
 
 Expr7: Expr = {
@@ -557,7 +552,7 @@ Expr7: Expr = {
 
 ExprPipeL: Expr = {
     <start:@L> <f:Expr8> <op:SpannedOperator<PipeLOp>> <x:Expr7> <end:@R>
-        => Expr::app(Expr::app(op, f), x).with_span(start, end),
+        => Expr::app(Expr::app(op, f), x).with_span(at(sources, source_id, start, end)),
 };
 
 Expr8: Expr = {
@@ -567,7 +562,7 @@ Expr8: Expr = {
 
 ExprPipeR: Expr = {
     <start:@L> <x:Expr8> <op:SpannedOperator<PipeROp>> <f:Expr9> <end:@R>
-        => Expr::app(Expr::app(op, x), f).with_span(start, end),
+        => Expr::app(Expr::app(op, x), f).with_span(at(sources, source_id, start, end)),
 };
 
 Expr9: Expr = {
@@ -577,7 +572,7 @@ Expr9: Expr = {
 
 ExprCompose: Expr = {
     <start:@L> <f:Expr9> <op:SpannedOperator<CompositionOp>> <g:Expr10> <end:@R>
-        => Expr::app(Expr::app(op, f), g).with_span(start, end),
+        => Expr::app(Expr::app(op, f), g).with_span(at(sources, source_id, start, end)),
 };
 
 Expr10: Expr = {
@@ -588,9 +583,9 @@ Expr10: Expr = {
 // 単項演算子 (prefix)
 ExprUnary: Expr = {
     <start:@L> "-" <op_end:@R> <r:Expr10> <end:@R>
-        => Expr::app(Expr::var_at(Symbol::unresolved("negate"), start, op_end), r).with_span(start, end),
+        => Expr::app(Expr::var_at(Symbol::unresolved("negate"), at(sources, source_id, start, op_end)), r).with_span(at(sources, source_id, start, end)),
     <start:@L> "!" <op_end:@R> <r:Expr10> <end:@R>
-        => Expr::app(Expr::var_at(Symbol::unresolved("not"), start, op_end), r).with_span(start, end),
+        => Expr::app(Expr::var_at(Symbol::unresolved("not"), at(sources, source_id, start, op_end)), r).with_span(at(sources, source_id, start, end)),
 };
 
 Expr11: Expr = {
@@ -600,7 +595,7 @@ Expr11: Expr = {
 
 // 関数適用（左結合）
 ExprApp: Expr = {
-    <l:@L> <f:Expr11> <x:Atom> <r:@R> => Expr::app(f, x).with_span(l, r),
+    <l:@L> <f:Expr11> <x:Atom> <r:@R> => Expr::app(f, x).with_span(at(sources, source_id, l, r)),
 };
 
 // 原子的な式
@@ -609,18 +604,18 @@ Atom: Expr = {
         if let Some(annotation) = annot {
             if e.ty_annotated.is_some() {
                 return Err(lalrpop_util::ParseError::User {
-                    error: LexicalError::DuplicateTypeAnnotation { span: annotation.span },
+                    error: ParserActionError::DuplicateTypeAnnotation { range: annotation.span.expect("parsed annotation").range() },
                 });
             }
             e.ty_annotated = Some(annotation);
         }
-        Ok(e.with_span(l, r))
+        Ok(e.with_span(at(sources, source_id, l, r)))
     },
 };
 
 TypeAnnotation: TypeAnnotation = {
     <l:@L> ":" <raw:TypeAtom> <r:@R>
-        => TypeAnnotation::new(TypeAnnotationBody::Raw(raw)).with_span(l, r),
+        => TypeAnnotation::new(TypeAnnotationBody::Raw(raw)).with_span(at(sources, source_id, l, r)),
 };
 
 Atom0: Expr = {
@@ -650,13 +645,13 @@ ExprSectionL: Expr = {
         Expr::abs(
             Pat::unresolved_var("__rhs__"),
             Expr::app(Expr::app(op, l), Expr::unresolved_var("__rhs__"))
-        ).with_span(start, end)
+        ).with_span(at(sources, source_id, start, end))
     },
     <start:@L> "|(" <l:Atom> <op:SpannedOperator<InfixOps>> "_"? ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__rhs__"),
             Expr::app(Expr::app(op, l), Expr::unresolved_var("__rhs__"))
-        ).with_span(start, end)
+        ).with_span(at(sources, source_id, start, end))
     },
 };
 
@@ -665,13 +660,13 @@ ExprSectionR: Expr = {
         Expr::abs(
             Pat::unresolved_var("__lhs__"),
             Expr::app(Expr::app(op, Expr::unresolved_var("__lhs__")), r)
-        ).with_span(start, end)
+        ).with_span(at(sources, source_id, start, end))
     },
     <start:@L> "|(" "_"? <op:SpannedOperator<InfixOps>> <r:Atom> ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__lhs__"),
             Expr::app(Expr::app(op, Expr::unresolved_var("__lhs__")), r)
-        ).with_span(start, end)
+        ).with_span(at(sources, source_id, start, end))
     },
 };
 
@@ -680,13 +675,13 @@ ExprSectionL_deprecated: Expr = {
         Expr::abs(
             Pat::unresolved_var("__rhs__"),
             Expr::app(Expr::app(op, l), Expr::unresolved_var("__rhs__"))
-        ).with_span(start, end)
+        ).with_span(at(sources, source_id, start, end))
     },
     <start:@L> "#" "(" <l:Atom> <op:SpannedOperator<InfixOps>> "_"? ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__rhs__"),
             Expr::app(Expr::app(op, l), Expr::unresolved_var("__rhs__"))
-        ).with_span(start, end)
+        ).with_span(at(sources, source_id, start, end))
     },
 };
 
@@ -695,13 +690,13 @@ ExprSectionR_deprecated: Expr = {
         Expr::abs(
             Pat::unresolved_var("__lhs__"),
             Expr::app(Expr::app(op, Expr::unresolved_var("__lhs__")), r)
-        ).with_span(start, end)
+        ).with_span(at(sources, source_id, start, end))
     },
     <start:@L> "#" "(" "_"? <op:SpannedOperator<InfixOps>> <r:Atom> ")" <end:@R> => {
         Expr::abs(
             Pat::unresolved_var("__lhs__"),
             Expr::app(Expr::app(op, Expr::unresolved_var("__lhs__")), r)
-        ).with_span(start, end)
+        ).with_span(at(sources, source_id, start, end))
     },
 };
 
@@ -710,12 +705,12 @@ ExprParen: Expr = {
 };
 
 ExprVar: Expr = {
-    <l:@L> <path:Path> <r:@R> => Expr::var_at(Symbol::Unresolved(path), l, r),
+    <l:@L> <path:Path> <r:@R> => Expr::var_at(Symbol::Unresolved(path), at(sources, source_id, l, r)),
 };
 
 ExprProcCall: Expr = {
     <l:@L> <name:ProcPath> <r:@R> <args:ProcArgs>
-        => Expr::proc_call(Expr::var_at(Symbol::Unresolved(name), l, r), args),
+        => Expr::proc_call(Expr::var_at(Symbol::Unresolved(name), at(sources, source_id, l, r)), args),
 };
 
 ProcPath: Path = {
@@ -753,8 +748,8 @@ ExprTraitRecord: Expr = {
 TraitHead: RawTraitHead = {
     <l:@L> <name:PathCon> <name_end:@R> <params:TypeAtom+> <r:@R> => {
         RawTraitHead {
-            span: (l, r),
-            name_span: (l, name_end),
+            span: Some(at(sources, source_id, l, r)),
+            name_span: Some(at(sources, source_id, l, name_end)),
             name: Symbol::Unresolved(name),
             params,
         }
@@ -763,17 +758,17 @@ TraitHead: RawTraitHead = {
 
 ExprRecordField: ExprField = {
     <l:@L> <name:Ident> <name_end:@R> "=" <value:Expr> <r:@R>
-        => ExprField { span: (l, r), name_span: (l, name_end), name, value },
+        => ExprField { span: Some(at(sources, source_id, l, r)), name_span: Some(at(sources, source_id, l, name_end)), name, value },
 };
 
 ExprFieldAccess: Expr = {
     <base:Atom> "." <l:@L> <name:Ident> <r:@R>
-        => Expr::expr(ExprBody::FieldAccess(Box::new(base), FieldSelector { name, span: (l, r) })),
+        => Expr::expr(ExprBody::FieldAccess(Box::new(base), FieldSelector { name, span: Some(at(sources, source_id, l, r)) })),
 };
 
 ExprTupleAccess: Expr = {
     <base:Atom> "." <l:@L> <index:Int> <r:@R>
-        => Expr::expr(ExprBody::TupleAccess(Box::new(base), TupleSelector { index: index as usize, span: (l, r) })),
+        => Expr::expr(ExprBody::TupleAccess(Box::new(base), TupleSelector { index: index as usize, span: Some(at(sources, source_id, l, r)) })),
 };
 
 ExprIndexAccess: Expr = {
@@ -782,10 +777,10 @@ ExprIndexAccess: Expr = {
 
 ExprBlock: Expr = {
     <l:@L> "{" "}" <r:@R> => {
-        Expr::block(vec![Item::expr(Expr::unit())]).with_span(l, r)
+        Expr::block(vec![Item::expr(Expr::unit())]).with_span(at(sources, source_id, l, r))
     },
     <l:@L> "{" <items:LocalItemList> "}" <r:@R> => {
-        Expr::block(items).with_span(l, r)
+        Expr::block(items).with_span(at(sources, source_id, l, r))
     },
 };
 
@@ -802,69 +797,69 @@ Pat0: Pat = {
 
 PatCon: Pat = {
     <l:@L> <name:PathCon> <name_end:@R> <args:PatConArg*> <r:@R>
-        => Pat::pat(PatBody::Con(NameOccurrence::at(Symbol::Unresolved(name), l, name_end), args)).with_span(l, r),
+        => Pat::pat(PatBody::Con(NameOccurrence::at(Symbol::Unresolved(name), at(sources, source_id, l, name_end)), args)).with_span(at(sources, source_id, l, r)),
 };
 
 PatConArg: Pat = {
     PatAtom,
-    <l:@L> <name:PathCon> <r:@R> => Pat::pat(PatBody::Con(NameOccurrence::at(Symbol::Unresolved(name), l, r), vec![])).with_span(l, r),
+    <l:@L> <name:PathCon> <r:@R> => Pat::pat(PatBody::Con(NameOccurrence::at(Symbol::Unresolved(name), at(sources, source_id, l, r)), vec![])).with_span(at(sources, source_id, l, r)),
 };
 
 PatAtom: Pat = {
-    <l:@L> "_" <r:@R> => Pat::pat(PatBody::Wildcard).with_span(l, r),
-    <l:@L> <lit:Lit> <r:@R> => Pat::pat(PatBody::Lit(lit)).with_span(l, r),
+    <l:@L> "_" <r:@R> => Pat::pat(PatBody::Wildcard).with_span(at(sources, source_id, l, r)),
+    <l:@L> <lit:Lit> <r:@R> => Pat::pat(PatBody::Lit(lit)).with_span(at(sources, source_id, l, r)),
     PatVar,
     PatParen,
     PatTuple,
     PatRecord,
     PatArray,
     <l:@L> <value:"LitUnicodeScalarValue"> <r:@R>
-        => Pat::unicode_scalar_value(value).with_span(l, r),
+        => Pat::unicode_scalar_value(value).with_span(at(sources, source_id, l, r)),
     // <"LitUTF8"> => Expr::unicode_scalar_string(<>),
 };
 
 PatVar: Pat = {
-    <l:@L> <name:Ident> <r:@R> => Pat::pat(PatBody::Var(NameOccurrence::at(Symbol::unresolved(name), l, r))).with_span(l, r),
+    <l:@L> <name:Ident> <r:@R> => Pat::pat(PatBody::Var(NameOccurrence::at(Symbol::unresolved(name), at(sources, source_id, l, r)))).with_span(at(sources, source_id, l, r)),
 };
 
 PatParen: Pat = {
-    <l:@L> "(" <p:Pat> ")" <r:@R> => p.with_span(l, r),
+    <l:@L> "(" <p:Pat> ")" <r:@R> => p.with_span(at(sources, source_id, l, r)),
 };
 
 PatTuple: Pat = {
-    <l:@L> "(" <ps:SepByComma<Pat>> ")" <r:@R> => Pat::pat(PatBody::Tuple(ps)).with_span(l, r),
+    <l:@L> "(" <ps:SepByComma<Pat>> ")" <r:@R> => Pat::pat(PatBody::Tuple(ps)).with_span(at(sources, source_id, l, r)),
 };
 
 PatRecord: Pat = {
     <l:@L> "@" "{" <fields:SepByComma0<PatRecordField>> "}" <r:@R>
-        => Pat::pat(PatBody::Record(fields)).with_span(l, r)
+        => Pat::pat(PatBody::Record(fields)).with_span(at(sources, source_id, l, r))
 };
 
 PatRecordField: PatField = {
     <l:@L> <name:Ident> <name_end:@R> "=" <pat:Pat> <r:@R>
-        => PatField { span: (l, r), name_span: (l, name_end), name, pat },
+        => PatField { span: Some(at(sources, source_id, l, r)), name_span: Some(at(sources, source_id, l, name_end)), name, pat },
     <l:@L> <name:Ident> <r:@R> => PatField {
-        span: (l, r),
-        name_span: (l, r),
-        pat: Pat::pat(PatBody::Var(NameOccurrence::at(Symbol::unresolved(name.clone()), l, r))).with_span(l, r),
+        span: Some(at(sources, source_id, l, r)),
+        name_span: Some(at(sources, source_id, l, r)),
+        pat: Pat::pat(PatBody::Var(NameOccurrence::at(Symbol::unresolved(name.clone()), at(sources, source_id, l, r)))).with_span(at(sources, source_id, l, r)),
         name,
     },
 };
 
 PatArray: Pat = {
-    <l:@L> "@[]" <r:@R> => Pat::pat(PatBody::Array(vec![], None)).with_span(l, r),
+    <l:@L> "@[]" <r:@R> => Pat::pat(PatBody::Array(vec![], None)).with_span(at(sources, source_id, l, r)),
     <l:@L> "@" "[" <mut ps:(<Pat> ",")*> <last:Pat> "]" <r:@R> => {
         ps.push(last);
-        Pat::pat(PatBody::Array(ps, None)).with_span(l, r)
+        Pat::pat(PatBody::Array(ps, None)).with_span(at(sources, source_id, l, r))
     },
     <l:@L> "@" "[" <ps:(<Pat> ",")*> <rest:PatArrayRest?> "]" <r:@R>
-        => Pat::pat(PatBody::Array(ps, rest)).with_span(l, r),
+        => Pat::pat(PatBody::Array(ps, rest)).with_span(at(sources, source_id, l, r)),
 };
 
 PatArrayRest: PatRest = {
     <l:@L> <name:Ident> <name_end:@R> ".." <r:@R>
-        => PatRest::rest(PatRestBody::Named(NameOccurrence::at(Symbol::unresolved(name), l, name_end))).with_span(l, r),
-    <l:@L> ".." <r:@R> => PatRest::rest(PatRestBody::Any).with_span(l, r),
+        => PatRest::rest(PatRestBody::Named(NameOccurrence::at(Symbol::unresolved(name), at(sources, source_id, l, name_end)))).with_span(at(sources, source_id, l, r)),
+    <l:@L> ".." <r:@R> => PatRest::rest(PatRestBody::Any).with_span(at(sources, source_id, l, r)),
 };
 
 // === literal ===
@@ -955,7 +950,7 @@ InfixOps: String = {
 };
 
 SpannedOperator<Op>: Expr = {
-    <start:@L> <op:Op> <end:@R> => Expr::var_at(Symbol::unresolved(op), start, end),
+    <start:@L> <op:Op> <end:@R> => Expr::var_at(Symbol::unresolved(op), at(sources, source_id, start, end)),
 };
 
 IdentOps: String = {

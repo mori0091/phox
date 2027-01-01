@@ -41,10 +41,10 @@ fn indexed_records_specialize_one_impl_across_templates() {
     assert_eq!(value.to_string(), "(5, 6, 7, 8, 1, 2, 3, 4, 1, 9, 10)");
     assert_eq!(ty.to_string(), "(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)");
     let error = engine.run("@{RecordE4d (Int -> Int)}").unwrap_err();
-    assert!(matches!(error, phox::error::Error::MissingImpl(_)), "{error:?}");
+    assert!(matches!(error.kind(), phox::api::SubmissionErrorKind::Compile(phox::error::Error::MissingImpl(_))), "{error:?}");
     for source in ["record_e4d ()", "nested_e4d ()", "wp (Some ())"] {
         let error = engine.run(source).unwrap_err();
-        assert!(matches!(error, phox::error::Error::MissingImpl(_)), "{source}: {error:?}");
+        assert!(matches!(error.kind(), phox::api::SubmissionErrorKind::Compile(phox::error::Error::MissingImpl(_))), "{source}: {error:?}");
     }
 }
 

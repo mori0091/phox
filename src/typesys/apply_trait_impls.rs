@@ -245,10 +245,14 @@ fn apply_overloaded_expr(
             Purity::combine(purity, field.value.purity)
         });
     }
-    expr.body = body.body;
+    let payload = crate::typesys::specialization_cache::CachedSpecialization {
+        body: body.repr(&mut phox.ctx).body,
+        purity: body.purity,
+    };
+    cache.insert(key, &payload, &mut phox.ctx, closed);
+    expr.body = payload.body;
     expr.overload = None;
-    cache.insert(key, expr, body.purity, &mut phox.ctx, closed);
-    expr.purity = Purity::after_replacement(expr.purity, body.purity);
+    expr.purity = Purity::after_replacement(expr.purity, payload.purity);
     Ok(())
 }
 

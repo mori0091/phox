@@ -1,4 +1,4 @@
-use phox::api::{parse_expr, parse_items, parse_type};
+
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{ResolutionError, TypeParameters, TypeResolver};
 use phox::syntax::ast::{
@@ -8,8 +8,8 @@ use phox::syntax::ast::{
 use phox::typesys::{Type, TypeContext, TypeExpr};
 
 fn assert_type_span(source: &str, ty: &RawType, start: usize, text: &str) {
-    assert_eq!(ty.span, (start, start + text.len()));
-    assert_eq!(&source[ty.span.0..ty.span.1], text);
+    assert_eq!(test_support::offsets(ty.span), (start, start + text.len()));
+    assert_eq!(&source[ty.span.unwrap().range().start()..ty.span.unwrap().range().end()], text);
 }
 
 #[test]
@@ -18,14 +18,16 @@ fn adt_spans_survive_both_resolution_paths() {
     use phox::reference_resolution::ResolvedItemBody;
 
     let source = "/* é */ type Choice a b = Empty /* after */ | Both a /* inner */ b /* tail */; type Arr a = @[a]; type Pair a = (a, a); type Row a = @{value: a}; match (Both 1 true) { Both x _ => x, Empty => 0 }";
-    let parsed = parse_items(source).unwrap();
+    let mut engine = test_support::engine();
+    let parsed = test_support::parse_in(&mut engine, source).unwrap();
     let raw = |index: usize| {
         let ItemBody::Decl(Decl::RawType(def)) = &parsed[index].body else {
             panic!("expected raw type declaration");
         };
         def
     };
-    let check = |span: (usize, usize), start: usize, text: &str| {
+    let check = |span: Option<phox::source::SourceSpan>, start: usize, text: &str| {
+        let span = test_support::offsets(span);
         assert_eq!(span, (start, start + text.len()));
         assert_eq!(&source[span.0..span.1], text);
     };
@@ -52,15 +54,14 @@ fn adt_spans_survive_both_resolution_paths() {
         let def = raw(index);
         check(def.name_span, name_start, name);
         let [variant] = def.variants.as_slice() else { panic!("expected one synthesized variant") };
-        assert_eq!(variant.span, (0, 0));
-        assert_eq!(variant.name_span, (0, 0));
+        assert_eq!(variant.span, None);
+        assert_eq!(variant.name_span, None);
         let RawVariantBody::Tuple(ctor, args) = &variant.body else { panic!("expected constructor") };
         assert_eq!(ctor, name);
         assert_eq!(args.len(), 1);
         check(args[0].span, rhs_start, rhs);
     }
 
-    let mut engine = test_support::engine();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let mut compiled = parsed.clone();
     let (value, _) = engine.run_items(&root, &mut compiled).unwrap();
@@ -107,15 +108,15 @@ fn adt_spans_survive_both_resolution_paths() {
 #[test]
 fn adt_variant_spans_are_syntax_metadata() {
     let source = "type Flag = On /* trailing */;";
-    let items = parse_items(source).unwrap();
+    let items = test_support::parse_items(source).unwrap();
     let ItemBody::Decl(Decl::RawType(raw)) = &items[0].body else { panic!("expected type") };
     let variant = &raw.variants[0];
-    assert_eq!(variant.span, (12, 14));
+    assert_eq!(test_support::offsets(variant.span), (12, 14));
     assert_eq!(variant.name_span, variant.span);
-    assert_eq!(&source[variant.span.0..variant.span.1], "On");
-    assert_eq!(items[0].span, (0, 14));
+    assert_eq!(&source[variant.span.unwrap().range().start()..variant.span.unwrap().range().end()], "On");
+    assert_eq!(test_support::offsets(items[0].span), (0, 14));
     let unlocated = RawVariant::new(variant.body.clone());
-    assert_eq!((unlocated.span, unlocated.name_span), ((0, 0), (0, 0)));
+    assert_eq!((unlocated.span, unlocated.name_span), (None, None));
     assert_ne!(variant, &unlocated);
     assert_eq!(format!("{variant:?}"), format!("{unlocated:?}"));
 
@@ -127,8 +128,8 @@ fn adt_variant_spans_are_syntax_metadata() {
     let resolved = resolver.resolve_type_definition(raw).unwrap();
     let original = &resolved.variants[0];
     let mut relocated = original.clone();
-    relocated.span = (0, 0);
-    relocated.name_span = (0, 0);
+    relocated.span = None;
+    relocated.name_span = None;
     assert_ne!(&relocated, original);
     assert_eq!(
         relocated.as_scheme(&resolved.name, &[]),
@@ -136,20 +137,20 @@ fn adt_variant_spans_are_syntax_metadata() {
     );
     assert_eq!(format!("{relocated:?}"), format!("{original:?}"));
 
-    let items = parse_items("type Choice a b = Both b a;").unwrap();
+    let items = test_support::parse_items("type Choice a b = Both b a;").unwrap();
     let ItemBody::Decl(Decl::RawType(raw)) = &items[0].body else { panic!("expected type") };
     let located = resolver.resolve_type_definition(raw).unwrap();
     let mut relocated = located.clone();
     for param in &mut relocated.params {
-        assert_ne!(param.span, (0, 0));
-        param.span = (0, 0);
+        assert_ne!(param.span, None);
+        param.span = None;
     }
     let VariantBody::Tuple(_, args) = &mut relocated.variants[0].body else {
         panic!("expected a variant with arguments");
     };
     for arg in args.iter_mut() {
-        assert_ne!(arg.span, (0, 0));
-        arg.span = (0, 0);
+        assert_ne!(arg.span, None);
+        arg.span = None;
     }
     let param_ids = |def: &phox::syntax::ast::TypeDef| {
         def.params.iter().map(|param| param.id).collect::<Vec<_>>()
@@ -181,24 +182,24 @@ fn annotation_span_survives_resolution_and_expression_reconstruction() {
     }
 
     let source = " /* é */ λx. ((x : /* λ */ a)) /* tail */";
-    let mut items = parse_items(source).unwrap();
+    let mut engine = test_support::engine();
+    let mut items = test_support::parse_in(&mut engine, source).unwrap();
     let ItemBody::Expr(parsed) = &items[0].body else { panic!("expected expression") };
-    assert_eq!(parsed.span, (10, 33));
+    assert_eq!(test_support::offsets(parsed.span), (10, 33));
     let body = lambda_body(parsed);
-    assert_eq!(body.span, (15, 33));
+    assert_eq!(test_support::offsets(body.span), (15, 33));
     assert_eq!(&source[15..33], "((x : /* λ */ a))");
     let annotation = body.ty_annotated.as_ref().unwrap();
-    assert_eq!(annotation.span, (19, 31));
-    assert_eq!(&source[annotation.span.0..annotation.span.1], ": /* λ */ a");
+    assert_eq!(test_support::offsets(annotation.span), (19, 31));
+    assert_eq!(&source[annotation.span.unwrap().range().start()..annotation.span.unwrap().range().end()], ": /* λ */ a");
     let TypeAnnotationBody::Raw(raw) = &annotation.body else { panic!("expected raw annotation") };
     assert_type_span(source, raw, 30, "a");
     let unlocated = TypeAnnotation::new(annotation.body.clone());
-    assert_eq!(unlocated.span, (0, 0));
+    assert_eq!(unlocated.span, None);
     assert_ne!(&unlocated, annotation);
     assert_eq!(format!("{unlocated:?}"), format!("{annotation:?}"));
     let annotation_span = annotation.span;
 
-    let mut engine = test_support::engine();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     engine.run_items(&root, &mut items).unwrap();
     let ItemBody::Expr(compiled) = &items[0].body else { panic!("expected expression") };
@@ -225,27 +226,27 @@ fn raw_type_spans_are_syntax_metadata() {
     use phox::api::{DeclarationIndex, ImportIndex};
 
     let source = "a -> @[a]";
-    let located = parse_type(source).unwrap();
+    let located = test_support::parse_type(source).unwrap();
     assert_type_span(source, &located, 0, source);
     let mut original = located.clone();
-    original.span = (0, 0);
+    original.span = None;
     let RawTypeBody::Fun(input, output) = &mut original.body else {
         panic!("expected function type");
     };
     assert_type_span(source, input, 0, "a");
     assert!(matches!(&input.body, RawTypeBody::VarName(name) if name.value == "a"));
-    input.span = (0, 0);
+    input.span = None;
     assert_type_span(source, output, 5, "@[a]");
-    output.span = (0, 0);
+    output.span = None;
     let RawTypeBody::Array(element) = &mut output.body else {
         panic!("expected array type");
     };
     assert_type_span(source, element, 7, "a");
     assert!(matches!(&element.body, RawTypeBody::VarName(name) if name.value == "a"));
-    element.span = (0, 0);
+    element.span = None;
     assert_eq!(
         RawType::new(RawTypeBody::Proc(vec![], Box::new(original.clone()))).span,
-        (0, 0)
+        None
     );
     assert_ne!(located, original);
     let cloned = located.clone();
@@ -266,7 +267,7 @@ fn raw_type_spans_are_syntax_metadata() {
 #[test]
 fn raw_type_spans_cover_intermediate_and_grouped_nodes() {
     let source = " /* é */ (::m::F a b -> @[(@{field: (), tail: @[]}, c)] -> d) /* tail */";
-    let ty = parse_type(source).unwrap();
+    let ty = test_support::parse_type(source).unwrap();
     assert_type_span(source, &ty, 10, "(::m::F a b -> @[(@{field: (), tail: @[]}, c)] -> d)");
     let RawTypeBody::Fun(left, right) = &ty.body else { panic!("expected function") };
     assert_type_span(source, left, 11, "::m::F a b");
@@ -290,7 +291,7 @@ fn raw_type_spans_cover_intermediate_and_grouped_nodes() {
     assert_type_span(source, &fields[1].ty, 47, "@[]");
 
     let source = "a /* é */ -> b /* tail */";
-    let ty = parse_type(source).unwrap();
+    let ty = test_support::parse_type(source).unwrap();
     assert_type_span(source, &ty, 0, "a /* é */ -> b");
     let RawTypeBody::Fun(a, b) = &ty.body else { panic!("expected function") };
     assert_type_span(source, a, 0, "a");
@@ -300,7 +301,7 @@ fn raw_type_spans_cover_intermediate_and_grouped_nodes() {
 #[test]
 fn embedded_raw_types_use_offsets_in_the_full_input() {
     let source = "/* λ */ type Box a = Box @[a]; trait Echo a { echo : a -> a; }; impl Echo @[Int] { echo = λx. x; }; (1 : (F a), @{Echo (F b)})";
-    let items = parse_items(source).unwrap();
+    let items = test_support::parse_items(source).unwrap();
     let ItemBody::Decl(Decl::RawType(def)) = &items[0].body else { panic!("expected type") };
     let RawVariantBody::Tuple(_, args) = &def.variants[0].body else { panic!("expected constructor") };
     assert_type_span(source, &args[0], 26, "@[a]");
@@ -331,7 +332,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     "#;
     let mut engine = test_support::engine();
     engine.run(source).unwrap();
-    let items = parse_items(source).unwrap();
+    let items = test_support::parse_items(source).unwrap();
     let module = Path::absolute(vec!["__main__"]);
     let mut context = TypeContext::new();
     let mut resolver = TypeResolver::new(
@@ -388,7 +389,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
 
     let mut params = TypeParameters::new();
     let ty = resolver
-        .resolve_type(&parse_type("Pair a -> @[a]").unwrap(), &mut params)
+        .resolve_type(&test_support::parse_type("Pair a -> @[a]").unwrap(), &mut params)
         .unwrap();
     let a = Type::Var(params["a"]);
     assert_eq!(
@@ -405,7 +406,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     );
 
     let record = resolver
-        .resolve_expression(&parse_expr("@{ Echo Int }").unwrap(), &mut params)
+        .resolve_expression(&test_support::parse_expr("@{ Echo Int }").unwrap(), &mut params)
         .unwrap();
     assert!(matches!(record.body, ExprBody::TraitRecord(_)));
     assert!(matches!(
@@ -440,7 +441,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
     let mut annotated = Expr::unit();
     annotated.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::VarName(NameOccurrence::new("a".into()))))));
     raw.members[0].expr = Box::new(annotated.clone());
-    raw.members[1].expr = Box::new(parse_expr("@{ Echo a }").unwrap());
+    raw.members[1].expr = Box::new(test_support::parse_expr("@{ Echo a }").unwrap());
     let first = resolver.resolve_impl(&raw).unwrap();
     let a = first.head.head.params[0].clone();
     assert_eq!(
@@ -456,7 +457,7 @@ fn resolves_types_and_declaration_bodies_without_compiler_integration() {
 
     // Expression annotations and trait records share the supplied scope.
     let mut scope = TypeParameters::new();
-    let expression = Expr::tuple(vec![annotated, parse_expr("@{ Echo a }").unwrap()]);
+    let expression = Expr::tuple(vec![annotated, test_support::parse_expr("@{ Echo a }").unwrap()]);
     let resolved = resolver
         .resolve_expression(&expression, &mut scope)
         .unwrap();
@@ -517,8 +518,8 @@ fn declaration_parameter_scopes_are_copied() {
     let b = RawType::new(RawTypeBody::VarName(NameOccurrence::new("b".into())));
     let raw = RawTypeDef {
         name: "Pair".into(),
-        name_span: (0, 0),
-        params: vec![RawTypeParam { name: "a".into(), span: (0, 0) }],
+        name_span: None,
+        params: vec![RawTypeParam { name: "a".into(), span: None }],
         variants: vec![RawVariant::new(RawVariantBody::Tuple(
             "Pair".into(),
             vec![a.clone(), a.clone(), b.clone(), b.clone()],
@@ -536,7 +537,7 @@ fn declaration_parameter_scopes_are_copied() {
     let member_type = RawType::new(RawTypeBody::Fun(Box::new(a), Box::new(b)));
     let raw = RawTrait {
         name: "Example".into(),
-        name_span: (0, 0),
+        name_span: None,
         params: vec![RawTypeParam::new("a".into())],
         members: ["first", "second"]
             .map(|name| RawTraitMember::new(name.into(), Box::new(member_type.clone())))
@@ -563,7 +564,7 @@ fn independent_starlets_and_expression_scopes_allocate_in_the_supplied_context()
     let mut annotated = Expr::unit();
     annotated.ty_annotated = Some(TypeAnnotation::new(TypeAnnotationBody::Raw(RawType::new(RawTypeBody::VarName(NameOccurrence::new("a".into()))))));
     let starlet = RawStarlet {
-        name_span: (0, 0),
+        name_span: None,
         name: "example".into(),
         expr: Box::new(annotated.clone()),
     };
@@ -611,21 +612,21 @@ fn trait_head_spans_survive_resolution_and_generalization() {
     let text = "heads::Locate /* λ */ (a) b";
     let record_source = format!("@{{ /* é */ {text} /* end */ }}");
     let impl_source = format!(r"impl /* é */ {text} /* end */ {{ locate = \x. \y. x; }};");
-    let record = parse_expr(&record_source).unwrap();
+    let record = test_support::parse_expr_in(&mut engine, &record_source).unwrap();
     let ExprBody::RawTraitRecord(raw_record) = &record.body else {
         panic!("expected raw trait record");
     };
-    let mut items = parse_items(&impl_source).unwrap();
+    let mut items = test_support::parse_in(&mut engine, &impl_source).unwrap();
     let ItemBody::Decl(Decl::RawImpl(raw_impl)) = &items[0].body else {
         panic!("expected raw impl");
     };
     let raw_impl = raw_impl.clone();
     let check = |source: &str, raw: &RawTraitHead, start: usize| {
         let name = "heads::Locate";
-        assert_eq!(raw.span, (start, start + text.len()));
-        assert_eq!(&source[raw.span.0..raw.span.1], text);
-        assert_eq!(raw.name_span, (start, start + name.len()));
-        assert_eq!(&source[raw.name_span.0..raw.name_span.1], name);
+        assert_eq!(test_support::offsets(raw.span), (start, start + text.len()));
+        assert_eq!(&source[raw.span.unwrap().range().start()..raw.span.unwrap().range().end()], text);
+        assert_eq!(test_support::offsets(raw.name_span), (start, start + name.len()));
+        assert_eq!(&source[raw.name_span.unwrap().range().start()..raw.name_span.unwrap().range().end()], name);
         assert_eq!(raw.params.len(), 2);
         assert_type_span(source, &raw.params[0], start + text.find("(a)").unwrap(), "(a)");
         assert_type_span(source, &raw.params[1], start + text.len() - 1, "b");
@@ -685,8 +686,8 @@ fn trait_head_spans_survive_resolution_and_generalization() {
     };
     assert_ne!(first, second);
     let unlocated = ResolvedTraitHead::new(head.head.clone());
-    assert_eq!((unlocated.span, unlocated.name_span), ((0, 0), (0, 0)));
-    assert_eq!(unlocated.arg_spans, vec![(0, 0); 2]);
+    assert_eq!((unlocated.span, unlocated.name_span), (None, None));
+    assert_eq!(unlocated.arg_spans, vec![None; 2]);
     assert_ne!(&unlocated, head);
     assert_eq!(unlocated.head, head.head);
     assert_eq!(format!("{unlocated:?}"), format!("{head:?}"));
@@ -720,11 +721,13 @@ impl MemberSpan a b {
     take_right = \x. \y. y;
 };
 (take_left 5 true, take_right 7 false)";
-    let check = |span: (usize, usize), start: usize, text: &str| {
+    let check = |span: Option<phox::source::SourceSpan>, start: usize, text: &str| {
+        let span = test_support::offsets(span);
         assert_eq!(span, (start, start + text.len()), "{text}");
         assert_eq!(&source[span.0..span.1], text);
     };
-    let parsed = parse_items(source).unwrap();
+    let mut engine = test_support::engine();
+    let parsed = test_support::parse_in(&mut engine, source).unwrap();
     let ItemBody::Decl(Decl::Trait(raw_trait)) = &parsed[0].body else {
         panic!("expected raw trait");
     };
@@ -753,7 +756,6 @@ impl MemberSpan a b {
         check(member.expr.span, expr_start, expr);
     }
 
-    let mut engine = test_support::engine();
     let root = engine.roots.get(DEFAULT_USER_ROOT_MODULE_NAME).unwrap();
     let mut compiled = parsed.clone();
     let (value, _) = engine.run_items(&root, &mut compiled).unwrap();
@@ -798,8 +800,8 @@ impl MemberSpan a b {
     }
 
     let mut relocated = scheme.clone();
-    relocated.target.members[0].span = (0, 0);
-    relocated.target.members[0].name_span = (0, 0);
+    relocated.target.members[0].span = None;
+    relocated.target.members[0].name_span = None;
     assert_ne!(relocated.target, scheme.target);
     assert_eq!(relocated.pretty(), scheme.pretty());
     assert_eq!(relocated.prettry_all(), scheme.prettry_all());
@@ -810,11 +812,12 @@ impl MemberSpan a b {
 #[test]
 fn record_type_field_spans_are_syntax_only() {
     let source = "/* é */ @{ inner /* α */ : @{ leaf: a }, tail: b }";
-    let original = parse_type(source).unwrap();
+    let original = test_support::parse_type(source).unwrap();
     let mut relocated = original.clone();
     let RawTypeBody::Record(fields) = &mut relocated.body else { panic!("expected record type") };
     assert_eq!(fields.len(), 2);
-    let check = |span: (usize, usize), start: usize, text: &str| {
+    let check = |span: Option<phox::source::SourceSpan>, start: usize, text: &str| {
+        let span = test_support::offsets(span);
         assert_eq!(span, (start, start + text.len()), "{text}");
         assert_eq!(&source[span.0..span.1], text);
     };
@@ -825,11 +828,11 @@ fn record_type_field_spans_are_syntax_only() {
     let RawTypeBody::Record(nested) = &mut fields[0].ty.body else { panic!("expected nested type") };
     check(nested[0].span, 32, "leaf: a");
     check(nested[0].name_span, 32, "leaf");
-    nested[0].span = (0, 0);
-    nested[0].name_span = (0, 0);
+    nested[0].span = None;
+    nested[0].name_span = None;
     for field in fields {
-        field.span = (0, 0);
-        field.name_span = (0, 0);
+        field.span = None;
+        field.name_span = None;
     }
     assert_ne!(original, relocated);
     assert_eq!(format!("{original:?}"), format!("{relocated:?}"));
@@ -847,18 +850,18 @@ fn record_type_field_spans_are_syntax_only() {
 #[test]
 fn type_names_exclude_grouping() {
     let source = "/* é */ (a)";
-    let ty = parse_type(source).unwrap();
+    let ty = test_support::parse_type(source).unwrap();
     let RawTypeBody::VarName(name) = &ty.body else { panic!("expected type variable") };
     assert_type_span(source, &ty, 9, "(a)");
     assert_eq!(name.value, "a");
-    assert_eq!(name.span, (10, 11));
-    assert_eq!(&source[name.span.0..name.span.1], "a");
+    assert_eq!(test_support::offsets(name.span), (10, 11));
+    assert_eq!(&source[name.span.unwrap().range().start()..name.span.unwrap().range().end()], "a");
 
     let source = "/* é */ (::m::SomeType)";
-    let ty = parse_type(source).unwrap();
+    let ty = test_support::parse_type(source).unwrap();
     let RawTypeBody::ConName(name) = &ty.body else { panic!("expected type constructor") };
     assert_type_span(source, &ty, 9, "(::m::SomeType)");
     assert_eq!(name.value, Symbol::Unresolved(Path::absolute(vec!["m", "SomeType"])));
-    assert_eq!(name.span, (10, 23));
-    assert_eq!(&source[name.span.0..name.span.1], "::m::SomeType");
+    assert_eq!(test_support::offsets(name.span), (10, 23));
+    assert_eq!(&source[name.span.unwrap().range().start()..name.span.unwrap().range().end()], "::m::SomeType");
 }

@@ -1,9 +1,7 @@
 //! End-to-end structural checks for the standalone C1–C4 pass.
 use std::collections::HashMap;
 
-use phox::api::{
-    parse_items, DeclarationIndex, DeclarationNamespace as Ns, ImportIndex,
-};
+use phox::api::{DeclarationIndex, DeclarationNamespace as Ns, ImportIndex};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{
     lookup, ReferenceLookup, ResolutionError, ResolvedItem, ResolvedItemBody as Body, TypeResolver,
@@ -268,7 +266,7 @@ fn resolves_complete_module_tree_without_raw_references() {
         &mut context,
     );
     let resolved = resolver
-        .resolve_module_tree(&parse_items(source).unwrap(), &HashMap::new())
+        .resolve_module_tree(&test_support::parse_items(source).unwrap(), &HashMap::new())
         .unwrap();
     let mut counts = Counts::default();
     items(&resolved, engine.declaration_index(), &mut counts);
@@ -360,7 +358,7 @@ fn resolves_complete_module_tree_without_raw_references() {
 
 #[test]
 fn reports_unknown_references_in_nested_items() {
-    let source = parse_items("let f = \\x. { let y = x; missing };").unwrap();
+    let source = test_support::parse_items("let f = \\x. { let y = x; missing };").unwrap();
     let root = Path::absolute(vec!["test"]);
     let declarations = DeclarationIndex::default();
     let imports = ImportIndex::default();

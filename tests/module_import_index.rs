@@ -1,6 +1,4 @@
-use phox::api::{
-    parse_items, DeclarationNamespace, DeclarationOrigin, ImportTarget, PhoxEngine,
-};
+use phox::api::{DeclarationNamespace, DeclarationOrigin, ImportTarget, PhoxEngine};
 use phox::module::{Path, Symbol};
 use phox::reference_resolution::{lookup_path, ReferenceLookup};
 
@@ -218,7 +216,7 @@ fn equal_provider_aliases_are_retained_as_bindings_but_share_one_provider_identi
 #[test]
 fn an_alias_is_not_used_to_resolve_a_later_use_path() {
     let mut engine = test_support::engine();
-    let mut items = parse_items(
+    let mut items = test_support::parse_in(&mut engine,
         r#"
         mod provider { let value = 1; };
         use provider as p;

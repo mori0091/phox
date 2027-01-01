@@ -1,3 +1,4 @@
+use crate::source::SourceSpan;
 use indexmap::IndexSet;
 use std::fmt;
 
@@ -8,17 +9,17 @@ use crate::runtime::*;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TypeAnnotation {
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
     pub body: TypeAnnotationBody,
 }
 
 impl TypeAnnotation {
     pub fn new(body: TypeAnnotationBody) -> Self {
-        Self { span: (0, 0), body }
+        Self { span: None, body }
     }
 
-    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
-        self.span = (start, end);
+    pub(crate) fn with_span(mut self, span: SourceSpan) -> Self {
+        self.span = Some(span);
         self
     }
 }
@@ -109,7 +110,7 @@ impl Purity {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Expr {
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
     pub body: ExprBody,
     pub ty: Option<Type>,
     pub ty_annotated: Option<TypeAnnotation>,
@@ -121,18 +122,18 @@ pub struct Expr {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MatchArm {
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
     pub pat: Pat,
     pub expr: Expr,
 }
 
 impl MatchArm {
     pub fn new(pat: Pat, expr: Expr) -> Self {
-        Self { span: (0, 0), pat, expr }
+        Self { span: None, pat, expr }
     }
 
-    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
-        self.span = (start, end);
+    pub(crate) fn with_span(mut self, span: SourceSpan) -> Self {
+        self.span = Some(span);
         self
     }
 }
@@ -146,15 +147,15 @@ impl fmt::Debug for MatchArm {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ExprField {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub name: String,
     pub value: Expr,
 }
 
 impl ExprField {
     pub fn new(name: String, value: Expr) -> Self {
-        Self { span: (0, 0), name_span: (0, 0), name, value }
+        Self { span: None, name_span: None, name, value }
     }
 }
 
@@ -167,7 +168,7 @@ impl fmt::Debug for ExprField {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct FieldSelector {
     pub name: String,
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
 }
 
 impl fmt::Debug for FieldSelector {
@@ -179,7 +180,7 @@ impl fmt::Debug for FieldSelector {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TupleSelector {
     pub index: usize,
-    pub span: (usize, usize),
+    pub span: Option<SourceSpan>,
 }
 
 impl fmt::Debug for TupleSelector {
@@ -271,7 +272,7 @@ impl Expr {
     }
 
     pub fn expr(e: ExprBody) -> Self {
-        Expr { span:(0,0), body: e, ty: None, ty_annotated: None, overload: None, purity: None }
+        Expr { span:None, body: e, ty: None, ty_annotated: None, overload: None, purity: None }
     }
     pub fn local_var<S: Into<String>>(s: S) -> Self {
         Expr::expr(ExprBody::Var(NameOccurrence::new(Symbol::local(s))))
@@ -279,8 +280,8 @@ impl Expr {
     pub fn unresolved_var<S: Into<String>>(s: S) -> Self {
         Expr::expr(ExprBody::Var(NameOccurrence::new(Symbol::unresolved(s))))
     }
-    pub(crate) fn var_at(symbol: Symbol, start: usize, end: usize) -> Self {
-        Expr::expr(ExprBody::Var(NameOccurrence::at(symbol, start, end))).with_span(start, end)
+    pub(crate) fn var_at(symbol: Symbol, span: SourceSpan) -> Self {
+        Expr::expr(ExprBody::Var(NameOccurrence::at(symbol, span))).with_span(span)
     }
 
     pub fn unresolved_qvar(path: Path) -> Self {
@@ -295,8 +296,8 @@ impl Expr {
     pub fn proc_call(callee: Expr, args: Vec<Expr>) -> Self {
         Self::expr(ExprBody::ProcCall(Box::new(callee), args))
     }
-    pub(crate) fn with_span(mut self, start: usize, end: usize) -> Self {
-        self.span = (start, end);
+    pub(crate) fn with_span(mut self, span: SourceSpan) -> Self {
+        self.span = Some(span);
         self
     }
     pub fn abs(pat: Pat, e: Expr) -> Self {
@@ -332,11 +333,11 @@ impl Expr {
     }
 
     pub fn field_access<S: Into<String>>(e: Expr, s: S) -> Self {
-        Expr::expr(ExprBody::FieldAccess(Box::new(e), FieldSelector { name: s.into(), span: (0, 0) }))
+        Expr::expr(ExprBody::FieldAccess(Box::new(e), FieldSelector { name: s.into(), span: None }))
     }
 
     pub fn tuple_access(e: Expr, index: usize) -> Self {
-        Expr::expr(ExprBody::TupleAccess(Box::new(e), TupleSelector { index, span: (0, 0) }))
+        Expr::expr(ExprBody::TupleAccess(Box::new(e), TupleSelector { index, span: None }))
     }
 
     pub fn index_access(e: Expr, i: Expr) -> Self {
@@ -359,7 +360,13 @@ impl FreeVars for Expr {
             }
             None => {}
         }
-        match &self.body {
+        self.body.free_vars(ctx, acc);
+    }
+}
+
+impl FreeVars for ExprBody {
+    fn free_vars(&self, ctx: &mut UnifiedContext, acc: &mut IndexSet<Var>) {
+        match self {
             ExprBody::Lit(_) => {}
             ExprBody::Var(_) => {}
             ExprBody::App(f, x) => {

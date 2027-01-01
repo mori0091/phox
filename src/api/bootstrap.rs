@@ -2,7 +2,7 @@ use crate::api::*;
 use crate::reference_resolution::TypeResolver;
 use crate::runtime::*;
 
-pub fn bootstrap(phox: &mut PhoxEngine, module: &RefModule) -> Result<(), Error> {
+pub(super) fn bootstrap(phox: &mut PhoxEngine, module: &RefModule, sources: &mut SubmissionSources) -> Result<(), SubmissionErrorKind> {
     add_primitive_type(phox, module, "()")?;
     add_primitive_type(phox, module, "Bool")?;
     add_primitive_type(phox, module, "Int")?;
@@ -14,7 +14,7 @@ pub fn bootstrap(phox: &mut PhoxEngine, module: &RefModule) -> Result<(), Error>
     add_primitive_tycon1(phox, module, "Str")?;
 
     for b in ALL_BUILTINS {
-        add_builtin(phox, module, b)?;
+        add_builtin(phox, module, b, sources)?;
     }
 
     Ok(())
@@ -32,10 +32,10 @@ fn add_primitive_type(phox: &mut PhoxEngine, module: &RefModule, name: &str) -> 
     Ok(())
 }
 
-fn add_builtin(phox: &mut PhoxEngine, module: &RefModule, b: &Builtin) -> Result<(), Error> {
+fn add_builtin(phox: &mut PhoxEngine, module: &RefModule, b: &Builtin, sources: &mut SubmissionSources) -> Result<(), SubmissionErrorKind> {
     let (name, _arity, sig) = b.signature();
     let ty = {
-        let raw_ty = parse_type(sig)?;
+        let raw_ty = sources.parse(&mut phox.sources, SourceOrigin::Builtin { name }, sig.into(), parse_type)?;
         let path = module.borrow().path();
         let mut resolver = TypeResolver::new(
             &phox.declaration_index, &phox.import_index, &path, &mut phox.ctx.ty,
@@ -73,7 +73,7 @@ mod tests {
     fn builtins_use_core_schemes_without_local_imports() {
         let mut engine = PhoxEngine::unbooted();
         let core = Module::new_root("core");
-        bootstrap(&mut engine, &core).unwrap();
+        bootstrap(&mut engine, &core, &mut SubmissionSources::default()).unwrap();
         engine.roots.add(core.clone());
         let other = Module::new_root("other");
         let mut other_ctx = engine.get_infer_ctx(&other);

@@ -5,7 +5,6 @@ use logos::Logos;
 #[derive(Default, Debug, Clone, PartialEq)]
 pub enum LexicalError {
     InvalidInteger(ParseIntError),
-    DuplicateTypeAnnotation { span: (usize, usize) },
     #[default]
     InvalidToken,
 }

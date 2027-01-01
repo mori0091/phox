@@ -1,6 +1,4 @@
-use phox::api::{
-    parse_items, DeclarationIndex, DeclarationNamespace, DeclarationOrigin,
-};
+use phox::api::{DeclarationIndex, DeclarationNamespace, DeclarationOrigin};
 use phox::module::{Path, Symbol};
 
 #[test]
@@ -122,7 +120,7 @@ fn indexes_source_and_bootstrap_declarations_by_namespace_and_origin() {
 
 #[test]
 fn indexes_destructuring_bindings_and_preserves_duplicate_occurrences() {
-    let items = parse_items(
+    let items = test_support::parse_items(
         r#"
         let (left, (middle, right)) = (1, (2, 3));
         type Pair a b = Pair (a, b);

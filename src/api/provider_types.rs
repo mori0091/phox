@@ -70,7 +70,7 @@ impl PhoxEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::parse_items;
+
 
     #[test]
     fn indexed_declarations_without_registered_types_are_reported() {
@@ -78,7 +78,7 @@ mod tests {
         let module = engine.roots.get("__main__").unwrap();
         let path = module.borrow().path();
         let context = engine.get_infer_ctx(&module);
-        let items = parse_items("type PendingBox = PendingWrap; let pending_value = 1;").unwrap();
+        let items = crate::api::parse_test::parse("type PendingBox = PendingWrap; let pending_value = 1;").unwrap();
         // Index only, leaving the module's existing type environment intact.
         engine.declaration_index.index_source_items(&path, &items);
         for (name, namespace) in [

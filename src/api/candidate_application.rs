@@ -266,6 +266,8 @@ impl PhoxEngine {
             self, OverloadSiteId(0), &symbol, expected, candidates,
         ).map_err(|error| {
             let id = match error {
+                OverloadCandidateError::InvalidSourceSpan(span) =>
+                    return CandidateApplicationError::Type(Error::InvalidSourceSpan(span)),
                 OverloadCandidateError::UnknownDeclaration(id)
                 | OverloadCandidateError::InactiveDeclaration(id)
                 | OverloadCandidateError::WrongNamespace(id)

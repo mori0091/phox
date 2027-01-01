@@ -1,3 +1,4 @@
+use crate::source::SourceSpan;
 use indexmap::IndexSet;
 use std::fmt;
 
@@ -5,17 +6,17 @@ use super::*;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ResolvedTraitHead {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub head: TraitHead,
     /// Source ranges in the same order as `head.params`.
-    pub arg_spans: Vec<(usize, usize)>,
+    pub arg_spans: Vec<Option<SourceSpan>>,
 }
 
 impl ResolvedTraitHead {
     pub fn new(head: TraitHead) -> Self {
-        let arg_spans = vec![(0, 0); head.params.len()];
-        Self { span: (0, 0), name_span: (0, 0), head, arg_spans }
+        let arg_spans = vec![None; head.params.len()];
+        Self { span: None, name_span: None, head, arg_spans }
     }
 
     fn with_head(&self, head: TraitHead) -> Self {
@@ -81,8 +82,8 @@ pub struct TypedImpl {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NamedImplMember {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub name: Symbol,
     pub expr: Expr,
 }
@@ -95,8 +96,8 @@ impl fmt::Debug for NamedImplMember {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TypedImplMember {
-    pub span: (usize, usize),
-    pub name_span: (usize, usize),
+    pub span: Option<SourceSpan>,
+    pub name_span: Option<SourceSpan>,
     pub name: Symbol,
     pub expr: Expr,
     pub ty: Type,
@@ -110,7 +111,7 @@ impl fmt::Debug for TypedImplMember {
 
 impl TypedImplMember {
     pub fn new(name: Symbol, expr: Expr, ty: Type) -> Self {
-        Self { span: (0, 0), name_span: (0, 0), name, expr, ty }
+        Self { span: None, name_span: None, name, expr, ty }
     }
 }
 
