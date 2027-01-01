@@ -181,3 +181,29 @@ Engine の永続状態に入る位置は、登録先の SourceMap で解決可�
 追加の `low_level_registration_rejects_foreign_template_positions_atomically` は impl member、head 引数、Starlet 本体と名前、項目ルートを検査し、拒否後の環境・索引・キャッシュを比較する。登録済み位置、空区間、無位置での成功も確認する。`candidate_inputs_require_template_sources_in_the_receiving_engine` は候補登録・直接組み立てた候補の適用・別 Engine の候補集合の取得を検証し、拒否後に候補登録や単一化状態が変化しないことを確認する。既存の候補テストは本文を受け入れ側 Engine に登録してからパースする。直接の環境参照は読み取り専用 API で同じ検証を続ける。
 
 CI 相当テストは単体90件、回帰396件、計486件成功、失敗0件。既存の rollback、失敗ソースの移管、必要な既存スナップショットのみの共有、Engine 破棄後の解決、起動 fixture、モジュール、特殊化と評価の検証も通過した。Stage 3B-5 はレビュー PASS、必須修正なし。森さんが確定を承認した。
+
+## Stage 3B-6 の統合監査
+
+| 受け入れ条件 | コード監査 | 既存の実証 |
+| --- | --- | --- |
+| 位置伝播 | lexical resolver は名前の値を更新し、型解決は注釈 wrapper を保つ。推論・置換・一般化は位置を維持する。solver が合成する overload エラー式とホスト wrapper は無位置 | `deep_positions_survive_resolution_inference_and_type_transforms`、`procedure_resolution_and_host_wrappers_preserve_written_positions` |
+| 特殊化 | ミスから格納へ渡す本体は `repr` 済み。閉じたキー・テンプレート・payload の検査とヒット時の候補・制約再検証を維持する。外側は使用側、内側は定義側の位置を保つ | `cache_rejects_open_keys_templates_and_payload_metadata`、`nested_payload_positions_match_on_miss_hit_and_with_cache_disabled`、`specialization_cache_preserves_spans_at_distinct_use_sites` |
+| CoreIR・VMIR と Lit | AST 依存は CoreIR の変換境界にある。生成済みデータは CorePat・VM パターンと runtime の Lit を使用し、共通 Error は変換インターフェースで維持 | `lower_pat_converts_all_forms_and_preserves_literal_identity`、`nested_core_pattern_preserves_vm_slots_across_match_arms` |
+| ソース所属 | 公開提出・低レベル登録・候補 API の入力を検査する。テンプレート環境の外部参照は読み取り専用 | `deep_foreign_and_deleted_positions_are_rejected_before_publication`、`low_level_registration_rejects_foreign_template_positions_atomically`、`candidate_inputs_require_template_sources_in_the_receiving_engine` |
+| ソース寿命 | rollback はキャッシュとテンプレートを先に復元し、所有エラーは提出分を移管してから既存ソースを選択共有する。fixture はテンプレートと SourceMap を同時に復元する | `engine_cache_lifetime_and_invalidation`、`compile_error_shares_existing_source_for_a_conflicting_template`、`fixture_templates_keep_resolvable_positions_in_each_engine` |
+| 意味上の不変条件 | 名前解決順序、型・制約、候補キー、VM 命令の意味を維持。純粋性は使用側と定義側を既存規則で合成し、手続きの引数束縛順を維持 | `cache_hits_preserve_selected_types_and_owners`、`record_replacement_preserves_purity_without_caching_the_use_site`、`procedure_effects_follow_call_order_and_ignore_cache_mode`、回帰スイート |
+
+### 所属・所有エラーの最終確認
+
+- 書き込み側では `register_validated_decl` の2つの呼び出し元がそれぞれ項目全体または宣言を検証する。候補の所有コピーは `StarletCandidates::register` で検証し、別 Engine の候補集合や公開 variant の直接構築は取得・制約化の境界で再確認する。通常コンパイルの元 AST と追加ロードは同じ Engine の SourceMap に登録済み。内部候補索引、探索中の AST、キャッシュへの直接書き込みは crate 内に閉じる。
+- 公開の `source_map()`・環境アクセサ・索引は共有参照のみ。clone したテンプレートは独立した所有値。公開の `roots`、`get_infer_ctx`、`get_symbol_env`、`get_extern_symbol_env` に共有可変状態はあるが、格納型はモジュール名、Path、Symbol、意味型・制約。公開の `ctx` と `globals` も位置付き AST を格納できない。独立した SourceMap の `remove` は Engine の登録へ届かない。
+- `share_selected` の唯一の利用元は `SubmissionSources::finish`。位置を保持する Compile エラーのうち、`ConflictStarlet` は検証済み宣言、`UnsupportedLetRecPattern` は提出済み AST、`NoMatchingOverload` は無位置の合成式に由来する。拒否した span は `InvalidSourceSpan` に分類され、解決を要求しない。したがって共有対象は移管された提出内ソースまたは登録済みの既存ソースに限られる。これは静的監査の結果。既存エラーの最小共有、Engine 破棄後の解決はテストで実証済み。変更前の低レベル経路の不正受理も実証済みで、旧 assertion への到達は再現していない。
+- 低レベル拒否テストは登録済みテンプレート・宣言索引・型環境の値とキャッシュ件数を比較する。件数に加え、既存 rollback テストは残存する各キャッシュ本体・テンプレートの位置を走査し、失敗側の ID の排除、Engine 内での位置解決、既存キーの再ヒットを確認する。全エントリの構造的等価性は専用 assertion ではなく、拒否がキャッシュへ触れる前に戻り、rollback が保存したキャッシュを復元するコードを確認した。
+
+### Stage 4 への引き継ぎ
+
+Stage 3B-0 から 3B-5 までは確定済み。Stage 4 の開始には Stage 3B-6 の最終レビューと確定承認、および Stage 4 の正式指示が必要。Raw / Resolved 境界を検討するときは、解決・登録・推論の交互実行、宣言と import の索引、forward reference、外部・インラインモジュール、standalone resolver、公開 AST 入力の所属検査に依存する。位置付き AST テンプレート・キャッシュと CoreIR の意味表現の境界も維持する。新たな段階の型・公開 API 設計は次工程で決定する。
+
+この監査で新たな所属違反は確認されなかった。既知の観測範囲は上記のとおり。位置付き診断表示や成功したソースの回収は既定の別工程に引き継ぐ。
+
+CI 相当の再実行は単体90件・回帰396件の計486件成功、失敗0件。Stage 3B-6 は最終レビュー PASS、必須修正なし。森さんが確定を承認し、Stage 3B 全体の受け入れ条件を満たした。
